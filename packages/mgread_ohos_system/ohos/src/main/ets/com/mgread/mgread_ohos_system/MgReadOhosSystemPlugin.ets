@@ -306,7 +306,8 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
         await this.copySelectedFile(selected[0], path, maxBytes)
       } catch (error) {
         try { await fs.unlink(path) } catch (_) { /* no partial file */ }
-        throw error
+        result.error('pick_failed', this.errorMessage(error), null)
+        return
       }
       const response = new Map<string, Object>()
       response.set('name', name)
