@@ -30,6 +30,7 @@ function fixture() {
   const opened = [];
   const closed = [];
   const copied = [];
+  const replies = [];
   const fs = {
     OpenMode: {READ_ONLY: 1, READ_WRITE: 2, CREATE: 4, TRUNC: 8},
     async open(path, mode) { opened.push([path, mode]); return {fd: opened.length}; },
@@ -63,10 +64,11 @@ function fixture() {
   plugin.context = {cacheDir: "/cache"};
   const invoke = (method, args) => new Promise((resolve, reject) => {
     plugin.onMethodCall({method, args: new Map(Object.entries(args))}, {
-      success: resolve, error: (code, message) => reject(new Error(code + ": " + message)),
+      success(value) { replies.push("success"); resolve(value); },
+      error(code, message) { replies.push(code); reject(new Error(code + ": " + message)); },
     });
   });
-  return {source, fs, opened, closed, copied, invoke, picker};
+  return {source, fs, opened, closed, copied, invoke, picker, replies};
 }
 
 test("cached video holds the app-owned media descriptor until release, closing only once", async () => {
@@ -125,4 +127,13 @@ test("video export keeps the extension and closes both sides on a failed copy", 
   f.fs.copyFile = async () => { throw new Error("no space"); };
   await assert.rejects(f.invoke("exportFile", {path: mediaPath, suggestedName: "视频.mp4"}), /no space/);
   assert.deepEqual(f.closed, [2, 1]);
+});
+
+test("an interrupted document copy cleans up and reports a single picker error", async () => {
+  const f = fixture();
+  f.fs.copyFile = async () => { throw new Error("read interrupted"); };
+  await assert.rejects(f.invoke("pickLocalFile", {image: false, maxBytes: 8}), /pick_failed: read interrupted/);
+  assert.deepEqual(f.closed, [2, 1]);
+  assert.deepEqual(f.copied, [["unlink", f.opened[1][0]]]);
+  assert.deepEqual(f.replies, ["pick_failed"]);
 });
