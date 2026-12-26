@@ -82,10 +82,14 @@ extension _ComicReaderSheets on _ComicReaderViewState {
     final int sheetGeneration = _beginSheet();
     _setControlsVisible(false);
     final Future<void> sheet = showModalBottomSheet<void>(
+      enableDrag: !motionDisabled(context),
       context: context,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF202326),
-      builder: (BuildContext context) {
+      builder: motionOverlayBuilder(context, (BuildContext context) {
         _captureSheetContext(context, sheetGeneration);
         return _darkSheet(
           SafeArea(
@@ -104,7 +108,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                             itemBuilder: (BuildContext context, int index) {
                               final ComicReaderBookmark bookmark =
                                   _bookmarks[index];
-                              return ListTile(
+                              return MotionListTile(
                                 minTileHeight: 56,
                                 title: Text(bookmark.chapterTitle),
                                 subtitle: Text(
@@ -113,19 +117,21 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                                     (bookmark.imageFraction * 100).round(),
                                   ),
                                 ),
-                                trailing: IconButton(
-                                  tooltip: ComicReaderStrings.removeBookmark,
-                                  icon: const Icon(
-                                    Icons.delete_outline_rounded,
-                                  ),
-                                  onPressed: () {
-                                    if (!isCurrent()) {
+                                trailing: MotionIconButtonSurface(
+                                  child: IconButton(
+                                    tooltip: ComicReaderStrings.removeBookmark,
+                                    icon: const Icon(
+                                      Icons.delete_outline_rounded,
+                                    ),
+                                    onPressed: () {
+                                      if (!isCurrent()) {
+                                        Navigator.of(context).pop();
+                                        return;
+                                      }
                                       Navigator.of(context).pop();
-                                      return;
-                                    }
-                                    Navigator.of(context).pop();
-                                    unawaited(_removeBookmark(bookmark));
-                                  },
+                                      unawaited(_removeBookmark(bookmark));
+                                    },
+                                  ),
                                 ),
                                 onTap: () {
                                   if (!isCurrent()) {
@@ -144,27 +150,19 @@ extension _ComicReaderSheets on _ComicReaderViewState {
             ),
           ),
         );
-      },
+      }),
     );
     unawaited(sheet.whenComplete(() => _finishSheet(sheetGeneration)));
   }
 
   Future<void> _openBookmark(ComicReaderBookmark bookmark) async {
-    ComicChapterInfo? chapter = _catalogById[bookmark.chapterId];
-    while (chapter == null && _catalogHasMore && !_disposed) {
-      if (!await _loadNextCatalogPage()) break;
-      chapter = _catalogById[bookmark.chapterId];
-    }
-    if (chapter == null) return;
-    await _openChapterInfo(
-      chapter,
+    await _openChapterById(
+      bookmark.chapterId,
       restore: ComicReaderProgress(
         chapterId: bookmark.chapterId,
         imageId: bookmark.imageId,
         imageFraction: bookmark.imageFraction,
-        chapterIndex: chapter.index,
       ),
-      replaceWindow: true,
     );
   }
 
@@ -185,10 +183,14 @@ extension _ComicReaderSheets on _ComicReaderViewState {
     }
     _setControlsVisible(false);
     final Future<void> sheet = showModalBottomSheet<void>(
+      enableDrag: !motionDisabled(context),
       context: context,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF202326),
-      builder: (BuildContext context) {
+      builder: motionOverlayBuilder(context, (BuildContext context) {
         _captureSheetContext(context, sheetGeneration);
         return StatefulBuilder(
           builder:
@@ -205,10 +207,15 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                     return;
                   }
                   final ComicReaderPreferences normalized = value.normalized();
-                  final ComicReaderProgress? anchor = _progress;
                   final bool layoutChanged =
                       normalized.imageSpacing != _preferences.imageSpacing ||
-                      normalized.readingMode != _preferences.readingMode;
+                      normalized.readingMode != _preferences.readingMode ||
+                      normalized.contentWidthFraction !=
+                          _preferences.contentWidthFraction;
+                  // Scroll notifications may precede image layout. Capture the
+                  // currently rendered anchor before changing image extents.
+                  if (layoutChanged) _updateProgressFromScroll();
+                  final ComicReaderProgress? anchor = _progress;
                   setState(() {
                     _preferences = normalized;
                     _preferencesAuthoritative = true;
@@ -246,6 +253,36 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                             child: ListView(
                               padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
                               children: <Widget>[
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: <Widget>[
+                                    const Text(ComicReaderStrings.contentWidth),
+                                    Text(
+                                      _preferences.contentWidthFraction == 1
+                                          ? '100%（不限制）'
+                                          : '${(_preferences.contentWidthFraction * 100).round()}%',
+                                    ),
+                                  ],
+                                ),
+                                MotionSlider(
+                                  key: const ValueKey<String>(
+                                    'comic-reader-content-width',
+                                  ),
+                                  value: _preferences.contentWidthFraction,
+                                  min: .1,
+                                  max: 1,
+                                  divisions: 90,
+                                  semanticFormatterCallback: (double value) =>
+                                      '${(value * 100).round()}%',
+                                  onChanged: (double value) => update(
+                                    _preferences.copyWith(
+                                      contentWidthFraction: value,
+                                    ),
+                                    persist: false,
+                                  ),
+                                  onChangeEnd: (_) => commit(),
+                                ),
                                 _settingSlider(
                                   label: ComicReaderStrings.brightness,
                                   value: _preferences.brightness,
@@ -258,7 +295,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                                   onChangeEnd: (double value) => commit(),
                                 ),
                                 if (_platformCapabilities.keepScreenOn)
-                                  SwitchListTile.adaptive(
+                                  MotionSwitchListTile.adaptive(
                                     contentPadding: EdgeInsets.zero,
                                     title: const Text(
                                       ComicReaderStrings.keepAwake,
@@ -270,7 +307,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                                       ),
                                     ),
                                   ),
-                                SwitchListTile.adaptive(
+                                MotionSwitchListTile.adaptive(
                                   contentPadding: EdgeInsets.zero,
                                   title: const Text(
                                     ComicReaderStrings.pageTurnShortcuts,
@@ -282,7 +319,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                                     ),
                                   ),
                                 ),
-                                DropdownButtonFormField<double>(
+                                MotionDropdownButtonFormField<double>(
                                   key: const ValueKey<String>(
                                     'comic-reader-page-turn-fraction',
                                   ),
@@ -313,7 +350,9 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                                     }
                                   },
                                 ),
-                                DropdownButtonFormField<ComicPageTurnLayout>(
+                                MotionDropdownButtonFormField<
+                                  ComicPageTurnLayout
+                                >(
                                   key: const ValueKey<String>(
                                     'comic-reader-page-turn-layout',
                                   ),
@@ -397,7 +436,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                                     }
                                   },
                                 ),
-                                SwitchListTile.adaptive(
+                                MotionSwitchListTile.adaptive(
                                   contentPadding: EdgeInsets.zero,
                                   title: const Text(
                                     ComicReaderStrings.singleHandMode,
@@ -410,7 +449,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                                   ),
                                 ),
                                 if (_platformCapabilities.immersiveMode)
-                                  SwitchListTile.adaptive(
+                                  MotionSwitchListTile.adaptive(
                                     contentPadding: EdgeInsets.zero,
                                     title: const Text(
                                       ComicReaderStrings.immersive,
@@ -432,7 +471,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
                 );
               },
         );
-      },
+      }),
     );
     unawaited(
       sheet.whenComplete(() {
@@ -461,7 +500,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
         children: <Widget>[
           SizedBox(width: 76, child: Text(label)),
           Expanded(
-            child: Slider(
+            child: MotionSlider(
               value: value,
               min: min,
               max: max,
@@ -479,7 +518,7 @@ extension _ComicReaderSheets on _ComicReaderViewState {
     final ReaderPalette palette = ReaderPalette.fromPreset(
       ReaderThemePreset.deepNight,
     );
-    return Theme(
+    return MotionTheme(
       data: ThemeData(
         brightness: Brightness.dark,
         colorScheme: ColorScheme.fromSeed(

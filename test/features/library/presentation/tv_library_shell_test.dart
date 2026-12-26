@@ -1,0 +1,383 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/core/content_library/content_library.dart';
+import 'package:mg_read/features/library/domain/library_item_summary.dart';
+import 'package:mg_read/features/library/presentation/library_book_list_view_data.dart';
+import 'package:mg_read/features/library/presentation/library_home_view_data.dart';
+import 'package:mg_read/features/library/presentation/tv_library_data.dart';
+import 'package:mg_read/features/library/presentation/widgets/tv_library_shell.dart';
+import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
+
+void main() {
+  testWidgets('holding OK opens the card menu and releasing keeps its default action unselected', (tester) async {
+    final played = <String>[];
+    await _mount(tester, onPlay: (book) async => played.add(book.id));
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('tv-card-movie')),
+      180,
+      scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first,
+    );
+    final card = find.byKey(const Key('tv-card-movie'));
+    final focus = tester.widget<Focus>(find.descendant(of: card, matching: find.byType(Focus)).first).focusNode!;
+    focus.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((widget) => widget is AlertDialog), findsOneWidget);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.select);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((widget) => widget is AlertDialog), findsOneWidget);
+    expect(played, isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('home removes fixed movie and series tabs and retains the complete video shelf', (tester) async {
+    await _mount(tester);
+    expect(find.byKey(const Key('tv-nav-movies')), findsNothing);
+    expect(find.byKey(const Key('tv-nav-series')), findsNothing);
+    expect(find.byKey(const Key('app-nav-home')), findsOneWidget);
+    expect(find.byKey(const Key('tv-card-movie')), findsOneWidget);
+    expect(find.byKey(const Key('tv-card-series')), findsOneWidget);
+    expect(find.text('电影收藏'), findsNothing);
+    expect(find.text('剧集收藏'), findsNothing);
+  });
+
+  testWidgets('Search is last and only Search requires OK among destination tabs', (tester) async {
+    final requested = <AppNavigationDestination>[];
+    await _mount(tester, callbacks: LibraryHomeCallbacks(onNavigationSelected: requested.add));
+    _navFocus(tester, 'home').requestFocus();
+    await tester.pumpAndSettle();
+    for (final id in ['discover', 'settings', 'search']) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus, _navFocus(tester, id));
+    }
+    expect(requested, [AppNavigationDestination.discover, AppNavigationDestination.profile]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(requested, [AppNavigationDestination.discover, AppNavigationDestination.profile, AppNavigationDestination.search]);
+  });
+
+  testWidgets('focusing refresh still requires remote confirmation', (tester) async {
+    var refreshed = 0;
+    await _mount(tester, onRefresh: () async => refreshed++);
+    _navFocus(tester, 'refresh').requestFocus();
+    await tester.pumpAndSettle();
+    expect(refreshed, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(refreshed, 1);
+  });
+
+  test('secondary media uses reading and listening labels', () {
+    for (final kind in [ContentKind.novel, ContentKind.manga, ContentKind.audio]) {
+      final book = LibraryBookListItemViewData(
+        id: 'item',
+        title: '内容',
+        contentKind: kind,
+        coverVariant: LibraryCoverVariant.ocean,
+        status: LibraryBookStatus.local,
+      );
+      final verb = kind == ContentKind.audio ? '收听' : '阅读';
+      expect(TvLibraryEntry(book, null).actionLabel, verb);
+      expect(TvLibraryEntry(book, null).progressLabel, '尚未$verb');
+      expect(TvLibraryEntry(book, LibraryItemSummary(id: 'item', title: '内容', lastReadAtUtc: DateTime.utc(2026))).progressLabel, '上次$verb');
+    }
+  });
+
+  testWidgets('remote directions traverse a long TV shelf without jumping back to the hero', (tester) async {
+    final books = List.generate(
+      100,
+      (i) => LibraryBookListItemViewData(
+        id: 'remote-$i',
+        title: '影片 $i',
+        contentKind: ContentKind.video,
+        coverVariant: LibraryCoverVariant.ocean,
+        status: LibraryBookStatus.local,
+      ),
+    );
+    await _mount(
+      tester,
+      data: TvLibraryData(LibraryHomeViewData(isPresentationFixture: true, continueReading: null, books: books), const []),
+    );
+    final focus = tester.widget<Focus>(find.descendant(of: find.byKey(const Key('tv-card-remote-0')), matching: find.byType(Focus)).first);
+    focus.focusNode!.requestFocus();
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 30; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    final key = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TvFocusable>()?.key;
+    expect(key, isA<ValueKey<String>>());
+    expect(int.tryParse((key! as ValueKey<String>).value.split('-').last) ?? -1, greaterThanOrEqualTo(30));
+  });
+
+  testWidgets('TV more menu fits a short display with large text', (tester) async {
+    await _mount(
+      tester,
+      size: const Size(640, 360),
+      textScale: 1.6,
+      callbacks: LibraryHomeCallbacks(onRefreshBook: (_) async {}, onDeleteBook: (_) async {}),
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('tv-card-movie')),
+      180,
+      scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first,
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('tv-card-movie')),
+      180,
+      scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first,
+    );
+    final focus = tester.widget<Focus>(find.descendant(of: find.byKey(const Key('tv-card-movie')), matching: find.byType(Focus)).first);
+    focus.focusNode!.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((widget) => widget is AlertDialog), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/tv_library_menu_large_text.png'));
+    // Reach Cancel by remote; the dialog must scroll with focus.
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((widget) => widget is AlertDialog), findsNothing);
+    expect(focus.focusNode!.hasFocus, isTrue);
+  });
+
+  setUpAll(() async {
+    final font = FontLoader('packages/novel_reader_ui/MiSans')
+      ..addFont(rootBundle.load('packages/novel_reader_ui/assets/fonts/MiSansVF.ttf'));
+    final icons = FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+    await Future.wait([font.load(), icons.load()]);
+  });
+
+  testWidgets('TV home visual reference', (tester) async {
+    await _mount(tester, size: const Size(1920, 1080));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/tv_library_home_dark.png'));
+  });
+  test('resume ignores newer novels, filters use only explicit video classification', () {
+    final data = _data();
+    expect(data.resume?.book.id, 'series');
+    expect(data.filtered(TvLibraryFilter.all).map((e) => e.book.id), ['movie', 'series', 'unknown']);
+    expect(data.filtered(TvLibraryFilter.movies).map((e) => e.book.id), ['movie']);
+    expect(data.filtered(TvLibraryFilter.series).map((e) => e.book.id), ['series']);
+    expect(data.filtered(TvLibraryFilter.reading).map((e) => e.book.id), ['novel']);
+  });
+
+  testWidgets('remote centre resumes video and repeated activation is serialized', (tester) async {
+    final pending = Completer<void>();
+    final played = <String>[];
+    await _mount(
+      tester,
+      onPlay: (book) {
+        played.add(book.id);
+        return pending.future;
+      },
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    expect(played, ['series']);
+    pending.complete();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TvLibraryShell>(), isNotNull);
+  });
+
+  testWidgets('remote menu, cancel and focus restoration keep the complete shelf reachable', (tester) async {
+    final removed = <String>[];
+    await _mount(
+      tester,
+      callbacks: LibraryHomeCallbacks(
+        onDeleteBook: (book) async {
+          removed.add(book.id);
+        },
+      ),
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('tv-card-movie')),
+      180,
+      scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first,
+    );
+    expect(find.byKey(const Key('tv-card-series')), findsOneWidget);
+    expect(find.byKey(const Key('tv-card-movie')), findsOneWidget);
+    final cardFocus = tester.widget<Focus>(find.descendant(of: find.byKey(const Key('tv-card-movie')), matching: find.byType(Focus)).first);
+    cardFocus.focusNode!.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((widget) => widget is AlertDialog), findsOneWidget);
+    await tester.tap(find.text('移除收藏'));
+    await tester.pumpAndSettle();
+    expect(find.text('移除收藏？'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(removed, isEmpty);
+    expect(cardFocus.focusNode!.hasFocus, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('tv-card-series')), findsOneWidget);
+  });
+
+  testWidgets('empty television library does not promote books as video', (tester) async {
+    await _mount(tester, data: TvLibraryData(LibraryHomeViewData.empty(), const []));
+    expect(find.text('暂无对应的影视收藏'), findsOneWidget);
+    expect(find.byKey(const Key('tv-continue')), findsNothing);
+    expect(find.byKey(const Key('tv-nav-mode')), findsNothing);
+  });
+
+  testWidgets('large TV shelves build visible cards lazily and reach later videos', (tester) async {
+    final books = List.generate(
+      100,
+      (i) => LibraryBookListItemViewData(
+        id: 'video-$i',
+        title: '影片 $i',
+        contentKind: ContentKind.video,
+        coverVariant: LibraryCoverVariant.ocean,
+        status: LibraryBookStatus.local,
+      ),
+    );
+    await _mount(
+      tester,
+      data: TvLibraryData(LibraryHomeViewData(isPresentationFixture: true, continueReading: null, books: books), const []),
+    );
+    expect(find.byKey(const Key('tv-card-video-50')), findsNothing);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('tv-card-video-50')),
+      500,
+      maxScrolls: 30,
+      scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first,
+    );
+    expect(find.byKey(const Key('tv-card-video-50')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final size in [const Size(1280, 720), const Size(1920, 1080), const Size(640, 480)]) {
+    testWidgets('TV library fits $size without overflow', (tester) async {
+      await _mount(tester, size: size);
+      expect(tester.takeException(), isNull);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('tv-nav-reading')),
+        250,
+        scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('tv-nav-reading')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
+
+Future<void> _mount(
+  WidgetTester tester, {
+  Size size = const Size(1280, 720),
+  TvLibraryData? data,
+  LibraryHomeCallbacks callbacks = const LibraryHomeCallbacks(),
+  Future<void> Function(LibraryBookListItemViewData)? onPlay,
+  Future<void> Function()? onRefresh,
+  double textScale = 1,
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    ProviderScope(
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: appTvTheme(AppTheme.dark()),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: TvModeScope(
+          enabled: true,
+          onChanged: (_) {},
+          child: TvRemoteShortcuts(
+            child: TvLibraryShell(
+              data: data ?? _data(),
+              callbacks: callbacks,
+              onPlay: onPlay ?? (_) async {},
+              onDetail: (_) async {},
+              onRefresh: onRefresh ?? () async {},
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+FocusNode _navFocus(WidgetTester tester, String id) => tester
+    .widget<Focus>(
+      find
+          .descendant(
+            of: find.byKey(
+              Key(
+                const {'home', 'discover', 'settings', 'search'}.contains(id)
+                    ? 'app-nav-${id == 'settings' ? 'profile' : id}'
+                    : 'tv-nav-$id',
+              ),
+            ),
+            matching: find.byType(Focus),
+          )
+          .first,
+    )
+    .focusNode!;
+
+TvLibraryData _data() {
+  final items = [
+    LibraryItemSummary(
+      id: 'movie',
+      title: '星际归途',
+      contentKind: ContentKind.video,
+      categories: ['电影'],
+      lastReadAtUtc: DateTime.utc(2026, 10, 28),
+    ),
+    LibraryItemSummary(
+      id: 'series',
+      title: '雾港来信',
+      contentKind: ContentKind.video,
+      categories: ['电视剧'],
+      lastReadAtUtc: DateTime.utc(2026, 10, 29),
+    ),
+    const LibraryItemSummary(id: 'unknown', title: '未分类影片', contentKind: ContentKind.video, chapterCount: 1),
+    LibraryItemSummary(id: 'novel', title: '测试小说', lastReadAtUtc: DateTime.utc(2026, 10, 30)),
+  ];
+  return TvLibraryData(
+    LibraryHomeViewData(
+      isPresentationFixture: true,
+      continueReading: null,
+      books: [
+        for (final item in items)
+          LibraryBookListItemViewData(
+            id: item.id,
+            title: item.title,
+            contentKind: item.contentKind,
+            coverVariant: LibraryCoverVariant.ocean,
+            status: LibraryBookStatus.local,
+          ),
+      ],
+    ),
+    items,
+  );
+}

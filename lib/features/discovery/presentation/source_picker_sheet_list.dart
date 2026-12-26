@@ -2,37 +2,126 @@
 ///
 /// Rows project app-owned source descriptors only. Runtime transport state and
 /// installation details must not enter this presentation library.
+/// TV focus follows source identity across lazy reordering; offscreen kept-alive
+/// rows must be laid out before asking the viewport to reveal their focus.
 part of 'source_picker_sheet.dart';
 
-class _SourcePickerList extends StatelessWidget {
+class _SourcePickerList extends StatefulWidget {
   const _SourcePickerList({
     required this.sources,
     required this.selectedSourceId,
     required this.pinnedSourceIds,
-    required this.filter,
     required this.query,
     required this.hasAnySources,
     required this.onClearQuery,
     required this.onSourcePressed,
     required this.onPinPressed,
     required this.onWebViewAction,
+    this.asSliver = false,
   });
 
   final List<PluginSourceDescriptor> sources;
   final String? selectedSourceId;
   final List<String> pinnedSourceIds;
-  final _SourceFilter filter;
   final String query;
   final bool hasAnySources;
   final VoidCallback onClearQuery;
   final ValueChanged<String> onSourcePressed;
   final Future<void> Function(String sourceId) onPinPressed;
   final void Function(String sourceId, DiscoverySourceWebViewAction action) onWebViewAction;
+  final bool asSliver;
+
+  @override
+  State<_SourcePickerList> createState() => _SourcePickerListState();
+}
+
+class _SourcePickerListState extends State<_SourcePickerList> {
+  String? _revealSource;
+  FocusNode? _revealFocus;
+  bool _revealScheduled = false;
+  int _revealAttempts = 0;
+  List<_SourceListEntry> _entries = const [];
+
+  Future<void> _pin(String id) async {
+    if (!mounted) return;
+    final current = FocusManager.instance.primaryFocus;
+    final focus = TvModeScope.isEnabled(context) && current?.context?.findAncestorWidgetOfExactType<_SourcePickerRow>()?.source.id == id
+        ? current
+        : null;
+    void reveal() {
+      if (!mounted || focus == null || !focus.hasFocus || !widget.asSliver) return;
+      setState(() {
+        _revealSource = id;
+        _revealFocus = focus;
+        _revealAttempts = 0;
+      });
+    }
+
+    reveal();
+    await widget.onPinPressed(id);
+    // The host may have rolled back an unsuccessful persistence write.
+    reveal();
+  }
+
+  void _scheduleReveal() {
+    if (_revealSource == null || _revealScheduled) return;
+    _revealScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealScheduled = false;
+      if (!mounted) return;
+      final focus = _revealFocus;
+      if (focus == null || !focus.hasFocus || focus.context == null) {
+        _revealSource = null;
+        return;
+      }
+      final padding = context.findRenderObject();
+      final sliver = padding is RenderSliverPadding ? padding.child : null;
+      if (sliver is! RenderSliverList) return;
+      RenderObject? child = focus.context!.findRenderObject();
+      while (child != null && child.parent != sliver) {
+        child = child.parent;
+      }
+      final data = child?.parentData;
+      if (data is SliverMultiBoxAdaptorParentData && !data.keptAlive && data.layoutOffset != null) {
+        _revealSource = null;
+        requestTvFocus(focus, alignmentPolicy: ScrollPositionAlignmentPolicy.explicit, alignment: .5);
+        return;
+      }
+      // A reordered kept-alive row has no layout offset. Move the viewport near
+      // its new index first; ensureVisible only works once it is laid out again.
+      final first = sliver.firstChild;
+      final last = sliver.lastChild;
+      final position = Scrollable.maybeOf(context)?.position;
+      final index = _entries.indexWhere((entry) => entry is _SourceItemEntry && entry.source.id == _revealSource);
+      if (first == null || last == null || position == null || index < 0 || _revealAttempts++ >= 8) {
+        _revealSource = null;
+        return;
+      }
+      final firstData = first.parentData! as SliverMultiBoxAdaptorParentData;
+      final lastData = last.parentData! as SliverMultiBoxAdaptorParentData;
+      final start = firstData.layoutOffset ?? 0;
+      final extent = ((lastData.layoutOffset ?? start) + last.size.height - start) / (lastData.index! - firstData.index! + 1);
+      final target = sliver.constraints.precedingScrollExtent + start + extent * (index - firstData.index!);
+      position.jumpTo(target.clamp(position.minScrollExtent, position.maxScrollExtent));
+      _scheduleReveal();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final sources = widget.sources;
+    final selectedSourceId = widget.selectedSourceId;
+    final pinnedSourceIds = widget.pinnedSourceIds;
+    final query = widget.query;
+    final hasAnySources = widget.hasAnySources;
+    final onClearQuery = widget.onClearQuery;
+    final onSourcePressed = widget.onSourcePressed;
+    final onWebViewAction = widget.onWebViewAction;
+    final asSliver = widget.asSliver;
     if (sources.isEmpty) {
-      return _SourcePickerEmptyState(filter: filter, query: query, hasAnySources: hasAnySources, onClearQuery: onClearQuery);
+      final empty = _SourcePickerEmptyState(query: query, hasAnySources: hasAnySources, onClearQuery: onClearQuery);
+      return asSliver ? SliverToBoxAdapter(child: empty) : empty;
     }
     final pinned = sources.where((source) => pinnedSourceIds.contains(source.id)).toList(growable: false);
     final others = sources.where((source) => !pinnedSourceIds.contains(source.id)).toList(growable: false);
@@ -43,28 +132,58 @@ class _SourcePickerList extends StatelessWidget {
       if (others.isNotEmpty) entries.add(_SourceSectionEntry('其他数据源', others.length));
     }
     entries.addAll(others.map(_SourceItemEntry.new));
+    _entries = entries;
+    _scheduleReveal();
 
+    Key entryKey(_SourceListEntry entry) => switch (entry) {
+      _SourceSectionEntry(:final label) => ValueKey('section-$label'),
+      _SourceItemEntry(:final source) => ValueKey('source-${source.id}'),
+    };
+    int? findEntry(Key key) {
+      final index = entries.indexWhere((entry) => entryKey(entry) == key);
+      return index < 0 ? null : index;
+    }
+
+    Widget buildEntry(BuildContext context, int index) {
+      final entry = entries[index];
+      return switch (entry) {
+        _SourceSectionEntry(:final label, :final count) => KeyedSubtree(
+          key: entryKey(entry),
+          child: _SourcePickerSectionLabel(label: label, count: count),
+        ),
+        _SourceItemEntry(:final source) => Padding(
+          key: entryKey(entry),
+          padding: const EdgeInsets.only(bottom: AppSpacing.compact),
+          child: _SourcePickerRow(
+            source: source,
+            selected: source.id == selectedSourceId,
+            pinned: pinnedSourceIds.contains(source.id),
+            onPressed: () => onSourcePressed(source.id),
+            onPinPressed: () => _pin(source.id),
+            onWebViewAction: (action) => onWebViewAction(source.id, action),
+          ),
+        ),
+      };
+    }
+
+    const padding = EdgeInsets.fromLTRB(AppSpacing.comfortable, AppSpacing.compact, AppSpacing.comfortable, AppSpacing.regular);
+    if (asSliver) {
+      return SliverPadding(
+        padding: padding,
+        sliver: SliverList.builder(
+          key: const Key('discovery-source-picker-list'),
+          itemCount: entries.length,
+          itemBuilder: buildEntry,
+          findChildIndexCallback: findEntry,
+        ),
+      );
+    }
     return ListView.builder(
       key: const Key('discovery-source-picker-list'),
-      padding: const EdgeInsets.fromLTRB(AppSpacing.comfortable, AppSpacing.compact, AppSpacing.comfortable, AppSpacing.regular),
+      padding: padding,
       itemCount: entries.length,
-      itemBuilder: (context, index) {
-        final entry = entries[index];
-        return switch (entry) {
-          _SourceSectionEntry(:final label, :final count) => _SourcePickerSectionLabel(label: label, count: count),
-          _SourceItemEntry(:final source) => Padding(
-            padding: const EdgeInsets.only(bottom: AppSpacing.compact),
-            child: _SourcePickerRow(
-              source: source,
-              selected: source.id == selectedSourceId,
-              pinned: pinnedSourceIds.contains(source.id),
-              onPressed: () => onSourcePressed(source.id),
-              onPinPressed: () => onPinPressed(source.id),
-              onWebViewAction: (action) => onWebViewAction(source.id, action),
-            ),
-          ),
-        };
-      },
+      itemBuilder: buildEntry,
+      findChildIndexCallback: findEntry,
     );
   }
 }
@@ -113,9 +232,8 @@ class _SourcePickerSectionLabel extends StatelessWidget {
 }
 
 class _SourcePickerEmptyState extends StatelessWidget {
-  const _SourcePickerEmptyState({required this.filter, required this.query, required this.hasAnySources, required this.onClearQuery});
+  const _SourcePickerEmptyState({required this.query, required this.hasAnySources, required this.onClearQuery});
 
-  final _SourceFilter filter;
   final String query;
   final bool hasAnySources;
   final VoidCallback onClearQuery;
@@ -125,22 +243,12 @@ class _SourcePickerEmptyState extends StatelessWidget {
     final theme = Theme.of(context);
     final tokens = AppThemeTokens.of(context);
     final hasQuery = query.trim().isNotEmpty;
-    final icon = hasQuery
-        ? Icons.search_off_rounded
-        : filter == _SourceFilter.recent
-        ? Icons.history_rounded
-        : Icons.extension_off_outlined;
-    final title = hasQuery
-        ? '没有找到“${query.trim()}”'
-        : filter == _SourceFilter.recent
-        ? '还没有最近使用的数据源'
-        : '还没有可用的数据源';
+    final icon = hasQuery ? Icons.search_off_rounded : Icons.extension_off_outlined;
+    final title = hasQuery ? '没有找到“${query.trim()}”' : '还没有数据源';
     final description = hasQuery
         ? '可以尝试名称、类型或数据源功能关键词'
-        : filter == _SourceFilter.recent
-        ? '使用过的数据源会按最近顺序显示在这里'
         : hasAnySources
-        ? '当前筛选条件下没有可显示的数据源'
+        ? '当前没有可显示的数据源'
         : '添加并启用数据源后即可开始浏览内容';
     return Center(
       key: const Key('discovery-source-picker-empty'),
@@ -191,7 +299,7 @@ class _AllSourcesPickerRow extends StatelessWidget {
     );
     return Padding(
       padding: const EdgeInsets.fromLTRB(AppSpacing.comfortable, AppSpacing.regular, AppSpacing.comfortable, 0),
-      child: Material(
+      child: MotionMaterial(
         color: selected ? selectedColor : theme.colorScheme.surface,
         borderRadius: AppRadii.control,
         child: InkWell(
@@ -261,6 +369,8 @@ class _SourcePickerRow extends StatelessWidget {
       tokens.accent.withValues(alpha: theme.brightness == Brightness.dark ? 0.14 : 0.065),
       tokens.surface,
     );
+    if (TvModeScope.isEnabled(context)) return _TvSourcePickerRow(owner: this);
+    FocusNode? menuFocus;
     return Semantics(
       button: true,
       selected: selected,
@@ -268,7 +378,7 @@ class _SourcePickerRow extends StatelessWidget {
       child: GestureDetector(
         onLongPressStart: (details) => _showSourcePickerActions(context, details.globalPosition, pinned, onPinPressed, onWebViewAction),
         onSecondaryTapUp: (details) => _showSourcePickerActions(context, details.globalPosition, pinned, onPinPressed, onWebViewAction),
-        child: Material(
+        child: MotionMaterial(
           color: selected ? selectedColor : theme.colorScheme.surface,
           borderRadius: AppRadii.control,
           child: InkWell(
@@ -317,23 +427,29 @@ class _SourcePickerRow extends StatelessWidget {
                       ],
                     ),
                   ),
-                  IconButton(
-                    key: ValueKey<String>('discovery-source-picker-pin-${source.id}'),
-                    tooltip: pinned ? '取消置顶' : '置顶',
-                    onPressed: () => unawaited(onPinPressed()),
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                      size: 19,
-                      color: pinned ? tokens.accent : tokens.mutedText,
+                  MotionIconButtonSurface(
+                    child: IconButton(
+                      key: ValueKey<String>('discovery-source-picker-pin-${source.id}'),
+                      tooltip: pinned ? '取消置顶' : '置顶',
+                      onPressed: () => unawaited(onPinPressed()),
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                        size: 19,
+                        color: pinned ? tokens.accent : tokens.mutedText,
+                      ),
                     ),
                   ),
-                  PopupMenuButton<_SourcePickerAction>(
-                    key: ValueKey<String>('discovery-source-picker-actions-${source.id}'),
-                    tooltip: '更多操作',
-                    onSelected: (action) => _handleSourcePickerAction(action, onPinPressed, onWebViewAction),
-                    icon: Icon(Icons.more_vert_rounded, size: 20, color: tokens.mutedText),
-                    itemBuilder: (context) => _sourcePickerActionItems(pinned),
+                  MotionPopupMenuSurface(
+                    child: PopupMenuButton<_SourcePickerAction>(
+                      popUpAnimationStyle: motionDisabled(context) ? AnimationStyle.noAnimation : null,
+                      key: ValueKey<String>('discovery-source-picker-actions-${source.id}'),
+                      tooltip: '更多操作',
+                      onOpened: () => menuFocus = FocusManager.instance.primaryFocus,
+                      onSelected: (action) => _handleSourcePickerAction(action, onPinPressed, onWebViewAction, returnFocus: menuFocus),
+                      icon: Icon(Icons.more_vert_rounded, size: 20, color: tokens.mutedText),
+                      itemBuilder: (context) => _sourcePickerActionItems(pinned),
+                    ),
                   ),
                 ],
               ),
@@ -384,27 +500,33 @@ Future<void> _showSourcePickerActions(
 ) async {
   final overlay = Overlay.of(context).context.findRenderObject();
   if (overlay is! RenderBox) return;
+  final returnFocus = FocusManager.instance.primaryFocus;
   final action = await showMenu<_SourcePickerAction>(
     context: context,
+    popUpAnimationStyle: AppMotion.overlayStyle(context),
     position: RelativeRect.fromRect(Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1), Offset.zero & overlay.size),
     items: _sourcePickerActionItems(pinned),
   );
-  if (action != null) _handleSourcePickerAction(action, onPinPressed, onAction);
+  if (action != null) _handleSourcePickerAction(action, onPinPressed, onAction, returnFocus: returnFocus);
 }
 
 List<PopupMenuEntry<_SourcePickerAction>> _sourcePickerActionItems(bool pinned) {
   return <PopupMenuEntry<_SourcePickerAction>>[
     PopupMenuItem<_SourcePickerAction>(
       value: _SourcePickerAction.togglePin,
-      child: ListTile(leading: Icon(pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined), title: Text(pinned ? '取消置顶' : '置顶')),
+      child: MotionListTile(leading: Icon(pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined), title: Text(pinned ? '取消置顶' : '置顶')),
     ),
     const PopupMenuItem<_SourcePickerAction>(
       value: _SourcePickerAction.enterDebug,
-      child: ListTile(leading: Icon(Icons.open_in_browser_rounded), title: Text('进入 WebView 调试')),
+      child: MotionListTile(leading: Icon(Icons.open_in_browser_rounded), title: Text('进入 WebView 调试')),
+    ),
+    const PopupMenuItem<_SourcePickerAction>(
+      value: _SourcePickerAction.exitDebug,
+      child: MotionListTile(leading: Icon(Icons.close_rounded), title: Text('退出 WebView 调试')),
     ),
     const PopupMenuItem<_SourcePickerAction>(
       value: _SourcePickerAction.show,
-      child: ListTile(leading: Icon(Icons.visibility_rounded), title: Text('显示 WebView')),
+      child: MotionListTile(leading: Icon(Icons.visibility_rounded), title: Text('显示 WebView')),
     ),
   ];
 }
@@ -412,16 +534,23 @@ List<PopupMenuEntry<_SourcePickerAction>> _sourcePickerActionItems(bool pinned) 
 void _handleSourcePickerAction(
   _SourcePickerAction action,
   Future<void> Function() onPinPressed,
-  ValueChanged<DiscoverySourceWebViewAction> onAction,
-) {
+  ValueChanged<DiscoverySourceWebViewAction> onAction, {
+  FocusNode? returnFocus,
+}) {
   switch (action) {
     case _SourcePickerAction.togglePin:
-      unawaited(onPinPressed());
+      // Restore the launching row before reordering, while it still has a
+      // layout position. The popup's temporary focus must not become the owner.
+      if (returnFocus?.context != null) returnFocus!.requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(onPinPressed()));
+      WidgetsBinding.instance.ensureVisualUpdate();
     case _SourcePickerAction.enterDebug:
       onAction(DiscoverySourceWebViewAction.enterDebug);
+    case _SourcePickerAction.exitDebug:
+      onAction(DiscoverySourceWebViewAction.exitDebug);
     case _SourcePickerAction.show:
       onAction(DiscoverySourceWebViewAction.show);
   }
 }
 
-enum _SourcePickerAction { togglePin, enterDebug, show }
+enum _SourcePickerAction { togglePin, enterDebug, exitDebug, show }

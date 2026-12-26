@@ -7,16 +7,20 @@
 /// 注意：
 /// - 条目移除只改变局部展示高度，不替换父滚动容器或控制器。
 /// - 业务持久化由调用方负责；本组件只转发不可变数据与动作。
+/// - 类型标签不依赖封面；未读角标与菜单分区，缩略数量通过提示保留精确值。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
+import 'package:mg_read/shared/presentation/widgets/horizontal_edge_fade.dart';
 
 import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/library/presentation/library_book_list_view_data.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_anchored_menu.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_cover.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_list_action.dart';
+import 'package:mg_read/features/library/presentation/widgets/library_book_menu_action.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_removal_transition.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_swipe_actions.dart';
 
@@ -289,7 +293,7 @@ class LibraryBookListItem extends StatelessWidget {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     final bool showAttentionIndicator = presentation.showAttentionIndicator && data.hasAttentionIndicator;
     final String semanticLabel = _bookListItemLabel(
-      title: data.title,
+      title: '${data.title}，${data.contentKindLabel}',
       subtitle: data.subtitle,
       activityLabel: presentation.showActivityLabel ? data.activityLabel : null,
       hasAttentionIndicator: showAttentionIndicator,
@@ -299,7 +303,7 @@ class LibraryBookListItem extends StatelessWidget {
       container: true,
       liveRegion: isPreparing,
       label: isPreparing ? '正在准备阅读内容' : null,
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: AppRadii.surface,
@@ -433,17 +437,26 @@ class _BookListDetails extends StatelessWidget {
               style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w400, height: 1.2),
             ),
           ),
-        if (data.tags.isNotEmpty)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Wrap(
-              spacing: AppSpacing.compact,
-              runSpacing: AppSpacing.unit,
-              children: data.tags.map((LibraryMetadataTagViewData tag) => LibraryMetadataTag(data: tag)).toList(growable: false),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: HorizontalEdgeFade(
+            child: SingleChildScrollView(
+              padding: const EdgeInsetsDirectional.only(end: HorizontalEdgeFade.inset),
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                spacing: AppSpacing.compact,
+                children: <Widget>[
+                  LibraryMetadataTag(
+                    data: LibraryMetadataTagViewData(label: data.contentKindLabel, tone: LibraryMetadataTone.accent),
+                  ),
+                  ...data.tags.map((LibraryMetadataTagViewData tag) => LibraryMetadataTag(data: tag)),
+                ],
+              ),
             ),
           ),
+        ),
       ],
     );
   }
@@ -485,13 +498,17 @@ class _BookListTrailing extends StatelessWidget {
           if (isPreparing)
             const Align(
               alignment: Alignment.centerRight,
-              child: SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+              child: SizedBox.square(dimension: 18, child: MotionCircularProgressIndicator(strokeWidth: 2)),
             ),
           if (!isPreparing && activityLabel != null)
             Positioned(
               top: AppSpacing.section,
               left: 0,
-              right: showMoreAction ? AppSpacing.minimumTouchTarget + AppSpacing.compact : 0,
+              right: showMoreAction
+                  ? AppSpacing.minimumTouchTarget + AppSpacing.compact
+                  : showAttentionIndicator && data.unreadChapterCount == 0
+                  ? AppSpacing.unreadDotSize + AppSpacing.compact * 2
+                  : 0,
               child: Text(
                 activityLabel,
                 textAlign: TextAlign.end,
@@ -511,36 +528,67 @@ class _BookListTrailing extends StatelessWidget {
                         tooltip: '书籍更多操作',
                         menuKey: Key('library-book-overflow-menu-${data.id}'),
                         actions: <LibraryAnchoredMenuAction>[
-                          for (final action in actions)
-                            LibraryAnchoredMenuAction(label: action.labelFor(data), onSelected: () => onAction!(action)),
+                          for (final action in actions) action.toMenuAction(data, onSelected: () => onAction!(action)),
                         ],
-                        triggerBuilder: (BuildContext context, VoidCallback onPressed) => IconButton(
+                        triggerBuilder: (BuildContext context, VoidCallback onPressed) => MotionIconButtonSurface(
+                          child: IconButton(
+                            tooltip: '书籍更多操作',
+                            onPressed: onPressed,
+                            padding: EdgeInsets.zero,
+                            iconSize: 16,
+                            icon: const Icon(Icons.more_vert_rounded),
+                          ),
+                        ),
+                      )
+                    : MotionIconButtonSurface(
+                        child: IconButton(
                           tooltip: '书籍更多操作',
-                          onPressed: onPressed,
+                          onPressed: onMore,
                           padding: EdgeInsets.zero,
                           iconSize: 16,
                           icon: const Icon(Icons.more_vert_rounded),
                         ),
-                      )
-                    : IconButton(
-                        tooltip: '书籍更多操作',
-                        onPressed: onMore,
-                        padding: EdgeInsets.zero,
-                        iconSize: 16,
-                        icon: const Icon(Icons.more_vert_rounded),
                       ),
               ),
             ),
-          if (!isPreparing && showAttentionIndicator)
+          if (!isPreparing && (showAttentionIndicator || data.unreadChapterCount > 0))
             Positioned(
-              top: AppSpacing.section + AppSpacing.unit,
+              top: data.unreadChapterCount > 0 || showMoreAction ? null : AppSpacing.section + AppSpacing.unit,
+              bottom: data.unreadChapterCount > 0 || showMoreAction ? 0 : null,
               right: AppSpacing.compact,
               child: Semantics(
-                label: '有更新',
-                child: ExcludeSemantics(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(color: tokens.notification, shape: BoxShape.circle),
-                    child: const SizedBox(width: AppSpacing.unreadDotSize, height: AppSpacing.unreadDotSize),
+                label: data.unreadChapterCount > 0 ? data.unreadCountLabel : '有更新',
+                child: MotionTooltip(
+                  message: data.unreadChapterCount > 0 ? data.unreadCountLabel : '有更新',
+                  excludeFromSemantics: true,
+                  child: ExcludeSemantics(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: tokens.notification,
+                        borderRadius: AppRadii.pill,
+                        border: Border.all(color: tokens.surface, width: 0.5),
+                      ),
+                      child: data.unreadChapterCount > 0
+                          ? Container(
+                              constraints: const BoxConstraints(minWidth: 28),
+                              height: 20,
+                              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
+                              child: Center(
+                                widthFactor: 1,
+                                heightFactor: 1,
+                                child: Text(
+                                  data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    height: 1,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : const SizedBox.square(dimension: AppSpacing.unreadDotSize),
+                    ),
                   ),
                 ),
               ),

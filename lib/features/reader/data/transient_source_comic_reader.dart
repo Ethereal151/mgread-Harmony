@@ -1,8 +1,7 @@
 /// Route-lifetime comic reader adapter for discovery/detail previews.
 ///
-/// The adapter keeps only the source catalog and a three-entry manifest LRU in
-/// memory. It does not write the bookshelf, Content Library, progress,
-/// bookmarks, or image bytes to disk; shelf reading uses the library adapter.
+/// The catalog, live URLs and reading position belong to the route. Downloaded
+/// images use the shared, bounded disk cache under the remote work's identity.
 /// One lazy HttpClient belongs to this route unless a caller-owned fetcher is
 /// injected, and route disposal closes only the client owned here.
 library;
@@ -12,22 +11,39 @@ import 'dart:typed_data';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 
+import 'package:mg_read/core/content_library/content_library.dart';
+import 'package:mg_read/core/content_limits.dart';
 import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/discovery/application/source_manga_projection.dart';
 import 'package:mg_read/features/reader/application/reader_launch_request.dart';
 import 'package:mg_read/features/reader/data/bounded_reader_session_cache.dart';
-import 'package:mg_read/features/reader/data/content_library_source_comic_reader.dart';
+import 'package:mg_read/features/reader/data/comic_image_transport.dart';
+import 'package:mg_read/features/reader/data/content_library_comic_image_cache.dart';
 
 /// Serves one discovery/detail comic session without requiring a shelf item.
-final class TransientSourceComicReaderDataSource implements ComicReaderDataSource, DisposableReaderDataSource {
+final class TransientSourceComicReaderDataSource
+    implements
+        ComicReaderDataSource,
+        ComicReaderImageCacheStateDataSource,
+        ComicReaderImageReloadDataSource,
+        ComicReaderChapterReloadDataSource,
+        DisposableReaderDataSource {
   TransientSourceComicReaderDataSource({
     required this.detail,
     required this.catalog,
     required this.gateway,
+    Future<ContentLibrary> Function()? loadLibrary,
     ComicImageFetcher? fetcher,
     ComicHttpClientFactory? httpClientFactory,
   }) : assert(fetcher == null || httpClientFactory == null),
        _externalFetcher = fetcher,
-       _httpClientOwner = fetcher == null ? createComicImageHttpClientOwner(httpClientFactory) : null {
+       _httpClientOwner = fetcher == null ? createComicImageHttpClientOwner(httpClientFactory) : null,
+       _imageCache = loadLibrary == null
+           ? null
+           : ContentLibraryComicImageCache(
+               loadLibrary,
+               sourceMangaPreviewCacheId(pluginId: detail.pluginId, remoteContentId: detail.summary.id),
+             ) {
     _chapters = List<PluginChapterSummary>.unmodifiable(catalog.items);
   }
 
@@ -36,11 +52,12 @@ final class TransientSourceComicReaderDataSource implements ComicReaderDataSourc
   final SourceContentGateway gateway;
   final ComicImageFetcher? _externalFetcher;
   final ComicImageHttpClientOwner? _httpClientOwner;
+  final ContentLibraryComicImageCache? _imageCache;
   late final List<PluginChapterSummary> _chapters;
   final BoundedReaderSessionCache<String, _TransientChapterManifest> _manifests =
       BoundedReaderSessionCache<String, _TransientChapterManifest>(maxEntries: 3);
   final Map<String, Future<_TransientChapterManifest>> _manifestLoads = <String, Future<_TransientChapterManifest>>{};
-  final Map<String, Future<Uint8List>> _imageLoads = <String, Future<Uint8List>>{};
+  final _imageLoads = ComicImageRequests();
   bool _disposed = false;
 
   @override
@@ -87,6 +104,24 @@ final class TransientSourceComicReaderDataSource implements ComicReaderDataSourc
     return (await _manifest(chapterId)).content;
   }
 
+  @override
+  Future<ComicChapterContent> reloadChapterContent(String bookId, String chapterId) {
+    _checkBook(bookId);
+    return _imageLoads.reloadChapter(chapterId, () async {
+      _ensureActive();
+      final previous = _manifests[chapterId];
+      final refreshed = await _manifest(chapterId, forceRefresh: true);
+      final pages = {
+        if (previous != null)
+          for (final image in previous.content.images) (pageId: image.id, contentVersion: previous.version),
+        for (final image in refreshed.content.images) (pageId: image.id, contentVersion: refreshed.version),
+      };
+      _ensureActive();
+      await _imageCache?.clearChapter(chapterId, pages);
+      return refreshed.content;
+    });
+  }
+
   Future<_TransientChapterManifest> _manifest(String chapterId, {bool forceRefresh = false}) async {
     final cached = _manifests[chapterId];
     if (!forceRefresh && cached != null) return cached;
@@ -120,47 +155,58 @@ final class TransientSourceComicReaderDataSource implements ComicReaderDataSourc
     if (remote.contentKind != PluginContentKind.manga || remote.chapterId != chapterId || remote.pages.isEmpty) {
       throw const ReaderFailure(ReaderFailureKind.data, '数据源没有返回有效的漫画图片清单。', code: 'source_comic_manifest_invalid', location: '解析漫画章节图片清单');
     }
-    final version = remote.updatedAt?.toUtc().millisecondsSinceEpoch ?? 1;
-    final pages = List<PluginMangaPage>.unmodifiable(remote.pages);
-    final content = ComicChapterContent(
-      chapterId: chapterId,
-      title: remote.title ?? _chapterById(chapterId).title,
-      contentVersion: '$version',
-      images: [
-        for (final page in pages)
-          ComicImageInfo(
-            id: page.id,
-            index: page.index,
-            width: page.width,
-            height: page.height,
-            contentType: page.mimeType,
-            contentVersion: '$version',
-          ),
-      ],
+    final projection = projectSourceMangaChapter(remote, chapterId);
+    final version = projection.descriptors.first.contentVersion;
+    final manifest = _TransientChapterManifest(
+      version: version,
+      pages: {for (final page in remote.pages) page.id: page},
+      content: ComicChapterContent(
+        chapterId: chapterId,
+        title: remote.title ?? _chapterById(chapterId).title,
+        contentVersion: '$version',
+        images: [
+          for (final (index, page) in projection.descriptors.indexed)
+            ComicImageInfo(
+              id: page.pageId,
+              index: index,
+              width: page.width,
+              height: page.height,
+              contentType: page.mimeType,
+              contentVersion: '$version',
+            ),
+        ],
+      ),
     );
-    _validateImages(content);
-    final manifest = _TransientChapterManifest(content: content, pages: pages);
     _manifests[chapterId] = manifest;
     return manifest;
   }
 
   @override
-  Future<Uint8List> loadImageBytes(String bookId, String chapterId, String imageId) {
+  Future<Uint8List> loadImageBytes(String bookId, String chapterId, String imageId) =>
+      _requestImage(bookId, chapterId, imageId, reload: false);
+
+  @override
+  Future<Uint8List> reloadImageBytes(String bookId, String chapterId, String imageId) =>
+      _requestImage(bookId, chapterId, imageId, reload: true);
+
+  Future<Uint8List> _requestImage(String bookId, String chapterId, String imageId, {required bool reload}) {
     _checkBook(bookId);
-    final key = '$chapterId\u0000$imageId';
-    final active = _imageLoads[key];
-    if (active != null) return active;
-    final task = _loadImageBytes(chapterId, imageId);
-    _imageLoads[key] = task;
-    return task.whenComplete(() {
-      if (identical(_imageLoads[key], task)) _imageLoads.remove(key);
-    });
+    return _imageLoads.load(
+      chapterId,
+      imageId,
+      reload: reload,
+      fetch: (fresh) => _loadImageBytes(chapterId, imageId, reload: fresh),
+    );
   }
 
-  Future<Uint8List> _loadImageBytes(String chapterId, String imageId) async {
+  Future<Uint8List> _loadImageBytes(String chapterId, String imageId, {required bool reload}) async {
+    _ensureActive();
     var manifest = await _manifest(chapterId);
     var page = manifest.page(imageId);
     if (page == null) throw StateError('Source comic image is not in the chapter.');
+    final cached = reload ? null : await _imageCache?.read(chapterId: chapterId, pageId: imageId, version: manifest.version);
+    _ensureActive();
+    if (cached != null) return cached;
     var refreshed = false;
     if (manifest.needsRefresh(page)) {
       manifest = await _refreshManifest(chapterId, manifest);
@@ -168,22 +214,39 @@ final class TransientSourceComicReaderDataSource implements ComicReaderDataSourc
       page = manifest.page(imageId);
       if (page == null) throw StateError('Source comic image is not in the refreshed chapter.');
     }
+    Uint8List bytes;
     try {
-      return await _fetchImage(page.url);
+      bytes = await _fetchImage(page.url);
     } on Object catch (error) {
-      if (!refreshed &&
-          shouldRefreshComicResourceAfterFailure(error, regenerable: page.resourcePolicy != PluginMangaPageResourcePolicy.durable)) {
-        manifest = await _refreshManifest(chapterId, manifest);
-        page = manifest.page(imageId);
-        if (page == null) throw StateError('Source comic image is not in the refreshed chapter.');
-        try {
-          return await _fetchImage(page.url);
-        } on Object catch (retryError) {
-          throw _imageFailure(retryError);
-        }
+      if (refreshed ||
+          !shouldRefreshComicResourceAfterFailure(error, regenerable: page.resourcePolicy != PluginMangaPageResourcePolicy.durable)) {
+        throw _imageFailure(error);
       }
-      throw _imageFailure(error);
+      manifest = await _refreshManifest(chapterId, manifest);
+      page = manifest.page(imageId);
+      if (page == null) throw StateError('Source comic image is not in the refreshed chapter.');
+      try {
+        bytes = await _fetchImage(page.url);
+      } on Object catch (retryError) {
+        throw _imageFailure(retryError);
+      }
     }
+    _ensureActive();
+    if (bytes.isEmpty || bytes.lengthInBytes > ContentLimits.imageBytes) {
+      throw _imageFailure(StateError('Source comic image has an invalid byte length.'));
+    }
+    await _imageCache?.save(chapterId: chapterId, pageId: imageId, version: manifest.version, bytes: bytes, mimeType: page.mimeType);
+    return bytes;
+  }
+
+  @override
+  Future<bool> isImagePersistentlyCached(String bookId, String chapterId, String imageId) async {
+    _checkBook(bookId);
+    final cache = _imageCache;
+    if (cache == null) return false;
+    final manifest = await _manifest(chapterId);
+    if (manifest.page(imageId) == null) return false;
+    return await cache.read(chapterId: chapterId, pageId: imageId, version: manifest.version) != null;
   }
 
   Future<_TransientChapterManifest> _refreshManifest(String chapterId, _TransientChapterManifest stale) async {
@@ -243,16 +306,6 @@ final class TransientSourceComicReaderDataSource implements ComicReaderDataSourc
     return offset;
   }
 
-  void _validateImages(ComicChapterContent content) {
-    final ids = <String>{};
-    for (var index = 0; index < content.images.length; index += 1) {
-      final image = content.images[index];
-      if (image.id.trim().isEmpty || !ids.add(image.id) || image.index != index) {
-        throw StateError('Source comic image manifest is invalid.');
-      }
-    }
-  }
-
   void _checkBook(String bookId) {
     _ensureActive();
     if (bookId != detail.summary.id) throw ArgumentError.value(bookId, 'bookId');
@@ -264,17 +317,13 @@ final class TransientSourceComicReaderDataSource implements ComicReaderDataSourc
 }
 
 final class _TransientChapterManifest {
-  const _TransientChapterManifest({required this.content, required this.pages});
+  const _TransientChapterManifest({required this.content, required this.pages, required this.version});
 
   final ComicChapterContent content;
-  final List<PluginMangaPage> pages;
+  final Map<String, PluginMangaPage> pages;
+  final int version;
 
-  PluginMangaPage? page(String imageId) {
-    for (final page in pages) {
-      if (page.id == imageId) return page;
-    }
-    return null;
-  }
+  PluginMangaPage? page(String imageId) => pages[imageId];
 
   bool needsRefresh(PluginMangaPage page) =>
       page.resourcePolicy == PluginMangaPageResourcePolicy.refreshable && !page.expiresAt!.isAfter(DateTime.now().toUtc());

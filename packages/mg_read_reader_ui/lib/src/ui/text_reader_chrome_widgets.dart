@@ -8,7 +8,9 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
       ignoring: !_controlsVisible,
       child: AnimatedOpacity(
         opacity: _controlsVisible ? 1 : 0,
-        duration: const Duration(milliseconds: 180),
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
         child: Stack(
           children: <Widget>[
             Align(alignment: Alignment.topCenter, child: _buildTopBar()),
@@ -31,7 +33,7 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Material(
+          MotionMaterial(
             key: const ValueKey<String>('reader-primary-top-bar'),
             color: _palette.panel,
             elevation: 0,
@@ -68,10 +70,12 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
                     child: ReaderAccessibleTooltip(
                       label: ReaderStrings.back,
                       onTap: _requestExit,
-                      child: IconButton(
-                        key: const ValueKey<String>('reader-back-action'),
-                        onPressed: _requestExit,
-                        icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                      child: MotionIconButtonSurface(
+                        child: IconButton(
+                          key: const ValueKey<String>('reader-back-action'),
+                          onPressed: _requestExit,
+                          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                        ),
                       ),
                     ),
                   ),
@@ -83,18 +87,20 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
                         ReaderAccessibleTooltip(
                           label: bookmarkLabel,
                           onTap: _toggleBookmark,
-                          child: IconButton(
-                            key: const ValueKey<String>(
-                              'reader-toolbar-bookmark',
-                            ),
-                            onPressed: _toggleBookmark,
-                            icon: Icon(
-                              _isCurrentBookmarked
-                                  ? Icons.bookmark_rounded
-                                  : Icons.bookmark_border_rounded,
-                              color: _isCurrentBookmarked
-                                  ? _palette.accent
-                                  : null,
+                          child: MotionIconButtonSurface(
+                            child: IconButton(
+                              key: const ValueKey<String>(
+                                'reader-toolbar-bookmark',
+                              ),
+                              onPressed: _toggleBookmark,
+                              icon: Icon(
+                                _isCurrentBookmarked
+                                    ? Icons.bookmark_rounded
+                                    : Icons.bookmark_border_rounded,
+                                color: _isCurrentBookmarked
+                                    ? _palette.accent
+                                    : null,
+                              ),
                             ),
                           ),
                         ),
@@ -102,12 +108,17 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
                           ReaderAccessibleTooltip(
                             label: ReaderStrings.refreshChapter,
                             onTap: refreshAction,
-                            child: IconButton(
-                              key: const ValueKey<String>(
-                                'reader-toolbar-refresh-chapter',
+                            child: MotionIconButtonSurface(
+                              child: IconButton(
+                                key: const ValueKey<String>(
+                                  'reader-toolbar-refresh-chapter',
+                                ),
+                                onPressed: refreshAction,
+                                icon: const Icon(
+                                  Icons.refresh_rounded,
+                                  size: 21,
+                                ),
                               ),
-                              onPressed: refreshAction,
-                              icon: const Icon(Icons.refresh_rounded, size: 21),
                             ),
                           ),
                         if (widget.extensions.chapterCacheCapability != null ||
@@ -199,9 +210,18 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
     };
   }
 
+  String _bookProgressLabel(double value) {
+    final total = _catalogTotal > 0 ? _catalogTotal : _catalog.length;
+    if (total <= 0) return '全书进度暂不可用';
+    if (value <= 0) return '全书 0% · 书籍信息';
+    final index = (value.clamp(0, 1) * total).floor().clamp(0, total - 1);
+    final chapter = _catalogByIndex[index];
+    return '全书 ${(value * 100).toStringAsFixed(1)}% · ${chapter?.title ?? '第${index + 1}章'}';
+  }
+
   Widget _buildBottomBar() {
     final double progress = _sliderPreview ?? _progress?.bookFraction ?? 0;
-    return Material(
+    return MotionMaterial(
       color: _palette.panel,
       elevation: 0,
       child: SafeArea(
@@ -214,6 +234,13 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
+              Text(
+                _bookProgressLabel(progress),
+                key: const ValueKey('reader-book-progress-label'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: _palette.secondaryText),
+              ),
               Row(
                 children: <Widget>[
                   TextButton(
@@ -225,7 +252,8 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
                       textStyle: const TextStyle(fontSize: 13),
                     ),
                     onPressed: () => unawaited(
-                      _previousChapter(
+                      _navigateLogicalChapter(
+                        -1,
                         dismissControls: true,
                         showLoadingOverlay: true,
                       ),
@@ -233,7 +261,9 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
                     child: const Text(ReaderStrings.previousChapter),
                   ),
                   Expanded(
-                    child: Slider(
+                    child: MotionSlider(
+                      label: _bookProgressLabel(progress),
+                      semanticFormatterCallback: _bookProgressLabel,
                       value: progress.clamp(0, 1),
                       onChanged: (double value) =>
                           setState(() => _sliderPreview = value),
@@ -247,7 +277,8 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
                       textStyle: const TextStyle(fontSize: 13),
                     ),
                     onPressed: () => unawaited(
-                      _nextChapter(
+                      _navigateLogicalChapter(
+                        1,
                         dismissControls: true,
                         showLoadingOverlay: true,
                       ),

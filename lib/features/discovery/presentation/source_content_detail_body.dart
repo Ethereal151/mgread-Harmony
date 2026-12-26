@@ -95,6 +95,9 @@ class _SourceDetailBody extends StatelessWidget {
     final attributes = _displayAttributes(content.attributes).toList(growable: false);
     final chapterTotal = _chapterTotal(detailTotal: content.chapterCount, loadedCount: bundle.chapters.items.length);
     final recommendationCandidates = _recommendationCandidates(relatedContents, excludedId: content.id);
+    if (TvModeScope.isEnabled(context) && (content.contentKind == PluginContentKind.video || onShelfAction == null)) {
+      return _TvContentDetail(body: this, canPlay: canStartReading, canChangeShelf: canChangeShelf);
+    }
     final VoidCallback? coverAction = isVideo
         ? canStartReading
               ? () => unawaited(
@@ -185,7 +188,7 @@ class _SourceDetailBody extends StatelessWidget {
                     minimumSize: const Size.fromHeight(54),
                     foregroundColor: canChangeShelf ? tokens.accent : tokens.mutedText,
                     side: BorderSide(color: canChangeShelf ? tokens.accent : tokens.divider),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    shape: const RoundedRectangleBorder(borderRadius: AppRadii.control),
                   ),
                 ),
               ),
@@ -213,7 +216,7 @@ class _SourceDetailBody extends StatelessWidget {
                     backgroundColor: canStartReading ? tokens.accent : tokens.mutedSurface,
                     disabledBackgroundColor: tokens.mutedSurface,
                     disabledForegroundColor: tokens.mutedText,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    shape: const RoundedRectangleBorder(borderRadius: AppRadii.control),
                   ),
                   child: isRefreshing || isCatalogLoading
                       ? const _DetailLoadingButtonLabel()
@@ -269,7 +272,7 @@ class _SourceDetailBody extends StatelessWidget {
           const SizedBox(height: AppSpacing.comfortable),
           _RecommendationsSection(candidates: recommendationCandidates, onRecommendationRequested: onRecommendationRequested),
           const SizedBox(height: AppSpacing.regular),
-          Material(
+          MotionMaterial(
             color: tokens.mutedSurface,
             borderRadius: BorderRadius.circular(14),
             child: Semantics(
@@ -327,6 +330,6 @@ class _SourceDetailBody extends StatelessWidget {
     if (url == null || (url.scheme != 'http' && url.scheme != 'https')) return;
     final launched = await onExternalUrlRequested(url);
     if (!context.mounted || launched) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法调用系统浏览器打开该链接。')));
+    ScaffoldMessenger.of(context).showMotionSnackBar(context, const SnackBar(content: Text('无法调用系统浏览器打开该链接。')));
   }
 }

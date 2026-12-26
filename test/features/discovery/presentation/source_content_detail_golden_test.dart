@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,6 +43,18 @@ void main() {
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/source_content_detail_compact_light.png'));
   });
 
+  for (final rating in [true, false]) {
+    testWidgets('320dp detail shows complete statistics with rating=$rating', (tester) async {
+      await _setViewport(tester, const Size(320, 568));
+      await tester.pumpWidget(_DetailGoldenHost(useReference: rating));
+      await tester.pumpAndSettle();
+      for (final label in rating ? ['9.7', '42.3万人'] : ['1.22万', '收藏 49']) {
+        final paragraph = tester.renderObject<RenderParagraph>(find.text(label));
+        expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+        expect(tester.getRect(find.text(label)).width, greaterThan(0));
+      }
+    });
+  }
   testWidgets('formats numeric source stats without duplicating the word label', (WidgetTester tester) async {
     await _setViewport(tester, const Size(390, 900));
     await tester.pumpWidget(const _DetailGoldenHost());
@@ -59,7 +72,7 @@ void main() {
 
     final BuildContext detailContext = tester.element(find.byKey(const Key('source-content-detail-sheet')));
     expect(Theme.of(detailContext).brightness, Brightness.light);
-    expect(Theme.of(detailContext).colorScheme.primary, AppThemeColor.warm.accent);
+    expect(Theme.of(detailContext).colorScheme.primary, const Color(0xFFCC8836));
   });
 
   testWidgets('uses the complete catalog length as the chapter count', (WidgetTester tester) async {
@@ -109,6 +122,26 @@ void main() {
     expect(requestedContent?.title, '大道朝天');
   });
 
+  testWidgets('recommendations stop at release without inertia in no-animation mode', (tester) async {
+    await _setViewport(tester, const Size(390, 900));
+    await tester.pumpWidget(const _DetailGoldenHost(useReference: true, disableAnimations: true));
+    await tester.pumpAndSettle();
+    final recommendations = find.byKey(const Key('source-detail-recommendations-scroll'));
+    await tester.scrollUntilVisible(recommendations, 280, scrollable: _detailVerticalScrollableFinder());
+    await tester.ensureVisible(recommendations);
+    await tester.pumpAndSettle();
+    final horizontal = find.descendant(of: recommendations, matching: find.byType(Scrollable));
+    final position = tester.state<ScrollableState>(horizontal).position;
+    await tester.fling(horizontal, const Offset(-100, 0), 1200);
+    await tester.pump();
+    final releasedAt = position.pixels;
+    expect(releasedAt, greaterThan(0));
+    expect(releasedAt, lessThan(position.maxScrollExtent));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(position.pixels, releasedAt);
+    expect(position.isScrollingNotifier.value, isFalse);
+  });
+
   testWidgets('reveals more chapters locally without another source request', (WidgetTester tester) async {
     await _setViewport(tester, const Size(390, 900));
     final gateway = _GoldenDetailGateway(catalogItemCount: 22);
@@ -140,11 +173,59 @@ void main() {
     expect(find.text('变身绝色女神（ai加料）'), findsWidgets);
     expect(find.text('加载中'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.byKey(const Key('source-detail-start-reading'))).onPressed, isNull);
+    final scrollable = tester.state<ScrollableState>(_detailVerticalScrollableFinder().first);
 
     gateway.complete();
-    await tester.pumpAndSettle();
+    await tester.pump();
+    expect(tester.state<ScrollableState>(_detailVerticalScrollableFinder().first), same(scrollable));
     expect(find.text('来源页面已验证的作品简介。'), findsOneWidget);
     expect(find.text('加载中'), findsNothing);
+  });
+
+  testWidgets('shelf detail keeps the same scrolling surface as persisted chapters arrive', (tester) async {
+    await _setViewport(tester, const Size(390, 900));
+    final gateway = _DelayedDetailGateway();
+    final seed = Completer<SourceContentDetailSeed>();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDeferredSourceContentDetailSheet(
+                context,
+                seed: seed.future,
+                previewDetail: gateway.detail,
+                previewPluginVersion: '1.0.0',
+                gateway: gateway,
+                shelfState: SourceDetailShelfState.alreadyAdded,
+                onShelfAction: (_) async {},
+                onStartReading: () async {},
+              ),
+              child: const Text('打开详情'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开详情'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final scrollable = tester.state<ScrollableState>(_detailVerticalScrollableFinder().first);
+    seed.complete(
+      SourceContentDetailSeed(
+        pluginId: gateway.pluginId,
+        pluginVersion: '1.0.0',
+        id: gateway.bookId,
+        initialDetail: gateway.detail,
+        initialCatalog: AliceBookHouseDetailFixture.firstCatalogPage,
+      ),
+    );
+    await tester.pump();
+    expect(tester.state<ScrollableState>(_detailVerticalScrollableFinder().first), same(scrollable));
+    gateway.complete();
+    await tester.pumpAndSettle();
+    expect(tester.state<ScrollableState>(_detailVerticalScrollableFinder().first), same(scrollable));
   });
 
   testWidgets('uses a compact shimmering detail skeleton before a summary exists', (tester) async {
@@ -207,6 +288,7 @@ class _DetailGoldenHost extends StatelessWidget {
     this.useReference = false,
     this.includeInitialContent = true,
     this.appTheme,
+    this.disableAnimations = false,
     this.onRecommendationRequested,
     this.onCopyFailure,
   });
@@ -215,6 +297,7 @@ class _DetailGoldenHost extends StatelessWidget {
   final bool useReference;
   final bool includeInitialContent;
   final ThemeData? appTheme;
+  final bool disableAnimations;
   final SourceRecommendationRequested? onRecommendationRequested;
   final SourceDetailFailureCopy? onCopyFailure;
 
@@ -226,7 +309,11 @@ class _DetailGoldenHost extends StatelessWidget {
     builder: (BuildContext context, Widget? child) {
       final MediaQueryData mediaQuery = MediaQuery.of(context);
       return MediaQuery(
-        data: mediaQuery.copyWith(padding: const EdgeInsets.only(top: 24), viewPadding: const EdgeInsets.only(top: 24)),
+        data: mediaQuery.copyWith(
+          padding: const EdgeInsets.only(top: 24),
+          viewPadding: const EdgeInsets.only(top: 24),
+          disableAnimations: disableAnimations,
+        ),
         child: child ?? const SizedBox.shrink(),
       );
     },

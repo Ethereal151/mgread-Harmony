@@ -1,3 +1,6 @@
+/// Paragraph spacing belongs between blocks on one page. Omitting the final
+/// spacer keeps a fitted last line from overflowing without repaginating text
+/// or changing any saved semantic anchor or reader preference.
 part of 'text_reader_view.dart';
 
 // ignore_for_file: invalid_use_of_protected_member
@@ -91,40 +94,50 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
     if (_failure != null && _content == null) {
       return _CenteredStatus(
         color: _palette.secondaryText,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.refresh_rounded, size: 34, color: _palette.accent),
-            const SizedBox(height: 10),
-            Text(
-              _failure?.message ?? ReaderStrings.loadFailed,
-              key: const Key('text-reader-status-message'),
-              textAlign: TextAlign.center,
-            ),
-            if (_failure?.location case final String location) ...<Widget>[
-              const SizedBox(height: 6),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.refresh_rounded, size: 34, color: _palette.accent),
+              const SizedBox(height: 10),
               Text(
-                '发生位置：$location',
-                key: const Key('text-reader-status-location'),
+                _failure?.message ?? ReaderStrings.loadFailed,
+                key: const Key('text-reader-status-message'),
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: _palette.secondaryText),
+              ),
+              if (_failure?.location case final String location) ...<Widget>[
+                const SizedBox(height: 6),
+                Text(
+                  '发生位置：$location',
+                  key: const Key('text-reader-status-location'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: _palette.secondaryText),
+                ),
+              ],
+              if (_failure?.code case final String code) ...<Widget>[
+                const SizedBox(height: 3),
+                Text(
+                  '诊断编号：$code',
+                  key: const Key('text-reader-status-code'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: _palette.secondaryText),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ReaderFailureDetails(
+                failure: _failure!,
+                bookId: widget.bookId,
+                bookTitle: _book?.title,
+                color: _palette.secondaryText,
+              ),
+              const SizedBox(height: 10),
+              FilledButton.tonal(
+                onPressed: _restart,
+                child: const Text(ReaderStrings.retry),
               ),
             ],
-            if (_failure?.code case final String code) ...<Widget>[
-              const SizedBox(height: 3),
-              Text(
-                '诊断编号：$code',
-                key: const Key('text-reader-status-code'),
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: _palette.secondaryText),
-              ),
-            ],
-            const SizedBox(height: 10),
-            FilledButton.tonal(
-              onPressed: _initialize,
-              child: const Text(ReaderStrings.retry),
-            ),
-          ],
+          ),
         ),
       );
     }
@@ -151,10 +164,12 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
                   child: ReaderAccessibleTooltip(
                     label: ReaderStrings.back,
                     onTap: _requestExit,
-                    child: IconButton(
-                      key: const ValueKey<String>('reader-back-action'),
-                      onPressed: _requestExit,
-                      icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                    child: MotionIconButtonSurface(
+                      child: IconButton(
+                        key: const ValueKey<String>('reader-back-action'),
+                        onPressed: _requestExit,
+                        icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                      ),
                     ),
                   ),
                 ),
@@ -280,7 +295,7 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
     if (_pages.isEmpty) {
       return Center(
         child: _changingChapter
-            ? const CircularProgressIndicator(strokeWidth: 2)
+            ? const MotionCircularProgressIndicator(strokeWidth: 2)
             : Text(
                 _content!.paragraphs.isEmpty
                     ? ReaderStrings.emptyChapter
@@ -443,7 +458,7 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
   Widget _chapterBoundary(String label, {bool loading = false}) {
     return Center(
       child: _changingChapter || loading
-          ? const CircularProgressIndicator(strokeWidth: 2)
+          ? const MotionCircularProgressIndicator(strokeWidth: 2)
           : Text(label, style: TextStyle(color: _palette.secondaryText)),
     );
   }
@@ -486,6 +501,14 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
     final int resolvedPageCount = pageCount ?? _pages.length;
     final double resolvedBookFraction =
         bookFraction ?? _progress?.bookFraction ?? 0;
+    final range = page.titleRange;
+    final title = range == null
+        ? null
+        : Text(
+            range.textInside(content.title),
+            style: _titleTextStyle,
+            textScaler: _textScaler,
+          );
     return SafeArea(
       child: Stack(
         children: <Widget>[
@@ -500,52 +523,24 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  if (page.showsTitle) ...<Widget>[
-                    Text(
-                      content.title,
-                      style: _titleTextStyle,
-                      textScaler: _textScaler,
-                    ),
-                    const SizedBox(height: 28),
+                  if (title != null) ...<Widget>[
+                    if (page.blocks.isEmpty)
+                      Flexible(
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: title,
+                        ),
+                      )
+                    else ...[
+                      title,
+                      const SizedBox(height: 28),
+                    ],
                   ],
                   for (final ReaderPageBlock block in page.blocks) ...<Widget>[
                     if (block.text.isNotEmpty || block.hasParagraphTrailing)
-                      Text.rich(
-                        TextSpan(
-                          style: _bodyTextStyle,
-                          children: <InlineSpan>[
-                            TextSpan(
-                              text: block.text.isEmpty
-                                  ? ''
-                                  : block.isParagraphStart
-                                  ? _indented(block.text)
-                                  : block.text,
-                            ),
-                            if (block.hasParagraphTrailing &&
-                                _preferences.showParagraphComments)
-                              WidgetSpan(
-                                alignment: PlaceholderAlignment.middle,
-                                child: _inlineParagraphComment(
-                                  target: ReaderCommentTarget.paragraph(
-                                    widget.bookId,
-                                    content.chapterId,
-                                    block.paragraphId,
-                                  ),
-                                  onPressed: () => _showComments(
-                                    ReaderCommentTarget.paragraph(
-                                      widget.bookId,
-                                      content.chapterId,
-                                      block.paragraphId,
-                                    ),
-                                    title: ReaderCommentStrings.paragraphTitle,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        textScaler: _textScaler,
-                      ),
-                    if (block.isParagraphEnd)
+                      _buildPageBlock(block, content.chapterId),
+                    if (block.isParagraphEnd &&
+                        !identical(block, page.blocks.last))
                       SizedBox(height: _preferences.paragraphSpacing),
                   ],
                   if (page.showsChapterTrailing)
@@ -600,6 +595,36 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
     );
   }
 
+  Widget _buildPageBlock(ReaderPageBlock block, String chapterId) {
+    final bool showComment =
+        block.hasParagraphTrailing && _preferences.showParagraphComments;
+    final ReaderCommentTarget? target = showComment
+        ? ReaderCommentTarget.paragraph(
+            widget.bookId,
+            chapterId,
+            block.paragraphId,
+          )
+        : null;
+    return ReaderBodyText(
+      text: block.text,
+      style: _bodyTextStyle,
+      firstLineIndent: block.isParagraphStart
+          ? _preferences.firstLineIndent
+          : 0,
+      textScaler: _textScaler,
+      endsWithSoftBreak: block.endsWithSoftBreak,
+      trailing: target == null
+          ? null
+          : _inlineParagraphComment(
+              target: target,
+              onPressed: () => _showComments(
+                target,
+                title: ReaderCommentStrings.paragraphTitle,
+              ),
+            ),
+    );
+  }
+
   Widget _buildChapterCommentSummary({
     double height = 168,
     TextChapterContent? chapterContent,
@@ -618,7 +643,7 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
     final double resolvedHeight = height.clamp(0, 168).toDouble();
     return SizedBox(
       height: resolvedHeight,
-      child: Material(
+      child: MotionMaterial(
         color: _palette.panel.withValues(alpha: .82),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),

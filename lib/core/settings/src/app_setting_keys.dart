@@ -1,8 +1,23 @@
+/// Typed application preferences; storage and change notifications are owned by
+/// AppSettingsManager. Audio resume is enabled by default for existing installs.
+/// Video decoder/output choices default to automatic device compatibility;
+/// Android's pre-engine renderer launch preference remains native-owned.
+library;
+
 import 'setting_key.dart';
 import 'settings_registry.dart';
 
 final class AppSettingKeys {
   static const appearanceDocument = SettingsDocumentDefinition(id: 'app-settings:settings.appearance', kind: 'settings.appearance');
+
+  /// Local presentation preference; library and playback records stay shared.
+  static const tvMode = SettingKey<bool>(
+    id: 'appearance.tvMode',
+    documentKind: 'settings.appearance',
+    defaultValue: false,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
 
   static const themeMode = SettingKey<String>(
     id: 'appearance.themeMode',
@@ -10,6 +25,15 @@ final class AppSettingKeys {
     defaultValue: 'system',
     codec: SettingCodec<String>(_stringEncode, _stringDecode),
     validator: _validateThemeMode,
+  );
+
+  /// Presentation only; disabling motion never pauses playback or async work.
+  static const noAnimations = SettingKey<bool>(
+    id: 'appearance.noAnimations',
+    documentKind: 'settings.appearance',
+    defaultValue: false,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
   );
 
   /// Accent palette for host application light surfaces.
@@ -86,12 +110,13 @@ final class AppSettingKeys {
     validator: _validateDiscoveryPinnedSourceIds,
   );
 
-  static const discoveryRecentSourceIds = SettingKey<List<String>>(
-    id: 'discovery.recentSourceIds',
+  /// Small, replaceable TV navigation cache; decoded by discovery, not settings.
+  static const tvDiscoveryNavigation = SettingKey<Map<String, Object?>>(
+    id: 'discovery.tvNavigation',
     documentKind: 'settings.discovery',
-    defaultValue: <String>[],
-    codec: SettingCodec<List<String>>(_discoveryRecentSourceIdsEncode, _discoveryRecentSourceIdsDecode, freeze: freezeSettingList<String>),
-    validator: _validateDiscoveryRecentSourceIds,
+    defaultValue: <String, Object?>{},
+    codec: SettingCodec<Map<String, Object?>>(_readerPreferencesEncode, _tvNavigationDecode, freeze: freezeJsonSettingMap),
+    validator: _validateReaderPreferences,
   );
 
   static const libraryDocument = SettingsDocumentDefinition(id: 'app-settings:settings.library', kind: 'settings.library');
@@ -103,6 +128,23 @@ final class AppSettingKeys {
     defaultValue: 24,
     codec: SettingCodec<int>(_intEncode, _intDecode),
     validator: _validateBookshelfCatalogRefreshIntervalHours,
+  );
+
+  /// Whether opening the bookshelf automatically checks for new chapters.
+  static const bookshelfCatalogAutoRefreshEnabled = SettingKey<bool>(
+    id: 'library.bookshelfCatalogAutoRefreshEnabled',
+    documentKind: 'settings.library',
+    defaultValue: true,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
+
+  static const bookshelfUnreadBadgeEnabled = SettingKey<bool>(
+    id: 'library.bookshelfUnreadBadgeEnabled',
+    documentKind: 'settings.library',
+    defaultValue: true,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
   );
 
   /// UTC epoch milliseconds of the most recent automatic bookshelf check.
@@ -215,8 +257,45 @@ final class AppSettingKeys {
     validator: _validateAudioExitBehavior,
   );
 
+  /// Decoder preference sampled when a video route is opened.
+  static const videoDecoderMode = SettingKey<String>(
+    id: 'mediaPlayback.videoDecoderMode',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: 'auto',
+    codec: SettingCodec<String>(_stringEncode, _stringDecode),
+    validator: _validateVideoDecoderMode,
+  );
+
+  /// Android video output override; automatic preserves device compatibility.
+  static const videoAndroidOutputMode = SettingKey<String>(
+    id: 'mediaPlayback.videoAndroidOutputMode',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: 'auto',
+    codec: SettingCodec<String>(_stringEncode, _stringDecode),
+    validator: _validateVideoAndroidOutputMode,
+  );
+
+  /// Best-effort HLS ad filtering sampled when a video route is opened.
+  static const videoAdFilterEnabled = SettingKey<bool>(
+    id: 'mediaPlayback.videoAdFilterEnabled',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: true,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
+
   static const audioKeepScreenOn = SettingKey<bool>(
     id: 'mediaPlayback.audioKeepScreenOn',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: true,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
+
+  /// Controls durable audio progress reads/writes, preserving existing records
+  /// while disabled. In-session playback recovery remains available.
+  static const audioRememberPosition = SettingKey<bool>(
+    id: 'mediaPlayback.audioRememberPosition',
     documentKind: 'settings.mediaPlayback',
     defaultValue: true,
     codec: SettingCodec<bool>(_boolEncode, _boolDecode),
@@ -235,8 +314,45 @@ final class AppSettingKeys {
     validator: _validateAudioMiniPlayerStyle,
   );
 
+  static const updatesDocument = SettingsDocumentDefinition(id: 'app-settings:settings.updates', kind: 'settings.updates');
+  static const sourceAutoUpdateCheckEnabled = SettingKey<bool>(
+    id: 'updates.sourceAutoCheckEnabled',
+    documentKind: 'settings.updates',
+    defaultValue: true,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
+  static const sourceUpdateCheckState = SettingKey<Map<String, Object?>>(
+    id: 'updates.sourceCheckState',
+    documentKind: 'settings.updates',
+    defaultValue: <String, Object?>{},
+    codec: SettingCodec<Map<String, Object?>>(_readerPreferencesEncode, _readerPreferencesDecode, freeze: freezeJsonSettingMap),
+    validator: _validateReaderPreferences,
+  );
+  static const bookshelfCatalogCheckState = SettingKey<Map<String, Object?>>(
+    id: 'updates.catalogCheckState',
+    documentKind: 'settings.updates',
+    defaultValue: <String, Object?>{},
+    codec: SettingCodec<Map<String, Object?>>(_readerPreferencesEncode, _readerPreferencesDecode, freeze: freezeJsonSettingMap),
+    validator: _validateReaderPreferences,
+  );
+
+  static const lanSyncDocument = SettingsDocumentDefinition(id: 'app-settings:settings.lanSync', kind: 'settings.lanSync');
+  static const lanSyncEnabled = SettingKey<bool>(
+    id: 'lanSync.enabled',
+    documentKind: 'settings.lanSync',
+    defaultValue: true,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
+
   static const all = <SettingKey<dynamic>>[
+    tvMode,
+    sourceAutoUpdateCheckEnabled,
+    sourceUpdateCheckState,
+    bookshelfCatalogCheckState,
     themeMode,
+    noAnimations,
     themeColor,
     darkThemeColor,
     homeLayoutMode,
@@ -245,8 +361,10 @@ final class AppSettingKeys {
     searchHistory,
     discoverySourceId,
     discoveryPinnedSourceIds,
-    discoveryRecentSourceIds,
+    tvDiscoveryNavigation,
     bookshelfCatalogRefreshIntervalHours,
+    bookshelfCatalogAutoRefreshEnabled,
+    bookshelfUnreadBadgeEnabled,
     bookshelfCatalogLastCheckedAtMs,
     profileIdentity,
     diagnosticsEnabled,
@@ -257,12 +375,18 @@ final class AppSettingKeys {
     comicReaderPreferences,
     audioExitBehavior,
     audioKeepScreenOn,
+    audioRememberPosition,
     audioMiniPlayerStyle,
+    videoDecoderMode,
+    videoAndroidOutputMode,
+    videoAdFilterEnabled,
+    lanSyncEnabled,
   ];
 
   static final registry = SettingsRegistry(
     keys: all,
     documents: const [
+      updatesDocument,
       appearanceDocument,
       searchHistoryDocument,
       discoveryDocument,
@@ -272,11 +396,20 @@ final class AppSettingKeys {
       networkProxyDocument,
       readerPreferencesDocument,
       mediaPlaybackDocument,
+      lanSyncDocument,
     ],
   );
 }
 
 Object? _stringEncode(String value) => value;
+void _validateVideoDecoderMode(String value) {
+  if (!const {'auto', 'hardware', 'software'}.contains(value)) throw ArgumentError.value(value);
+}
+
+void _validateVideoAndroidOutputMode(String value) {
+  if (!const {'auto', 'gpu', 'surface'}.contains(value)) throw ArgumentError.value(value);
+}
+
 String _stringDecode(Object? value) {
   if (value is! String) throw FormatException('Expected a string setting.');
   return value;
@@ -373,21 +506,6 @@ void _validateDiscoveryPinnedSourceIds(List<String> value) {
   }
 }
 
-Object? _discoveryRecentSourceIdsEncode(List<String> value) => List<String>.of(value);
-
-List<String> _discoveryRecentSourceIdsDecode(Object? value) {
-  if (value is! List || value.any((item) => item is! String)) {
-    throw const FormatException('Expected a string list setting.');
-  }
-  return <String>[for (final item in value) item as String];
-}
-
-void _validateDiscoveryRecentSourceIds(List<String> value) {
-  if (value.length > 20 || value.toSet().length != value.length || value.any((item) => item.trim().isEmpty || item.length > 512)) {
-    throw ArgumentError.value(value);
-  }
-}
-
 Object? _nullableStringEncode(String? value) => value;
 
 String? _nullableStringDecode(Object? value) {
@@ -466,6 +584,9 @@ Map<String, Object?> _networkProxyPreferencesDecode(Object? value) {
 }
 
 Object? _readerPreferencesEncode(Map<String, Object?> value) => value;
+
+Map<String, Object?> _tvNavigationDecode(Object? value) =>
+    value is Map<String, Object?> && value.length <= 32 ? Map<String, Object?>.of(value) : <String, Object?>{};
 
 Map<String, Object?> _readerPreferencesDecode(Object? value) {
   if (value is! Map) {

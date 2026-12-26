@@ -8,9 +8,12 @@
 /// 注意：
 /// - 不直接访问网络、文件或数据库；异步结果必须验证会话世代。
 /// - 图片缓存、滚动控制器、监听器和常亮资源必须在会话结束时成对释放。
+/// - 设备内存快照只调整图片上限；前台周期评估，后台/销毁取消，内存压力立即收缩。
+/// - 图片按持久化宽度比例居中排版；尺寸变化沿用语义锚点恢复阅读位置。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
@@ -26,6 +29,7 @@ import '../../api/comic_contracts.dart';
 import '../../api/comic_controller.dart';
 import '../../api/comic_models.dart';
 import '../../api/models.dart';
+import '../../core/content_limits.dart';
 import '../../platform/reader_platform.dart';
 import '../../platform/screen_awake_coordinator.dart';
 import '../comments/reader_comment_strings.dart';
@@ -35,17 +39,22 @@ import '../reader_theme.dart';
 import '../reader_source_strip.dart';
 import 'comic_image_cache.dart';
 import 'comic_chapter_preloader.dart';
+import 'comic_image_dimensions.dart';
 import 'comic_image_retry_coordinator.dart';
 import 'comic_image_tile.dart';
+import 'comic_image_memory_policy.dart';
+import 'comic_predecoded_image_cache.dart';
 import 'comic_reader_strings.dart';
 import 'comic_scroll_physics.dart';
 
 part 'comic_reader_session.dart';
 part 'comic_reader_preferences.dart';
+part 'comic_reader_memory.dart';
 part 'comic_reader_catalog.dart';
 part 'comic_reader_chrome.dart';
 part 'comic_reader_page_turning.dart';
 part 'comic_reader_sheets.dart';
+part 'comic_reader_precise_progress.dart';
 
 const Color _comicReaderChromeColor = Color(0xFF17191B);
 
@@ -83,13 +92,15 @@ class ComicReaderView extends StatefulWidget {
     required this.bookId,
     required this.dataSource,
     required this.stateStore,
+    this.initialChapterIndex,
     this.chapterPreloadCount = 1,
     this.observer,
     this.controller,
     this.commentFeed,
     this.bookRefreshCapability,
     this.catalogRefreshToken = 0,
-  }) : assert(chapterPreloadCount >= 0 && chapterPreloadCount <= 5);
+  }) : assert(initialChapterIndex == null || initialChapterIndex >= 0),
+       assert(chapterPreloadCount >= 0 && chapterPreloadCount <= 5);
 
   /// Stable host identifier for the comic.
   final String bookId;
@@ -99,6 +110,10 @@ class ComicReaderView extends StatefulWidget {
 
   /// Host-owned persistence for progress, preferences, and bookmarks.
   final ComicReaderStateStore stateStore;
+
+  /// Explicit chapter to open at session start, using its full-catalog index.
+  /// When omitted the reader restores the saved position or opens the first chapter.
+  final int? initialChapterIndex;
 
   /// Number of following comic chapters cached after the current chapter.
   ///
@@ -132,19 +147,32 @@ class _ComicReaderViewState extends State<ComicReaderView>
   static const Duration _saveDelay = Duration(milliseconds: 800);
   static const int _catalogPageSize = 50;
   static const int _metadataWindowLimit = 3;
-  static const int _maxSingleImageBytes = 8 * 1024 * 1024;
+  static const int _maxSingleImageBytes = ReaderContentLimits.imageBytes;
   static const double _chapterHeaderExtent = 54;
   static const double _boundaryExtent = 72;
-  static const double _defaultAspectRatio = .75;
   static const double _progressProbeFraction = .34;
+  static final _progressQueues = Expando<ComicReaderProgressWriteQueue>();
 
   final Object _controllerOwner = Object();
   final Object _awakeHolder = Object();
   final FocusNode _focusNode = FocusNode(debugLabel: 'ComicReader');
   StreamSubscription<ReaderVolumeKey>? _volumeKeySubscription;
-  final ScrollController _scrollController = ScrollController();
   final PageController _pageController = PageController();
-  final ComicDecodedImageBudget _decodeBudget = ComicDecodedImageBudget();
+  late final _scrollController = ComicScrollController(
+    takeLayoutOffset: _takeLayoutOffset,
+  );
+  late final ComicDecodedImageBudget _decodeBudget = ComicDecodedImageBudget(
+    onUsageChanged: _updatePredecodeLimit,
+  );
+  final ComicPredecodedImageCache _predecodedImages = ComicPredecodedImageCache(
+    ComicImageMemoryPolicy.fallback.predecodedCacheBytes,
+  );
+  ComicImageMemoryPolicy _imageMemoryPolicy = ComicImageMemoryPolicy.fallback;
+  Timer? _memoryBudgetTimer;
+  Timer? _memoryProbeTimer;
+  Completer<ReaderDeviceMemoryInfo?>? _memoryProbeStop;
+  int _memoryBudgetGeneration = 0;
+  bool _memoryInfoSupported = false;
   final ComicImageRetryCoordinator _imageRetryCoordinator =
       ComicImageRetryCoordinator();
   final List<ComicChapterInfo> _catalog = <ComicChapterInfo>[];
@@ -160,7 +188,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
   final Map<String, int> _contentEpochs = <String, int>{};
   final List<_LoadedComicChapter> _window = <_LoadedComicChapter>[];
   final Map<int, ReaderFailure> _boundaryFailures = <int, ReaderFailure>{};
-  final Map<int, int> _boundaryLoadOwners = <int, int>{};
+  final Map<int, Completer<void>> _boundaryLoads = <int, Completer<void>>{};
   final Set<String> _catalogCursors = <String>{};
   int _catalogPageCoverage = 0;
   int? _afterBoundaryIndex;
@@ -175,12 +203,14 @@ class _ComicReaderViewState extends State<ComicReaderView>
   ComicBookInfo? _book;
   ComicChapterInfo? _currentChapter;
   ComicReaderProgress? _progress;
+  // Keep a restored point through layout changes until the viewport scrolls.
+  ComicReaderProgress? _restoredProgress;
   List<ComicReaderBookmark> _bookmarks = const <ComicReaderBookmark>[];
   ComicReaderPreferences _preferences = ComicReaderPreferences.defaults;
   ReaderPlatformCapabilities _platformCapabilities =
       const ReaderPlatformCapabilities();
   ReaderFailure? _failure;
-  ComicChapterInfo? _pendingChapter;
+  Future<void> Function()? _retryChapterOpen;
   String? _catalogCursor;
   int _catalogTotal = 0;
   bool _catalogHasMore = false;
@@ -199,15 +229,13 @@ class _ComicReaderViewState extends State<ComicReaderView>
   ValueNotifier<int>? _activeCatalogRevision;
   bool _dimensionsUpdateScheduled = false;
   double _viewportWidth = 0;
+  double _viewportPixelWidth = 0;
   double _viewportHeight = 0;
   double _topPadding = 0;
   double _horizontalInset = 0;
   int _sessionGeneration = 0;
   int _navigationGeneration = 0;
-  int _nextBoundaryLoadOwner = 0;
   ReaderLifecycleState _lifecycleState = ReaderLifecycleState.foreground;
-  final Map<_BookStoreKey, Future<void>> _progressWrites =
-      <_BookStoreKey, Future<void>>{};
   final HashMap<ComicReaderStateStore, Future<void>> _preferenceWrites =
       HashMap<ComicReaderStateStore, Future<void>>.identity();
   final Map<_BookStoreKey, Future<void>> _bookmarkWrites =
@@ -229,8 +257,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
     debugLabel: 'comic-reader-overflow-menu',
   );
   int _entryCacheSignature = 0;
-  int _layoutDimensionsRevision = 0;
-  double _layoutCorrection = 0;
+  double? _layoutOffset;
   int _sheetGeneration = 0;
   BuildContext? _activeSheetContext;
 
@@ -243,6 +270,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
       bookId: widget.bookId,
       dataSource: widget.dataSource,
       maxSingleImageBytes: _maxSingleImageBytes,
+      maxBytes: _imageMemoryPolicy.encodedCacheBytes,
       onDimensionsChanged: _scheduleDimensionsUpdate,
     );
     _bindController();
@@ -253,6 +281,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
     WidgetsBinding.instance.addObserver(this);
     _lifecycleListener = AppLifecycleListener(onStateChange: _handleLifecycle);
     unawaited(_loadPlatformCapabilities());
+    unawaited(_refreshMemoryBudget());
     unawaited(_initialize());
   }
 
@@ -286,6 +315,8 @@ class _ComicReaderViewState extends State<ComicReaderView>
             store: oldWidget.stateStore,
             bookId: oldWidget.bookId,
             progress: oldProgress,
+            precisePosition:
+                oldWidget.dataSource is ComicReaderPreciseProgressDataSource,
           ),
         );
       }
@@ -301,6 +332,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
         ),
       );
       unawaited(_releaseAwake());
+      _predecodedImages.clear();
       _preloader?.cancel();
       _preloader = null;
       _imageCache.dispose();
@@ -308,6 +340,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
         bookId: widget.bookId,
         dataSource: widget.dataSource,
         maxSingleImageBytes: _maxSingleImageBytes,
+        maxBytes: _imageMemoryPolicy.encodedCacheBytes,
         onDimensionsChanged: _scheduleDimensionsUpdate,
       );
       unawaited(_restart(preferenceOverride: preferenceOverride));
@@ -324,14 +357,19 @@ class _ComicReaderViewState extends State<ComicReaderView>
 
   @override
   void didHaveMemoryPressure() {
+    _stopMemoryBudgetRefresh();
+    _applyImageMemoryPolicy(ComicImageMemoryPolicy.pressure);
     _preloader?.cancel();
     _imageCache.handleMemoryPressure();
+    _scheduleMemoryBudgetRefresh(force: true);
   }
 
   @override
   void dispose() {
+    _stopMemoryBudgetRefresh();
     _preloader?.cancel();
     _disposed = true;
+    _predecodedImages.clear();
     _sessionGeneration++;
     _navigationGeneration++;
     _saveTimer?.cancel();
@@ -381,7 +419,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
         child: MediaQuery.withClampedTextScaling(
           minScaleFactor: .85,
           maxScaleFactor: 1.3,
-          child: Theme(
+          child: MotionTheme(
             data: ThemeData(
               brightness: Brightness.dark,
               colorScheme: ColorScheme.fromSeed(
@@ -401,14 +439,24 @@ class _ComicReaderViewState extends State<ComicReaderView>
               focusNode: _focusNode,
               autofocus: true,
               onKeyEvent: _handleKeyEvent,
-              child: Scaffold(
+              child: MotionScaffold(
                 backgroundColor: Colors.white,
                 body: LayoutBuilder(
                   builder: (BuildContext context, BoxConstraints constraints) {
                     final double previousWidth = _viewportWidth;
-                    _viewportWidth = constraints.maxWidth > 960
-                        ? 960
-                        : constraints.maxWidth;
+                    final double previousPixelWidth = _viewportPixelWidth;
+                    final double previousHeight = _viewportHeight;
+                    final double previousTopPadding = _topPadding;
+                    _viewportWidth =
+                        constraints.maxWidth *
+                        _preferences.contentWidthFraction;
+                    _viewportPixelWidth =
+                        _viewportWidth * MediaQuery.devicePixelRatioOf(context);
+                    if (previousPixelWidth != _viewportPixelWidth) {
+                      WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _startChapterPreload(),
+                      );
+                    }
                     _horizontalInset =
                         ((constraints.maxWidth - _viewportWidth) / 2).clamp(
                           0,
@@ -416,8 +464,15 @@ class _ComicReaderViewState extends State<ComicReaderView>
                         );
                     _viewportHeight = constraints.maxHeight;
                     _topPadding = MediaQuery.paddingOf(context).top;
-                    if (previousWidth > 0 &&
-                        (previousWidth - _viewportWidth).abs() > .5 &&
+                    final bool widthChanged =
+                        previousWidth > 0 &&
+                        (previousWidth - _viewportWidth).abs() > .5;
+                    final bool preciseVerticalMetricsChanged =
+                        _supportsPreciseProgress &&
+                        previousHeight > 0 &&
+                        ((previousHeight - _viewportHeight).abs() > .5 ||
+                            (previousTopPadding - _topPadding).abs() > .5);
+                    if ((widthChanged || preciseVerticalMetricsChanged) &&
                         _progress != null &&
                         !_restoring) {
                       final ComicReaderProgress anchor = _progress!;
@@ -433,7 +488,13 @@ class _ComicReaderViewState extends State<ComicReaderView>
                       children: <Widget>[
                         ColoredBox(
                           color: Colors.white,
-                          child: _buildReadingSurface(palette),
+                          // Keep image semantics under their own boundary as
+                          // live width changes relayout a modal-covered list.
+                          child: Semantics(
+                            container: true,
+                            explicitChildNodes: true,
+                            child: _buildReadingSurface(palette),
+                          ),
                         ),
                         IgnorePointer(
                           child: ColoredBox(
@@ -453,7 +514,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
                         if (_loading && _window.isNotEmpty)
                           const Align(
                             alignment: Alignment.topCenter,
-                            child: LinearProgressIndicator(
+                            child: MotionLinearProgressIndicator(
                               key: ValueKey<String>(
                                 'comic-reader-chapter-loading',
                               ),
@@ -481,12 +542,15 @@ class _LoadedComicChapter {
 
 sealed class _ComicListEntry {
   const _ComicListEntry();
+  Object get layoutKey;
   double get extent;
 }
 
 class _ComicHeaderEntry extends _ComicListEntry {
   const _ComicHeaderEntry(this.chapter);
   final _LoadedComicChapter chapter;
+  @override
+  Object get layoutKey => chapter.info.id;
   @override
   double get extent => _ComicReaderViewState._chapterHeaderExtent;
 }
@@ -500,6 +564,8 @@ class _ComicImageEntry extends _ComicListEntry {
   final _LoadedComicChapter chapter;
   final ComicImageInfo image;
   final double placeholderExtent;
+  @override
+  Object get layoutKey => (chapter.info.id, image.id);
   @override
   double get extent => placeholderExtent;
 }
@@ -515,6 +581,8 @@ class _ComicBoundaryEntry extends _ComicListEntry {
   final bool loading;
   final ReaderFailure? failure;
   final bool atEnd;
+  @override
+  Object get layoutKey => index;
   @override
   double get extent => _ComicReaderViewState._boundaryExtent;
 }

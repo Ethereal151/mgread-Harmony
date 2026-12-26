@@ -123,6 +123,17 @@ install(CODE "
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
 
+# A normal desktop release must contain both selectable JavaScript engines.
+if(NOT MGREAD_NATIVE_RUNTIME)
+  foreach(JS_HELPER MgReadNode.exe MgReadBun.exe)
+    install(CODE "
+      if(NOT EXISTS \"${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}/packages/mgread_plugin_runtime/assets/runtime/windows-x64/node/${JS_HELPER}\")
+        message(FATAL_ERROR \"Missing bundled JavaScript runtime: ${JS_HELPER}\")
+      endif()
+      " COMPONENT Runtime)
+  endforeach()
+endif()
+
 if(NOT EXISTS "${MGREAD_NATIVE_HOST_EXECUTABLE}")
   message(FATAL_ERROR
     "MgRead requires the Rust host at ${MGREAD_NATIVE_HOST_EXECUTABLE}. Build it before packaging.")
@@ -136,6 +147,14 @@ if(MGREAD_NATIVE_RUNTIME)
     "file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}/packages/mgread_plugin_runtime/assets/runtime\")"
     COMPONENT Runtime)
 endif()
+
+# Flutter declarations are shared across platforms. A Windows distribution only
+# needs its own bundled Core; Android also contains hundreds of compiler files.
+foreach(FOREIGN_RUNTIME android macos-arm64)
+  install(CODE
+    "file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}/packages/mgread_plugin_runtime/assets/runtime/${FOREIGN_RUNTIME}\")"
+    COMPONENT Runtime)
+endforeach()
 
 # Install the AOT library on non-Debug builds only.
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"

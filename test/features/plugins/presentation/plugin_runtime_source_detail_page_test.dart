@@ -1,16 +1,57 @@
+import 'package:mg_read/platform/platform_capabilities.dart';
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/plugins/presentation/plugin_runtime_source_detail_page.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await (FontLoader(
+      'packages/novel_reader_ui/MiSans',
+    )..addFont(rootBundle.load('packages/novel_reader_ui/assets/fonts/MiSansVF.ttf'))).load();
+    await (FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+  });
+  testWidgets('TV metadata and delete confirmation are reachable by remote on a short screen', (tester) async {
+    await _setViewport(tester, const Size(640, 360));
+    final gateway = _DirectoryGateway(_installedConnection);
+    await tester.pumpWidget(_host(gateway, 'org.example.installed', tv: true, textScaler: const TextScaler.linear(1.6)));
+    await tester.pumpAndSettle();
+    final remove = find.byKey(const Key('data-source-detail-remove'));
+    var reached = false;
+    for (var i = 0; i < 30; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      final primary = FocusManager.instance.primaryFocus?.context;
+      if (primary != null && primary.findAncestorWidgetOfExactType<TvFocusable>()?.key == const Key('data-source-detail-remove')) {
+        reached = true;
+        break;
+      }
+      expect(tester.takeException(), isNull);
+    }
+    expect(reached, isTrue);
+    expect(remove.hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('卸载数据源？'), findsOneWidget);
+    expect(gateway.uninstalledPluginIds, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('卸载数据源？'), findsNothing);
+    expect(gateway.uninstalledPluginIds, isEmpty, reason: 'confirmation initially focuses Cancel');
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('keeps the shared header visible while detail is loading', (WidgetTester tester) async {
     final completer = Completer<PluginRuntimeConnection>();
     await tester.pumpWidget(
@@ -62,6 +103,44 @@ void main() {
     }
   });
 
+  testWidgets('successful uninstall returns after the source disappears from the refreshed catalog', (tester) async {
+    final gateway = _DirectoryGateway(_installedConnection);
+    var returned = 0;
+    await tester.pumpWidget(_host(gateway, 'org.example.installed', onBack: () => returned++));
+    await tester.pumpAndSettle();
+    final remove = find.byKey(const Key('data-source-detail-remove'));
+    await tester.scrollUntilVisible(remove, 250, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(returned, 0);
+    await tester.tap(find.byKey(const Key('data-source-detail-remove-confirm')));
+    await tester.pumpAndSettle();
+    expect(gateway.connection.plugins, isEmpty);
+    expect(returned, 1);
+    expect(find.text('已卸载“已安装数据源”。'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('detail enable and uninstall controls respect an installation started on another page', (tester) async {
+    final gateway = _DirectoryGateway(_installedConnection);
+    await tester.pumpWidget(_host(gateway, 'org.example.installed'));
+    await tester.pumpAndSettle();
+    final page = tester.element(find.byType(PluginRuntimeSourceDetailPage));
+    final container = ProviderScope.containerOf(page);
+    final completion = Completer<List<PluginTransferImportResult>?>();
+    final importing = container.read(pluginRuntimeSourceImportProvider.notifier).importSourceCollection(() => completion.future);
+    await tester.pump();
+    expect(tester.widget<SwitchListTile>(find.byKey(const Key('data-source-detail-enabled'))).onChanged, isNull);
+    await tester.scrollUntilVisible(find.byKey(const Key('data-source-detail-remove')), 250, scrollable: find.byType(Scrollable).first);
+    expect(tester.widget<OutlinedButton>(find.byKey(const Key('data-source-detail-remove'))).onPressed, isNull);
+    completion.complete(null);
+    await importing;
+    await tester.pumpAndSettle();
+    expect(tester.widget<OutlinedButton>(find.byKey(const Key('data-source-detail-remove'))).onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('labels installed source code as a non-live Runtime copy', (WidgetTester tester) async {
     final gateway = _DirectoryGateway(_installedConnection);
     String? verifiedPluginId;
@@ -71,31 +150,31 @@ void main() {
     expect(find.text('已安装数据源插件'), findsOneWidget);
     expect(find.text('数据源简介'), findsOneWidget);
     expect(find.text('已安装数据源简介。'), findsOneWidget);
+    expect(find.text('来源网址'), findsOneWidget);
+    expect(find.text('缺少'), findsOneWidget);
     expect(find.text('Runtime 已安装数据源插件'), findsOneWidget);
-    expect(find.text('已启用'), findsOneWidget);
+    expect(find.text('已启用'), findsNWidgets(2));
+    await tester.scrollUntilVisible(find.byKey(const Key('data-source-installation-size-card')), 200, scrollable: find.byType(Scrollable));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('data-source-installation-size-card')), findsOneWidget);
     expect(find.text('安装后大小'), findsOneWidget);
     expect(find.textContaining('整个数据源插件：0 B'), findsOneWidget);
     expect(find.textContaining('原始安装包'), findsOneWidget);
     expect(find.textContaining('数据文件'), findsOneWidget);
-    await tester.scrollUntilVisible(find.byKey(const Key('data-source-detail-verify')), 200, scrollable: find.byType(Scrollable));
+    await tester.ensureVisible(find.byKey(const Key('data-source-detail-verify')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('data-source-detail-verify')), findsOneWidget);
     await tester.tap(find.byKey(const Key('data-source-detail-verify')));
     expect(verifiedPluginId, 'org.example.installed');
-    await tester.drag(find.byKey(const Key('data-source-detail-content')), const Offset(0, -400));
+    await tester.ensureVisible(find.byKey(const Key('data-source-detail-remove')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('data-source-detail-remove')));
     await tester.pumpAndSettle();
-    expect(find.text('删除数据源？'), findsOneWidget);
+    expect(find.text('卸载数据源？'), findsOneWidget);
     await tester.tap(find.byKey(const Key('data-source-detail-remove-confirm')));
     await tester.pumpAndSettle();
     expect(gateway.uninstalledPluginIds, <String>['org.example.installed']);
-    expect(find.text('数据源已即时删除。'), findsOneWidget);
-    if (Platform.isWindows || Platform.isMacOS) {
-      await tester.drag(find.byKey(const Key('data-source-detail-content')), const Offset(0, -400));
-      await tester.pumpAndSettle();
-      expect(find.text('打开已安装源码文件夹'), findsOneWidget);
-    }
+    expect(find.text('已卸载“已安装数据源”。'), findsOneWidget);
   });
 
   testWidgets('explains when only the original installation artifact remains', (WidgetTester tester) async {
@@ -104,6 +183,9 @@ void main() {
     await tester.pumpWidget(_host(gateway, 'org.example.installed'));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.byKey(const Key('data-source-detail-open-directory')), 200, scrollable: find.byType(Scrollable));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('data-source-detail-open-directory')));
+    await tester.pumpAndSettle();
     expect(find.text('打开原始安装包文件夹'), findsOneWidget);
     await tester.tap(find.byKey(const Key('data-source-detail-open-directory')));
     await tester.pumpAndSettle();
@@ -136,6 +218,7 @@ void main() {
   });
 
   testWidgets('keeps long metadata values readable on a phone-width viewport', (WidgetTester tester) async {
+    const String longVersion = '3.0.3-devsync.1790432308072.adfb713d31da5bc78d6108eaa514406c343ff5dd4369f2b48d301525bb5a2964';
     final gateway = _DirectoryGateway(_longMetadataConnection);
     tester.view.physicalSize = const Size(390, 900);
     tester.view.devicePixelRatio = 1;
@@ -148,9 +231,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.text('0.1.3-devsync.1787755401237'), findsOneWidget);
+    await expectLater(find.byType(PluginRuntimeSourceDetailPage), matchesGoldenFile('goldens/source_detail_metadata_phone.png'));
+    expect(find.text(longVersion), findsOneWidget);
+    final Text version = tester.widget<Text>(find.text(longVersion));
+    expect(version.maxLines, 1);
+    expect(version.softWrap, isFalse);
     expect(find.text('org.mgread.discovery-demo'), findsOneWidget);
-    expect(tester.getSize(find.text('0.1.3-devsync.1787755401237')).height, lessThan(64));
+    expect(tester.getSize(find.text(longVersion)).height, lessThan(64));
+    await tester.tap(find.byKey(const Key('data-source-detail-version')));
+    await tester.pumpAndSettle();
+    final Finder completeVersion = find.byKey(const Key('data-source-detail-full-version'));
+    expect(completeVersion, findsOneWidget);
+    expect(tester.widget<SelectableText>(completeVersion).maxLines, 1);
+    expect(find.text('关闭'), findsOneWidget);
   });
 
   testWidgets('keeps detail actions reachable at narrow large text sizes', (WidgetTester tester) async {
@@ -183,7 +276,7 @@ void main() {
         expect(rect.height, greaterThanOrEqualTo(48));
       }
       expect(find.text('检测搜索、发现与阅读链路'), findsOneWidget);
-      expect(find.text('删除数据源'), findsOneWidget);
+      expect(find.text('卸载数据源'), findsOneWidget);
       expect(tester.getSemantics(verify).label, contains('检测搜索、发现与阅读链路'));
       await tester.scrollUntilVisible(verify, 200, scrollable: find.byType(Scrollable));
       expect(tester.takeException(), isNull);
@@ -193,21 +286,32 @@ void main() {
   });
 }
 
-Widget _host(_DirectoryGateway gateway, String pluginId, {ValueChanged<String>? onVerificationRequested, TextScaler? textScaler}) =>
-    ProviderScope(
-      overrides: [
-        pluginRuntimeGatewayProvider.overrideWithValue(gateway),
-        pluginRuntimeConnectionProvider.overrideWith((Ref ref) async => gateway.connection),
-      ],
-      child: MaterialApp(
-        theme: AppTheme.light(),
-        builder: (BuildContext context, Widget? child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: textScaler ?? MediaQuery.textScalerOf(context)),
-          child: child ?? const SizedBox.shrink(),
-        ),
-        home: PluginRuntimeSourceDetailPage(pluginId: pluginId, onBackRequested: () {}, onVerificationRequested: onVerificationRequested),
-      ),
-    );
+Widget _host(
+  _DirectoryGateway gateway,
+  String pluginId, {
+  ValueChanged<String>? onVerificationRequested,
+  TextScaler? textScaler,
+  bool tv = false,
+  VoidCallback? onBack,
+}) => ProviderScope(
+  overrides: [
+    sourceVerificationHostProvider.overrideWithValue(PlatformCapabilities.forOperatingSystem('ohos')),
+    pluginRuntimeGatewayProvider.overrideWithValue(gateway),
+    pluginRuntimeConnectionProvider.overrideWith((Ref ref) async => gateway.connection),
+  ],
+  child: MaterialApp(
+    theme: tv ? appTvTheme(AppTheme.light()) : AppTheme.light(),
+    builder: (BuildContext context, Widget? child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(textScaler: textScaler ?? MediaQuery.textScalerOf(context)),
+      child: TvModeScope(enabled: tv, onChanged: (_) {}, child: child ?? const SizedBox.shrink()),
+    ),
+    home: PluginRuntimeSourceDetailPage(
+      pluginId: pluginId,
+      onBackRequested: onBack ?? () {},
+      onVerificationRequested: onVerificationRequested,
+    ),
+  ),
+);
 
 Future<void> _setViewport(WidgetTester tester, Size size) async {
   tester.view.physicalSize = size;
@@ -263,7 +367,7 @@ const _longMetadataConnection = PluginRuntimeConnection(
   runtimeVersion: 'test',
   plugins: <PluginRuntimePlugin>[
     PluginRuntimePlugin(
-      activeVersion: '0.1.3-devsync.1787755401237',
+      activeVersion: '3.0.3-devsync.1790432308072.adfb713d31da5bc78d6108eaa514406c343ff5dd4369f2b48d301525bb5a2964',
       contentKinds: <String>['novel'],
       description: '长文本布局测试。',
       displayName: '发现组件演示',
@@ -318,7 +422,7 @@ const _mediaConnection = PluginRuntimeConnection(
 final class _DirectoryGateway implements PluginRuntimeGateway {
   _DirectoryGateway(this.connection, {this.directoryKind, this.archiveFiles = 0});
 
-  final PluginRuntimeConnection connection;
+  PluginRuntimeConnection connection;
   final PluginCodeDirectoryKind? directoryKind;
   final int archiveFiles;
   final List<String> openedPluginIds = <String>[];
@@ -375,6 +479,12 @@ final class _DirectoryGateway implements PluginRuntimeGateway {
   @override
   Future<void> uninstall({required String pluginId}) async {
     uninstalledPluginIds.add(pluginId);
+    connection = PluginRuntimeConnection(
+      isHealthy: connection.isHealthy,
+      nodeVersion: connection.nodeVersion,
+      runtimeVersion: connection.runtimeVersion,
+      plugins: connection.plugins.where((source) => source.id != pluginId).toList(),
+    );
   }
 
   @override

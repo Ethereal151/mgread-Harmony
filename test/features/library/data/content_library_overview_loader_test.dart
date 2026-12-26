@@ -1,11 +1,68 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/features/library/data/content_library_overview_loader.dart';
 import 'package:mg_read/features/library/domain/library_item_summary.dart';
+import 'package:mg_read/features/library/presentation/library_home_view_data.dart';
+import 'package:mg_read/features/library/presentation/tv_library_data.dart';
 
 void main() {
+  test('keeps local logical chapters distinct from physical document chunks', () async {
+    final root = await Directory.systemTemp.createTemp('mg-read-local-shelf-counts-');
+    final library = await ContentLibrary.open(dataRoot: root);
+    addTearDown(() async {
+      await library.close();
+      await root.delete(recursive: true);
+    });
+    final bytes = utf8.encode('第一章 起点\n${'甲' * 20000}\n${'乙' * 20000}\n第二章 远方\n结尾内容');
+    final preview = await library.prepareLocalImport(
+      LocalImportInput(fileName: '逻辑章节.txt', bytes: bytes.length, openRead: () => Stream.value(bytes)),
+    );
+    final imported = await library.commitLocalImport(preview.id);
+    expect(imported.status, LocalImportStatus.succeeded);
+    final projection = (await library.loadShelfProjection()).single;
+    expect(projection.catalogCount, greaterThan(2));
+    final overview = await ContentLibraryOverviewLoader(library).load();
+    expect(overview.items.single.chapterCount, 2);
+    expect(LibraryHomeViewData.fromLocalOverview(overview).books.single.unreadChapterCount, 2);
+  });
+
+  test('uses synchronized catalog counts instead of stale source totals for unread badges', () async {
+    final root = await Directory.systemTemp.createTemp('mg-read-shelf-counts-');
+    final library = await ContentLibrary.open(dataRoot: root);
+    addTearDown(() async {
+      await library.close();
+      await root.delete(recursive: true);
+    });
+    for (final sourceCount in [0, 2, 200]) {
+      final item = await library.addLibraryItem(
+        BookshelfAddRequest(
+          pluginId: 'test-source',
+          pluginVersion: '1.0.0',
+          remoteContentId: 'count-$sourceCount',
+          title: '目录数量测试',
+          author: null,
+          kind: ContentKind.novel,
+          chapterCount: sourceCount,
+        ),
+      );
+      await library.syncNovelCatalog(
+        itemId: item.id,
+        chapters: [
+          for (var index = 0; index < 10; index++)
+            SourceNovelCatalogChapter(remoteIdentity: 'chapter-$index', title: '第${index + 1}章', index: index),
+        ],
+      );
+      await library.saveProgress(_progress(item.id, 1));
+      await library.setLibraryItemVisibility(item.id, LibraryVisibility.private);
+    }
+    final overview = await ContentLibraryOverviewLoader(library).load(visibility: LibraryVisibility.private);
+    expect(overview.items.map((item) => item.chapterCount), everyElement(10));
+    expect(LibraryHomeViewData.fromLocalOverview(overview).books.map((book) => book.unreadChapterCount), everyElement(9));
+  });
+
   test('reads persisted bookshelf items through the feature projection', () async {
     final root = await Directory.systemTemp.createTemp('mg-read-library-home-');
     final library = await ContentLibrary.open(dataRoot: root);
@@ -47,15 +104,19 @@ void main() {
       BookshelfAddRequest(
         title: '首次加载封面',
         author: null,
-        kind: ContentKind.novel,
+        kind: ContentKind.video,
         pluginId: 'test-source',
         pluginVersion: '1.0.0',
         remoteContentId: 'cover-book',
         coverUrl: Uri.parse('https://covers.example/cover.png'),
         chapterCount: 999,
+        categories: const ['电影'],
+        tags: const ['科幻片'],
         attributes: const <LibraryItemAttribute>[LibraryItemAttribute(key: 'heat', label: '热度', value: '565.2万')],
       ),
     );
+    await library.close();
+    library = await ContentLibrary.open(dataRoot: root);
     final overview = await ContentLibraryOverviewLoader(library).load();
     final summary = overview.items.single;
     expect(summary.id, item.id.value);
@@ -64,7 +125,11 @@ void main() {
     expect(summary.coverPluginVersion, '1.0.0');
     expect(summary.coverRemoteContentId, 'cover-book');
     expect(summary.chapterCount, 999);
-    expect(summary.attributes, isEmpty, reason: 'details_json is loaded only by the long-press detail path');
+    expect(summary.categories, ['电影']);
+    expect(summary.tags, ['科幻片']);
+    expect(summary.attributes.single.value, '565.2万');
+    final projection = LibraryHomeViewData.fromLocalOverview(overview);
+    expect(TvLibraryEntry(projection.books.single, summary).category, TvLibraryFilter.movies);
     await library.close();
     await root.delete(recursive: true);
   });
@@ -120,6 +185,8 @@ void main() {
     expect(byKind[ContentKind.video]?.readingProgress, isNull);
     expect(byKind.values.every((item) => item.lastReadAtUtc != null), isTrue);
     expect(overview.continueReading?.contentKind, ContentKind.manga);
+    final history = LibraryHomeViewData.fromReadingHistory(overview).books;
+    expect(history.map((book) => book.contentKind), [ContentKind.manga, ContentKind.video, ContentKind.audio, ContentKind.novel]);
   });
 
   test('normal overview and continue reading exclude private books', () async {

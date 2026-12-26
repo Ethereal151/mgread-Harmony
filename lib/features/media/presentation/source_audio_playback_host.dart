@@ -9,9 +9,11 @@
 /// - Android recovery also uses the system media notification; Windows relies
 ///   on this app-global mini player after its window is restored.
 /// - No system overlay permission is requested on either platform.
+/// - Playback settings callbacks persist host preferences without reloads.
 /// - Mini-player bounds include scaled bar text and fixed square touch targets.
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -24,6 +26,7 @@ import 'package:flutter/services.dart';
 import 'package:mg_read_audio_player/mg_read_audio_player.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/widgets/app_cover_image.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/media/application/source_audio_playback_service.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
@@ -260,6 +263,8 @@ final class _ActiveSourceAudioPlaybackHostState extends ConsumerState<_ActiveSou
         resourceUrlDecoder: _decodeSourceResourceUrl,
         keepScreenOn: playback.keepScreenOn,
         onKeepScreenOnChanged: _service.setKeepScreenOn,
+        rememberPosition: playback.rememberPosition,
+        onRememberPositionChanged: _service.setRememberPosition,
       ),
     );
   }
@@ -285,7 +290,7 @@ final class _ActiveSourceAudioPlaybackHostState extends ConsumerState<_ActiveSou
         const ModalBarrier(key: Key('audio-background-exit-barrier'), dismissible: false, color: Colors.black54),
         SafeArea(
           child: Center(
-            child: AlertDialog(
+            child: MotionAlertDialog(
               key: const Key('audio-background-exit-dialog'),
               title: const Text('是否继续播放？'),
               content: Column(
@@ -294,7 +299,7 @@ final class _ActiveSourceAudioPlaybackHostState extends ConsumerState<_ActiveSou
                 children: <Widget>[
                   const Text('继续后可从应用内播放条恢复；Android 也可从系统媒体通知控制。'),
                   const SizedBox(height: AppSpacing.compact),
-                  CheckboxListTile(
+                  MotionCheckboxListTile(
                     key: const Key('audio-background-remember-choice'),
                     contentPadding: EdgeInsets.zero,
                     controlAffinity: ListTileControlAffinity.leading,
@@ -579,7 +584,7 @@ final class _SourceAudioMiniPlayerState extends State<_SourceAudioMiniPlayer> {
                   ),
                   border: Border.all(color: foreground.withValues(alpha: 0.12)),
                 ),
-                child: Material(
+                child: MotionMaterial(
                   key: const Key('source-audio-mini-player'),
                   color: Colors.transparent,
                   borderRadius: AppRadii.detailControl,
@@ -650,12 +655,16 @@ Widget _sourceAudioArtworkFor(
   required SourceAudioPlaybackRequest request,
   required Key imageKey,
 }) {
-  if (localBytes != null && localBytes.isNotEmpty) {
-    return Image.memory(Uint8List.fromList(localBytes), key: imageKey, fit: BoxFit.cover, gaplessPlayback: true);
-  }
-  if (artwork == null || (artwork.scheme != 'http' && artwork.scheme != 'https')) {
-    return const _SourceAudioArtworkFallback();
-  }
+  Widget cover(List<int>? bytes, {bool loading = false, bool failed = false}) => AppCoverImage(
+    image: bytes?.isNotEmpty == true ? MemoryImage(normalizeBookCoverBytes(bytes!)) : null,
+    imageKey: imageKey,
+    label: '${request.detail.summary.title} 的封面',
+    placeholder: const _SourceAudioArtworkFallback(),
+    loading: loading,
+    failed: failed,
+  );
+  if (localBytes?.isNotEmpty == true) return cover(localBytes);
+  if (artwork == null || (artwork.scheme != 'http' && artwork.scheme != 'https')) return cover(null);
   final coverRequest = BookCoverRequest(
     pluginId: request.detail.pluginId,
     pluginVersion: request.pluginVersion,
@@ -663,15 +672,17 @@ Widget _sourceAudioArtworkFor(
     coverUrl: artwork,
   );
   return Consumer(
-    builder: (context, ref, _) => ref
-        .watch(bookCoverBytesProvider(coverRequest))
-        .when(
-          data: (bytes) => bytes == null || bytes.isEmpty
-              ? const _SourceAudioArtworkFallback()
-              : Image.memory(Uint8List.fromList(bytes), key: imageKey, fit: BoxFit.cover, gaplessPlayback: true),
-          error: (_, _) => const _SourceAudioArtworkFallback(),
-          loading: () => const _SourceAudioArtworkFallback(),
-        ),
+    builder: (context, ref, _) {
+      final cached = BookCoverMemoryCache.peek(coverRequest);
+      if (cached != null) return cover(cached);
+      final state = ref.watch(bookCoverBytesProvider(coverRequest));
+      return state.when(
+        data: (bytes) =>
+            cover(bytes, failed: bytes?.isNotEmpty != true && ref.watch(bookCoverBytesLoaderProvider) is! EmptyBookCoverBytesLoader),
+        error: (_, _) => cover(null, failed: true),
+        loading: () => cover(null, loading: true),
+      );
+    },
   );
 }
 

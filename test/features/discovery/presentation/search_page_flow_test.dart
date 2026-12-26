@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
@@ -15,9 +18,115 @@ import 'package:mg_read/features/discovery/application/source_content_gateway.da
 import 'package:mg_read/features/discovery/presentation/search_page.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/search_page_sections.dart';
 import 'package:mg_read/features/discovery/application/search_page_state.dart';
+import 'package:mg_read/features/discovery/application/search_page_controller.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 
 void main() {
+  testWidgets('TV keyboard submit leaves focus on search action through async results', (tester) async {
+    final gate = Completer<PluginSearchResult>();
+    final gateway = _SearchGateway(searchCompletion: gate);
+    final destinations = <Object>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sourceContentGatewayProvider.overrideWithValue(gateway),
+          searchHistoryStoreProvider.overrideWithValue(_MemorySearchHistoryStore(const [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          builder: (_, child) => TvModeScope(enabled: true, onChanged: (_) {}, child: child!),
+          home: SearchPage(onDestinationRequested: destinations.add),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('source-search-query')), '影视');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    final submit = tester.widget<TvFocusable>(find.byKey(const Key('source-search-submit'))).focusNode!;
+    expect(submit.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    final afterMove = FocusManager.instance.primaryFocus;
+    gate.complete(_searchResult('source.test'));
+    await tester.pumpAndSettle();
+    expect(destinations, isEmpty);
+    expect(FocusManager.instance.primaryFocus, same(afterMove));
+  });
+
+  testWidgets('TV search prefers video once and respects subsequent manual source selection', (tester) async {
+    final gateway = _SearchGateway(
+      sources: [
+        _source('novel', '小说来源'),
+        PluginSourceDescriptor(id: 'video', displayName: '影视来源', contentKinds: const [PluginContentKind.video]),
+      ],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sourceContentGatewayProvider.overrideWithValue(gateway),
+          searchHistoryStoreProvider.overrideWithValue(_MemorySearchHistoryStore(const [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: SearchPage(preferVideoSources: true, onDestinationRequested: (_) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(SearchPage)));
+    expect(container.read(searchPageControllerProvider).selectedSourceId, 'video');
+    await container.read(searchPageControllerProvider.notifier).selectSource('novel');
+    await tester.pumpAndSettle();
+    expect(container.read(searchPageControllerProvider).selectedSourceId, 'novel');
+  });
+
+  testWidgets('streaming results keep visible order until completion', (tester) async {
+    AggregatedSearchItem item(String id, int score) {
+      final hit = SourceSearchHit(source: _source('test', '测试'), content: _content(id), sourceIndex: 0, sourceRank: 0);
+      return AggregatedSearchItem(key: id, primary: hit, variants: [hit], score: score);
+    }
+
+    final first = item('first', 1);
+    final later = item('later', 100);
+    Future<void> show(List<AggregatedSearchItem> items, SearchPageStatus status) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SearchResultsSection(
+                  result: AggregatedSearchResult(query: 'test', items: items, sourceStates: const []),
+                  status: status,
+                  query: 'test',
+                  error: null,
+                  sortOrder: SearchResultSortOrder.relevance,
+                  onSortOrderChanged: (_) {},
+                  onContentPressed: (_) {},
+                  onRetry: () {},
+                  onLoadMore: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    await show([first], SearchPageStatus.loaded);
+    final row = find.byKey(const ValueKey('first'));
+    final rowTop = tester.getTopLeft(row);
+    await show([first], SearchPageStatus.searching);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.getTopLeft(row), rowTop);
+    await show([later, first], SearchPageStatus.searching);
+    expect(tester.getTopLeft(find.byKey(const ValueKey('first'))).dy, lessThan(tester.getTopLeft(find.byKey(const ValueKey('later'))).dy));
+    await show([later, first], SearchPageStatus.loaded);
+    expect(tester.getTopLeft(find.byKey(const ValueKey('later'))).dy, lessThan(tester.getTopLeft(find.byKey(const ValueKey('first'))).dy));
+  });
+
   testWidgets('wraps the source progress line at compact width with enlarged text', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(260, 600));
@@ -94,6 +203,7 @@ void main() {
     expect(find.text('热门搜索'), findsOneWidget);
     final historyScroll = tester.widget<SingleChildScrollView>(find.byKey(const Key('search-history-scroll')));
     expect(historyScroll.scrollDirection, Axis.horizontal);
+    expect(find.descendant(of: find.byType(SearchSuggestionSections), matching: find.byType(Scrollbar)), findsNothing);
 
     await tester.tap(find.text('诡秘之主').first);
     await tester.pumpAndSettle();
@@ -279,6 +389,8 @@ void main() {
   });
 
   testWidgets('cancels an all-source search from the search action', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(384, 820));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final completion = Completer<PluginSearchResult>();
     final gateway = _SearchGateway(
       sources: <PluginSourceDescriptor>[_source('source.first', '第一个数据源'), _source('source.second', '第二个数据源')],
@@ -302,6 +414,10 @@ void main() {
     await tester.pump();
     final cancellation = gateway.cancellations.last;
     expect(find.text('取消搜索'), findsOneWidget);
+    final field = find.byKey(const Key('source-search-query'));
+    expect(tester.widget<TextField>(field).controller!.text, '诡秘之主');
+    expect(tester.getSize(find.byKey(const Key('source-search-field-progress'))).width, lessThan(60));
+    expect(tester.getRect(find.byKey(const Key('source-search-submit'))).right, lessThanOrEqualTo(384));
 
     await tester.tap(find.byKey(const Key('source-search-submit')));
     await tester.pump();
@@ -441,7 +557,6 @@ final class _MemorySearchHistoryStore implements SearchHistoryStore {
 final class _MemoryDiscoverySourceSelectionStore implements DiscoverySourceSelectionStore {
   String? selectedSourceId;
   final Set<String> pinnedSourceIds = <String>{};
-  final List<String> recentSourceIds = <String>[];
 
   @override
   Future<String?> load() async => selectedSourceId;
@@ -459,15 +574,6 @@ final class _MemoryDiscoverySourceSelectionStore implements DiscoverySourceSelec
     } else {
       pinnedSourceIds.remove(sourceId);
     }
-  }
-
-  @override
-  Future<List<String>> loadRecent() async => List<String>.of(recentSourceIds);
-
-  @override
-  Future<void> recordUse(String sourceId) async {
-    recentSourceIds.remove(sourceId);
-    recentSourceIds.insert(0, sourceId);
   }
 }
 

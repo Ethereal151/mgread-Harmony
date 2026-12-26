@@ -9,10 +9,13 @@
 /// - 保存失败时保留用户输入，不自动退出页面。
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_text_input_navigation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/features/profile/presentation/widgets/profile_detail_list.dart';
 import 'package:mg_read/features/profile/application/profile_identity_store.dart';
 import 'package:mg_read/features/profile/domain/profile_identity.dart';
 import 'package:mg_read/shared/presentation/widgets/app_secondary_page_chrome.dart';
@@ -56,7 +59,7 @@ final class _EditProfilePageState extends ConsumerState<EditProfilePage> {
       _displayNameController.text = identity.displayName;
       _mottoController.text = identity.motto;
     }
-    return Scaffold(
+    return MotionScaffold(
       resizeToAvoidBottomInset: true,
       body: SafeArea(
         bottom: false,
@@ -67,7 +70,7 @@ final class _EditProfilePageState extends ConsumerState<EditProfilePage> {
               Expanded(
                 child: Form(
                   key: _formKey,
-                  child: ListView(
+                  child: ProfileDetailList(
                     key: const Key('edit-profile-content'),
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: const EdgeInsets.fromLTRB(
@@ -192,48 +195,52 @@ class _ProfileFieldsCard extends StatelessWidget {
         padding: const EdgeInsets.all(AppSpacing.comfortable),
         child: Column(
           children: <Widget>[
-            TextFormField(
-              key: const Key('edit-profile-display-name'),
-              controller: displayNameController,
-              enabled: enabled,
-              maxLength: ProfileIdentity.displayNameMaxLength,
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: '昵称', hintText: '请输入昵称', prefixIcon: Icon(Icons.person_outline_rounded)),
-              validator: (String? value) {
-                final text = value?.trim() ?? '';
-                if (text.isEmpty) return '昵称不能为空';
-                if (text.length > ProfileIdentity.displayNameMaxLength) {
-                  return '昵称不能超过 ${ProfileIdentity.displayNameMaxLength} 个字符';
-                }
-                return null;
-              },
+            TvTextInputNavigation(
+              child: MotionTextFormField(
+                key: const Key('edit-profile-display-name'),
+                controller: displayNameController,
+                enabled: enabled,
+                maxLength: ProfileIdentity.displayNameMaxLength,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(labelText: '昵称', hintText: '请输入昵称', prefixIcon: Icon(Icons.person_outline_rounded)),
+                validator: (String? value) {
+                  final text = value?.trim() ?? '';
+                  if (text.isEmpty) return '昵称不能为空';
+                  if (text.length > ProfileIdentity.displayNameMaxLength) {
+                    return '昵称不能超过 ${ProfileIdentity.displayNameMaxLength} 个字符';
+                  }
+                  return null;
+                },
+              ),
             ),
             const SizedBox(height: AppSpacing.compact),
-            TextFormField(
-              key: const Key('edit-profile-motto'),
-              controller: mottoController,
-              enabled: enabled,
-              maxLength: ProfileIdentity.mottoMaxLength,
-              minLines: 2,
-              maxLines: 3,
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(
-                labelText: '个性签名',
-                hintText: '写下一句喜欢的话',
-                alignLabelWithHint: true,
-                prefixIcon: Icon(Icons.edit_note_rounded),
+            TvTextInputNavigation(
+              child: MotionTextFormField(
+                key: const Key('edit-profile-motto'),
+                controller: mottoController,
+                enabled: enabled,
+                maxLength: ProfileIdentity.mottoMaxLength,
+                minLines: 2,
+                maxLines: 3,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(
+                  labelText: '个性签名',
+                  hintText: '写下一句喜欢的话',
+                  alignLabelWithHint: true,
+                  prefixIcon: Icon(Icons.edit_note_rounded),
+                ),
+                validator: (String? value) {
+                  final text = value?.trim() ?? '';
+                  if (text.isEmpty) return '个性签名不能为空';
+                  if (text.length > ProfileIdentity.mottoMaxLength) {
+                    return '个性签名不能超过 ${ProfileIdentity.mottoMaxLength} 个字符';
+                  }
+                  return null;
+                },
+                onFieldSubmitted: (_) {
+                  if (enabled) FocusScope.of(context).unfocus();
+                },
               ),
-              validator: (String? value) {
-                final text = value?.trim() ?? '';
-                if (text.isEmpty) return '个性签名不能为空';
-                if (text.length > ProfileIdentity.mottoMaxLength) {
-                  return '个性签名不能超过 ${ProfileIdentity.mottoMaxLength} 个字符';
-                }
-                return null;
-              },
-              onFieldSubmitted: (_) {
-                if (enabled) FocusScope.of(context).unfocus();
-              },
             ),
           ],
         ),
@@ -291,7 +298,7 @@ class _ProfileSaveBar extends StatelessWidget {
         child: FilledButton(
           key: const Key('edit-profile-save'),
           onPressed: onPressed,
-          child: saving ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('保存资料'),
+          child: saving ? const SizedBox.square(dimension: 20, child: MotionCircularProgressIndicator(strokeWidth: 2)) : const Text('保存资料'),
         ),
       ),
     );

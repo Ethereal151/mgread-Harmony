@@ -3,7 +3,7 @@
 /// 职责：
 /// - 将版本化 Runtime Facade 投影为主应用的窄类型与状态。
 /// - 统一管理数据源操作和 Runtime 检查页开关。
-/// - 在 Runtime 预热前应用系统默认或数据源 HTTP 自定义上游代理。
+/// - 在 Runtime 预热前和系统代理变化后应用当前默认或自定义上游代理。
 ///
 /// 注意：
 /// - 不暴露 Runtime 端口、控制协议、路径或资源 token。
@@ -105,23 +105,7 @@ final class MgReadPluginRuntimeGateway implements PluginRuntimeGateway, PluginRu
         nodeVersion: ping.nodeVersion,
         runtimeVersion: ping.runtimeVersion,
         startupRecovery: PluginRuntimeStartupRecovery(quarantinedCount: recovery.quarantinedCount),
-        plugins: List<PluginRuntimePlugin>.unmodifiable(
-          plugins.map(
-            (plugin) => PluginRuntimePlugin(
-              activeVersion: plugin.activeVersion,
-              contentKinds: plugin.contentKinds,
-              description: plugin.description,
-              displayName: plugin.displayName,
-              enabled: plugin.enabled,
-              iconUrl: plugin.iconUrl,
-              engine: plugin.engine.name,
-              id: plugin.id,
-              name: plugin.name,
-              pendingVersion: plugin.pendingVersion,
-              status: plugin.status,
-            ),
-          ),
-        ),
+        plugins: List<PluginRuntimePlugin>.unmodifiable(plugins.map(_toPluginRuntimePlugin)),
       );
     } on PluginRuntimeException catch (error) {
       throw normalizePluginRuntimeError(error);
@@ -312,6 +296,7 @@ PluginRuntimeStatus _toPluginRuntimeStatus(RuntimeStatusResult result) {
     plugins: List<PluginRuntimePlugin>.unmodifiable(result.plugins.map(_toPluginRuntimePlugin)),
     runtimeVersion: result.runtimeVersion,
     runtimeKind: result.runtimeKind,
+    bunVersion: result.bunVersion,
     uptime: Duration(milliseconds: result.uptimeMs),
     nativeStatus: result.nativeStatus == null ? null : _toPluginRuntimeStatus(result.nativeStatus!),
   );
@@ -329,6 +314,10 @@ PluginRuntimePlugin _toPluginRuntimePlugin(InstalledPlugin plugin) {
     id: plugin.id,
     name: plugin.name,
     pendingVersion: plugin.pendingVersion,
+    r18: plugin.r18,
+    sourceState: plugin.sourceState,
+    sourceStateReason: plugin.sourceStateReason,
+    sourceUrl: plugin.sourceUrl,
     status: plugin.status,
   );
 }
@@ -342,9 +331,11 @@ AppError normalizePluginRuntimeError(PluginRuntimeException error, {String? loca
     'runtime_entrypoint_missing' ||
     'runtime_exited_before_ready' ||
     'runtime_node_executable_missing' ||
+    'runtime_bun_executable_missing' ||
     'runtime_process_exited' ||
     'runtime_process_launch_failed' ||
-    'runtime_startup_channel_failed' => AppErrorCode.runtimeStartFailed,
+    'runtime_startup_channel_failed' ||
+    'runtime_invalid_launch_options' => AppErrorCode.runtimeStartFailed,
     'runtime_http_readiness_failed' || 'runtime_invalid_ready_signal' || 'runtime_ready_timeout' => AppErrorCode.runtimeNotReady,
     'invalid_response' || 'plugin_invalid_response' => AppErrorCode.invalidFormat,
     'file_name_invalid' => AppErrorCode.fileNameInvalid,
@@ -362,7 +353,10 @@ AppError normalizePluginRuntimeError(PluginRuntimeException error, {String? loca
     final value when value.startsWith('windows_job_object_') => AppErrorCode.runtimeStartFailed,
     _ => AppErrorCode.fromWireValue(error.code),
   };
-  return AppError.fromCode(code, detail: _boundedRuntimeValidationDetail(error.message), location: location);
+  final detail = error.code == 'runtime_invalid_launch_options'
+      ? 'Runtime 启动参数无效或与当前应用版本不兼容。'
+      : _boundedRuntimeValidationDetail(error.message);
+  return AppError.fromCode(code, detail: detail, location: location);
 }
 
 String? _boundedRuntimeValidationDetail(String value) {
@@ -427,6 +421,9 @@ final pluginRuntimeStatusProvider = FutureProvider<PluginRuntimeStatus>((Ref ref
   }
 });
 
+/// Keep the verification route and both entry points on the same host policy.
+final sourceVerificationHostProvider = Provider<PlatformCapabilities>((_) => platformCapabilities);
+
 /// Startup and on-demand connections use the same platform and ABI checks.
 /// The OHOS x64 emulator may register the channel with only a stub host.
 /// Delegate caching to PlatformCapabilities so a refreshed probe takes effect.
@@ -451,10 +448,14 @@ final pluginRuntimeConnectionProvider = FutureProvider<PluginRuntimeConnection>(
   final gateway = ref.watch(pluginRuntimeGatewayProvider);
   final runtime = ref.watch(pluginRuntimeFacadeProvider);
   final proxyManager = ref.watch(configuredFlutterNetworkProxyManagerProvider);
-  await runtime.configureNodeEnvironmentProxy(true);
-  final proxyConfiguration = await proxyManager.runtimeSourceProxyConfiguration();
-  await runtime.configurePluginHttpProxy(proxyConfiguration.proxyUri, noProxy: proxyConfiguration.noProxy);
   final diagnostics = ref.watch(diagnosticsManagerProvider);
+  // Observe changes without gating readiness on a stream's first event. A
+  // non-listened catalog action must still be able to inspect the Runtime.
+  final systemEnvironment = ref.watch(systemProxyEnvironmentProvider).value;
+  await runtime.configureNodeEnvironmentProxy(true);
+  final proxy = await proxyManager.runtimeSourceProxyConfiguration(systemEnvironment: systemEnvironment);
+  if (!ref.mounted) throw StateError('Runtime proxy configuration was superseded.');
+  await runtime.configurePluginHttpProxy(proxy.proxyUri, noProxy: proxy.noProxy);
   final span = diagnostics.startSpan(
     AppDiagnosticEvents.runtimeFacadeCall,
     attributes: () => DiagnosticObjectValue(<String, DiagnosticValue>{
@@ -529,6 +530,12 @@ final pluginRuntimeSourceImportProvider = NotifierProvider<PluginRuntimeSourceIm
   PluginRuntimeSourceImportController.new,
 );
 
+/// Shared admission state for installation, updates and source mutations.
+/// Controllers recheck admission synchronously before starting IO.
+final pluginRuntimeSourceManagementBusyProvider = Provider<bool>(
+  (ref) => ref.watch(pluginRuntimeSourceImportProvider).isImporting || ref.watch(pluginRuntimeSourceActionProvider).isNotEmpty,
+);
+
 final class PluginSourceImportState {
   const PluginSourceImportState({required this.isImporting, required this.message, this.logs = const <String>[], this.fraction});
 
@@ -569,7 +576,7 @@ final class PluginRuntimeSourceImportController extends Notifier<PluginSourceImp
   }
 
   Future<bool> importLocalPlugin({bool native = false}) async {
-    if (state.isImporting) return false;
+    if (state.isImporting || ref.read(pluginRuntimeSourceActionProvider).isNotEmpty) return false;
     state = const PluginSourceImportState(isImporting: true, message: '正在打开文件选择器', logs: <String>['正在打开文件选择器']);
     final diagnostics = ref.read(diagnosticsManagerProvider);
     final span = diagnostics.startSpan(
@@ -616,13 +623,15 @@ final class PluginRuntimeSourceImportController extends Notifier<PluginSourceImp
     Future<List<PluginTransferImportResult>?> Function() operation, {
     String initialMessage = '正在准备数据源合集',
   }) async {
-    if (state.isImporting) return null;
+    if (state.isImporting || ref.read(pluginRuntimeSourceActionProvider).isNotEmpty) return null;
     state = PluginSourceImportState(isImporting: true, message: initialMessage, logs: <String>[initialMessage]);
     try {
       final results = await operation();
       if (results != null && results.isNotEmpty) {
         state = const PluginSourceImportState(isImporting: true, message: '正在刷新数据源列表', logs: <String>['合集处理完成', '正在刷新数据源列表']);
-        ref.read(pluginRuntimeCatalogChangeProvider.notifier).publish();
+        ref
+            .read(pluginRuntimeCatalogChangeProvider.notifier)
+            .publish(pluginIds: results.where((item) => item.status == PluginTransferImportStatus.installed).map((item) => item.pluginId));
         await ref.read(pluginRuntimeConnectionProvider.future);
       }
       return results;

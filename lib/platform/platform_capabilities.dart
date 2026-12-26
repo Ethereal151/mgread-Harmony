@@ -153,6 +153,8 @@ final class PlatformCapabilities {
   bool get supportsOhosReaderVolumeKeys => supportsOhosCapability(OhosPlatformCapability.readerVolumeKeys);
 
   /// Whether the Flutter Runtime bridge is registered.
+  bool get supportsSourceVerification => isWindows || isMacOS || isOhos;
+
   bool get supportsPluginRuntime => isAndroid || isWindows || isMacOS || isOhos;
 
   /// Whether this platform has a native Node host route. OHOS performs a

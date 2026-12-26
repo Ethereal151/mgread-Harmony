@@ -1,18 +1,28 @@
 /// Discovery source selection sheet.
 ///
-/// Owns source filtering, search, pinning, selection, and the management
+/// Owns source search, pinning, selection, and the management
 /// hand-off. Runtime installation details remain outside this presentation
 /// boundary; visual controls and list rows live in focused part files.
+/// TV 使用全屏两栏，来源列表独立滚动并避让键盘；普通模式保持底部选择面板。
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
 import 'package:mg_read/shared/presentation/source_branding.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_text_input_navigation.dart';
 
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
+import 'widgets/tv_discovery_workspace.dart';
+
+part 'source_picker_tv.dart';
 part 'source_picker_sheet_controls.dart';
 part 'source_picker_sheet_list.dart';
 
@@ -38,7 +48,12 @@ final class DiscoverySourceManagementRequested extends DiscoverySourcePickerResu
   const DiscoverySourceManagementRequested();
 }
 
-enum DiscoverySourceWebViewAction { enterDebug, show }
+/// Requests one sequential inspection of every available source, ignoring search.
+final class DiscoverySourceDebugRequested extends DiscoverySourcePickerResult {
+  const DiscoverySourceDebugRequested();
+}
+
+enum DiscoverySourceWebViewAction { enterDebug, show, exitDebug }
 
 final class DiscoverySourceWebViewActionRequested extends DiscoverySourcePickerResult {
   const DiscoverySourceWebViewActionRequested({required this.sourceId, required this.action});
@@ -54,29 +69,43 @@ Future<DiscoverySourcePickerResult?> showDiscoverySourcePicker(
   required String? selectedSourceId,
   bool allowAllSources = false,
   Iterable<String> pinnedSourceIds = const <String>[],
-  Iterable<String> recentSourceIds = const <String>[],
   Future<void> Function(String sourceId, bool pinned)? onPinChanged,
 }) {
+  if (TvModeScope.isEnabled(context)) {
+    return Navigator.of(context).push<DiscoverySourcePickerResult>(
+      MaterialPageRoute(
+        builder: (_) => _DiscoverySourcePickerSheet(
+          sources: sources,
+          selectedSourceId: selectedSourceId,
+          allowAllSources: allowAllSources,
+          pinnedSourceIds: pinnedSourceIds,
+          onPinChanged: onPinChanged,
+        ),
+      ),
+    );
+  }
   return showModalBottomSheet<DiscoverySourcePickerResult>(
     context: context,
+    sheetAnimationStyle: AppMotion.overlayStyle(context),
     isScrollControlled: true,
     isDismissible: true,
-    enableDrag: true,
+    enableDrag: !TvModeScope.isEnabled(context),
+    constraints: TvModeScope.isEnabled(context) ? const BoxConstraints(maxWidth: 1000) : null,
     backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.38),
     elevation: 0,
-    builder: (context) => _DiscoverySourcePickerSheet(
-      sources: sources,
-      selectedSourceId: selectedSourceId,
-      allowAllSources: allowAllSources,
-      pinnedSourceIds: pinnedSourceIds,
-      recentSourceIds: recentSourceIds,
-      onPinChanged: onPinChanged,
+    builder: motionOverlayBuilder(
+      context,
+      (context) => _DiscoverySourcePickerSheet(
+        sources: sources,
+        selectedSourceId: selectedSourceId,
+        allowAllSources: allowAllSources,
+        pinnedSourceIds: pinnedSourceIds,
+        onPinChanged: onPinChanged,
+      ),
     ),
   );
 }
-
-enum _SourceFilter { available, recent }
 
 class _DiscoverySourcePickerSheet extends StatefulWidget {
   _DiscoverySourcePickerSheet({
@@ -84,16 +113,13 @@ class _DiscoverySourcePickerSheet extends StatefulWidget {
     required this.selectedSourceId,
     required this.allowAllSources,
     required Iterable<String> pinnedSourceIds,
-    required Iterable<String> recentSourceIds,
     this.onPinChanged,
-  }) : pinnedSourceIds = List<String>.unmodifiable(pinnedSourceIds),
-       recentSourceIds = List<String>.unmodifiable(recentSourceIds);
+  }) : pinnedSourceIds = List<String>.unmodifiable(pinnedSourceIds);
 
   final List<PluginSourceDescriptor> sources;
   final String? selectedSourceId;
   final bool allowAllSources;
   final List<String> pinnedSourceIds;
-  final List<String> recentSourceIds;
   final Future<void> Function(String sourceId, bool pinned)? onPinChanged;
 
   @override
@@ -101,18 +127,16 @@ class _DiscoverySourcePickerSheet extends StatefulWidget {
 }
 
 class _DiscoverySourcePickerSheetState extends State<_DiscoverySourcePickerSheet> {
-  _SourceFilter _filter = _SourceFilter.available;
+  bool _searchExpanded = false;
   String _query = '';
   late final TextEditingController _searchController;
   late List<String> _pinnedSourceIds;
-  late List<String> _recentSourceIds;
 
   @override
   void initState() {
     super.initState();
     _searchController = TextEditingController();
     _pinnedSourceIds = List<String>.of(widget.pinnedSourceIds);
-    _recentSourceIds = List<String>.of(widget.recentSourceIds);
   }
 
   @override
@@ -124,27 +148,18 @@ class _DiscoverySourcePickerSheetState extends State<_DiscoverySourcePickerSheet
   List<PluginSourceDescriptor> get _visibleSources {
     final query = _query.trim().toLowerCase();
     final visible = widget.sources.where((source) {
-      if (_filter == _SourceFilter.recent && !_recentSourceIds.contains(source.id)) return false;
       if (query.isEmpty) return true;
       final description = SourceBranding.description(sourceId: source.id, displayName: source.displayName, value: source.description);
       return source.displayName.toLowerCase().contains(query) || description.toLowerCase().contains(query);
     }).toList();
     final pinOrder = <String, int>{for (var index = 0; index < _pinnedSourceIds.length; index++) _pinnedSourceIds[index]: index};
-    final recentOrder = <String, int>{for (var index = 0; index < _recentSourceIds.length; index++) _recentSourceIds[index]: index};
     return visible..sort((left, right) {
       final leftOrder = pinOrder[left.id];
       final rightOrder = pinOrder[right.id];
       if (leftOrder == null && rightOrder == null) {
-        if (_filter == _SourceFilter.available) {
-          final leftSelected = left.id == widget.selectedSourceId;
-          final rightSelected = right.id == widget.selectedSourceId;
-          if (leftSelected != rightSelected) return leftSelected ? -1 : 1;
-        }
-        if (_filter == _SourceFilter.recent) {
-          final leftRecentOrder = recentOrder[left.id] ?? _recentSourceIds.length;
-          final rightRecentOrder = recentOrder[right.id] ?? _recentSourceIds.length;
-          if (leftRecentOrder != rightRecentOrder) return leftRecentOrder.compareTo(rightRecentOrder);
-        }
+        final leftSelected = left.id == widget.selectedSourceId;
+        final rightSelected = right.id == widget.selectedSourceId;
+        if (leftSelected != rightSelected) return leftSelected ? -1 : 1;
         final nameOrder = left.displayName.toLowerCase().compareTo(right.displayName.toLowerCase());
         return nameOrder == 0 ? left.id.compareTo(right.id) : nameOrder;
       }
@@ -156,8 +171,6 @@ class _DiscoverySourcePickerSheetState extends State<_DiscoverySourcePickerSheet
 
   bool _isPinned(String sourceId) => _pinnedSourceIds.contains(sourceId);
 
-  int get _recentSourceCount => widget.sources.where((source) => _recentSourceIds.contains(source.id)).length;
-
   String get _selectedSourceLabel {
     if (widget.allowAllSources && widget.selectedSourceId == null) return '全部数据源';
     for (final source in widget.sources) {
@@ -166,9 +179,18 @@ class _DiscoverySourcePickerSheetState extends State<_DiscoverySourcePickerSheet
     return '未选择';
   }
 
+  void _setTvQuery(String value) => setState(() => _query = value);
+
   void _clearQuery() {
     _searchController.clear();
     setState(() => _query = '');
+  }
+
+  void _toggleSearch() {
+    if (_searchExpanded) {
+      _clearQuery();
+    }
+    setState(() => _searchExpanded = !_searchExpanded);
   }
 
   Future<void> _togglePinned(String sourceId) async {
@@ -183,7 +205,7 @@ class _DiscoverySourcePickerSheetState extends State<_DiscoverySourcePickerSheet
     } on Object {
       if (!mounted) return;
       setState(() => _pinnedSourceIds = previous);
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('置顶状态保存失败，请稍后重试。')));
+      ScaffoldMessenger.of(context).showMotionSnackBar(context, const SnackBar(content: Text('置顶状态保存失败，请稍后重试。')));
     }
   }
 
@@ -191,78 +213,94 @@ class _DiscoverySourcePickerSheetState extends State<_DiscoverySourcePickerSheet
   Widget build(BuildContext context) {
     final visibleSources = _visibleSources.toList(growable: false);
     final tokens = AppThemeTokens.of(context);
-    return SafeArea(
-      top: false,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth > 560 ? 520.0 : constraints.maxWidth;
-          return Align(
-            alignment: Alignment.bottomCenter,
-            child: SizedBox(
-              key: const Key('discovery-source-picker-panel'),
-              width: width,
-              height: constraints.maxHeight * 0.86,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surface,
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(color: tokens.shadow.withValues(alpha: 0.18), blurRadius: 24, offset: const Offset(0, -6)),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-                  child: Column(
-                    children: <Widget>[
-                      _SourcePickerHeader(
-                        availableCount: widget.sources.length,
-                        recentCount: _recentSourceCount,
-                        selectedSourceLabel: _selectedSourceLabel,
-                        selectedFilter: _filter,
-                        query: _query,
-                        searchController: _searchController,
-                        onFilterChanged: (filter) => setState(() => _filter = filter),
-                        onQueryChanged: (value) => setState(() => _query = value),
-                        onClearQuery: _clearQuery,
-                        onClose: () => Navigator.of(context).pop(),
-                      ),
-                      Expanded(
-                        child: Column(
-                          children: <Widget>[
-                            if (widget.allowAllSources)
-                              _AllSourcesPickerRow(
-                                selected: widget.selectedSourceId == null,
-                                onPressed: () => Navigator.of(context).pop(const DiscoveryAllSourcesSelected()),
-                              ),
-                            Expanded(
-                              child: _SourcePickerList(
-                                sources: visibleSources,
-                                selectedSourceId: widget.selectedSourceId,
-                                pinnedSourceIds: _pinnedSourceIds,
-                                filter: _filter,
-                                query: _query,
-                                hasAnySources: widget.sources.isNotEmpty,
-                                onClearQuery: _clearQuery,
-                                onSourcePressed: (sourceId) => Navigator.of(context).pop(DiscoverySourceSelected(sourceId)),
-                                onPinPressed: _togglePinned,
-                                onWebViewAction: (sourceId, action) =>
-                                    Navigator.of(context).pop(DiscoverySourceWebViewActionRequested(sourceId: sourceId, action: action)),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      _SourcePickerFooter(
-                        onManagePressed: () => Navigator.of(context).pop(const DiscoverySourceManagementRequested()),
-                        onAddPressed: () => Navigator.of(context).pop(const DiscoverySourceManagementRequested()),
-                      ),
+    final tv = TvModeScope.isEnabled(context);
+    final header = _SourcePickerHeader(
+      sourceCount: widget.sources.length,
+      selectedSourceLabel: _selectedSourceLabel,
+      searchExpanded: _searchExpanded,
+      query: _query,
+      searchController: _searchController,
+      onToggleSearch: _toggleSearch,
+      onDebug: widget.sources.isEmpty ? null : () => Navigator.of(context).pop(const DiscoverySourceDebugRequested()),
+      onQueryChanged: (value) => setState(() => _query = value),
+      onClearQuery: _clearQuery,
+      onClose: () => Navigator.of(context).pop(),
+    );
+    final allSources = _AllSourcesPickerRow(
+      selected: widget.selectedSourceId == null,
+      onPressed: () => Navigator.of(context).pop(const DiscoveryAllSourcesSelected()),
+    );
+    final sourceList = _SourcePickerList(
+      asSliver: tv,
+      sources: visibleSources,
+      selectedSourceId: widget.selectedSourceId,
+      pinnedSourceIds: _pinnedSourceIds,
+      query: _query,
+      hasAnySources: widget.sources.isNotEmpty,
+      onClearQuery: _clearQuery,
+      onSourcePressed: (sourceId) => Navigator.of(context).pop(DiscoverySourceSelected(sourceId)),
+      onPinPressed: _togglePinned,
+      onWebViewAction: (sourceId, action) =>
+          Navigator.of(context).pop(DiscoverySourceWebViewActionRequested(sourceId: sourceId, action: action)),
+    );
+    if (tv) return _buildTvPicker(sourceList);
+    final footer = _SourcePickerFooter(
+      onManagePressed: () => Navigator.of(context).pop(const DiscoverySourceManagementRequested()),
+      onAddPressed: () => Navigator.of(context).pop(const DiscoverySourceManagementRequested()),
+    );
+    return Padding(
+      padding: EdgeInsets.only(bottom: tv ? MediaQuery.viewInsetsOf(context).bottom : 0),
+      child: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = tv ? constraints.maxWidth.clamp(0.0, 1000.0) : (constraints.maxWidth > 560 ? 520.0 : constraints.maxWidth);
+            return Align(
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                key: const Key('discovery-source-picker-panel'),
+                width: width,
+                height: constraints.maxHeight * 0.86,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surface,
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(color: tokens.shadow.withValues(alpha: 0.18), blurRadius: 24, offset: const Offset(0, -6)),
                     ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                    child: tv
+                        ? CustomScrollView(
+                            key: const Key('tv-source-picker-scroll'),
+                            slivers: [
+                              SliverToBoxAdapter(child: header),
+                              if (widget.allowAllSources) SliverToBoxAdapter(child: allSources),
+                              sourceList,
+                              SliverToBoxAdapter(child: footer),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              header,
+                              Expanded(
+                                child: Column(
+                                  children: [
+                                    if (widget.allowAllSources) allSources,
+                                    Expanded(child: sourceList),
+                                  ],
+                                ),
+                              ),
+                              footer,
+                            ],
+                          ),
                   ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }

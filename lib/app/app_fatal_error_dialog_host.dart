@@ -1,3 +1,4 @@
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -11,27 +12,19 @@ typedef FatalDiagnosticCopy = Future<void> Function(String payload);
 
 /// Displays queued fatal reports after the root Navigator becomes available.
 final class AppFatalErrorDialogHost extends StatefulWidget {
-  const AppFatalErrorDialogHost({
-    required this.reporter,
-    required this.child,
-    this.copyReport = _copyToClipboard,
-    super.key,
-  });
+  const AppFatalErrorDialogHost({required this.reporter, required this.child, this.copyReport = _copyToClipboard, super.key});
 
   final AppFatalErrorReporter reporter;
   final Widget child;
   final FatalDiagnosticCopy copyReport;
 
-  static Future<void> _copyToClipboard(String payload) =>
-      Clipboard.setData(ClipboardData(text: payload));
+  static Future<void> _copyToClipboard(String payload) => Clipboard.setData(ClipboardData(text: payload));
 
   @override
-  State<AppFatalErrorDialogHost> createState() =>
-      _AppFatalErrorDialogHostState();
+  State<AppFatalErrorDialogHost> createState() => _AppFatalErrorDialogHostState();
 }
 
-final class _AppFatalErrorDialogHostState
-    extends State<AppFatalErrorDialogHost> {
+final class _AppFatalErrorDialogHostState extends State<AppFatalErrorDialogHost> {
   StreamSubscription<AppFatalDiagnosticReport>? _subscription;
   bool _displaying = false;
   bool _scheduled = false;
@@ -82,10 +75,11 @@ final class _AppFatalErrorDialogHostState
     try {
       await showDialog<void>(
         context: navigator.context,
+        animationStyle: AppMotion.overlayStyle(navigator.context),
         barrierDismissible: false,
-        builder: (BuildContext context) => _FatalErrorDialog(
-          report: report,
-          onCopy: () => widget.copyReport(report.copyPayload),
+        builder: motionOverlayBuilder(
+          navigator.context,
+          (BuildContext context) => _FatalErrorDialog(report: report, onCopy: () => widget.copyReport(report.copyPayload)),
         ),
       );
     } catch (_) {
@@ -116,7 +110,7 @@ final class _FatalErrorDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = theme.extension<AppThemeTokens>();
-    return AlertDialog(
+    return MotionAlertDialog(
       title: const Text('应用遇到严重错误'),
       content: SelectionArea(
         child: Text(
@@ -126,16 +120,8 @@ final class _FatalErrorDialog extends StatelessWidget {
         ),
       ),
       actions: <Widget>[
-        TextButton(
-          key: const Key('fatal-error-copy'),
-          onPressed: () => unawaited(_copySafely()),
-          child: const Text('复制诊断信息'),
-        ),
-        FilledButton(
-          key: const Key('fatal-error-close'),
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
-        ),
+        TextButton(key: const Key('fatal-error-copy'), onPressed: () => unawaited(_copySafely()), child: const Text('复制诊断信息')),
+        FilledButton(key: const Key('fatal-error-close'), onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
       ],
     );
   }

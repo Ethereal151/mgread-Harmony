@@ -10,6 +10,7 @@
 library;
 
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,8 +27,13 @@ import 'package:mg_read/features/reader/presentation/reader_entry_transition.dar
 import 'package:mg_read/features/reader/presentation/reader_host_page.dart';
 
 import '../../../core/diagnostics/diagnostics_testkit.dart';
+import '../../../support/visual_evidence.dart';
+
+part 'reader_visual_evidence_part.dart';
+part 'reader_snack_bar_isolation_part.dart';
 
 void main() {
+  _registerReaderSnackBarIsolation();
   testWidgets('route preparation uses immersive black fallback system bars', (WidgetTester tester) async {
     final systemUi = _recordReaderSystemUi();
     await tester.pumpWidget(
@@ -73,7 +79,7 @@ void main() {
 
     final BuildContext entryContext = tester.element(find.byKey(const Key('reader-entry-back')));
     expect(Theme.of(entryContext).brightness, Brightness.light);
-    expect(Theme.of(entryContext).colorScheme.primary, AppThemeColor.warm.accent);
+    expect(Theme.of(entryContext).colorScheme.primary, const Color(0xFFCC8836));
     dataSource.complete();
   });
 
@@ -90,8 +96,38 @@ void main() {
     expect(find.byKey(const ValueKey<String>('default-cover-kind-manga')), findsOneWidget);
 
     dataSource.completeImage();
-    await tester.pumpAndSettle();
+    await _presentComicImage(tester);
     expect(systemUi.last['immersiveMode'], isFalse);
+  });
+
+  testWidgets('a ready comic chapter can open while its image is stalled', (WidgetTester tester) async {
+    final source = _ControlledComicDataSource();
+    final observer = _RecordingComicObserver();
+    await tester.pumpWidget(_readerApp(_comicRequest(dataSource: source, observer: observer), reduceMotion: true));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('reader-entry-open-comic')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reader-entry-back')), findsNothing);
+    expect(find.byKey(const Key('comic-reader-content-surface')).hitTestable(), findsOneWidget);
+    expect(observer.firstFrames, isEmpty);
+
+    source.completeImage();
+    await _presentComicImage(tester);
+    expect(observer.firstFrames, hasLength(1));
+  });
+
+  testWidgets('an empty comic catalog reaches its empty state', (WidgetTester tester) async {
+    final observer = _RecordingComicObserver();
+    await tester.pumpWidget(_readerApp(_comicRequest(dataSource: _EmptyComicDataSource(), observer: observer), reduceMotion: true));
+    await tester.pumpAndSettle();
+
+    expect(find.text('暂无章节').hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('reader-entry-back')), findsNothing);
+    expect(observer.firstFrames, isEmpty);
+    await tester.tap(find.widgetWithText(TextButton, '返回'));
+    await tester.pumpAndSettle();
+    expect(observer.exitRequests, 1);
   });
 
   testWidgets('hands off the first text frame once without a blank reader', (WidgetTester tester) async {
@@ -214,7 +250,7 @@ void main() {
     expect(observer.firstFrames, isEmpty);
 
     source.completeImage();
-    await tester.pumpAndSettle();
+    await _presentComicImage(tester);
 
     expect(observer.firstFrames, hasLength(1));
     expect(find.byKey(const Key('reader-entry-back')), findsNothing);
@@ -259,6 +295,11 @@ void main() {
     final source = _FailThenSucceedComicDataSource();
     final observer = _RecordingComicObserver();
     await tester.pumpWidget(_readerApp(_comicRequest(dataSource: source, observer: observer, coverBytes: _onePixelPng)));
+    await tester.runAsync(() async {
+      final cover = find.byWidgetPredicate((widget) => widget is Image && widget.image is MemoryImage);
+      final image = tester.widget<Image>(cover);
+      await precacheImage(image.image, tester.element(cover));
+    });
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('reader-entry-retry')), findsOneWidget);
@@ -268,7 +309,7 @@ void main() {
 
     source.succeedOnNextRequest = true;
     await tester.tap(find.byKey(const Key('reader-entry-retry')));
-    await tester.pumpAndSettle();
+    await _presentComicImage(tester);
 
     expect(observer.firstFrames, hasLength(1));
     expect(find.byKey(const Key('reader-entry-retry')), findsNothing);
@@ -302,7 +343,7 @@ void main() {
     );
 
     await tester.tap(find.byKey(const Key('open-comic-reader')));
-    await tester.pumpAndSettle();
+    await _presentComicImage(tester);
 
     expect(observer.firstFrames, hasLength(1));
     final terminal = kit.sink.events.lastWhere(
@@ -321,6 +362,7 @@ void main() {
     expect(find.byKey(const Key('open-comic-reader')), findsOneWidget);
     expect(observer.exitRequests, 1);
   });
+  _registerReaderVisualEvidence();
 }
 
 List<Map<Object?, Object?>> _recordReaderSystemUi() {
@@ -341,6 +383,7 @@ List<Map<Object?, Object?>> _recordReaderSystemUi() {
 }
 
 Widget _readerApp(ReaderLaunchRequest request, {bool reduceMotion = false, ThemeData? appTheme}) => MaterialApp(
+  debugShowCheckedModeBanner: false,
   theme: appTheme ?? AppTheme.light(),
   builder: (BuildContext context, Widget? child) => MediaQuery(
     data: MediaQuery.of(context).copyWith(disableAnimations: reduceMotion),
@@ -348,6 +391,17 @@ Widget _readerApp(ReaderLaunchRequest request, {bool reduceMotion = false, Theme
   ),
   home: ReaderEntryTransition(request: request),
 );
+
+Future<void> _presentComicImage(WidgetTester tester) async {
+  final body = find.byKey(const Key('comic-reader-image-comic-chapter-1-comic-image-1'));
+  for (var frame = 0; frame < 30 && body.evaluate().isEmpty; frame++) {
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  final image = tester.widget<Image>(body);
+  final context = tester.element(body);
+  await tester.runAsync(() => precacheImage(image.image, context).timeout(const Duration(seconds: 4)));
+  await tester.pumpAndSettle();
+}
 
 Future<void> _pumpReader(WidgetTester tester) async {
   await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
@@ -581,6 +635,12 @@ final class _ControlledComicDataSource extends _ImmediateComicDataSource {
       _image.complete(Uint8List.fromList(_onePixelPng));
     }
   }
+}
+
+final class _EmptyComicDataSource extends _ImmediateComicDataSource {
+  @override
+  Future<ComicChapterCatalogPage> loadChapterCatalog(String bookId, {String? cursor, int pageSize = 50}) async =>
+      ComicChapterCatalogPage(items: const [], total: 0, hasMore: false);
 }
 
 final class _FailThenSucceedComicDataSource extends _ImmediateComicDataSource {

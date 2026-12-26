@@ -38,6 +38,38 @@ void main() {
     expect(gateway.calls, 0);
   });
 
+  test('system proxy replacement and removal reconfigure the cached Runtime connection', () async {
+    final diagnostics = DiagnosticsTestkit();
+    addTearDown(diagnostics.dispose);
+    final routes = StreamController<Map<String, String>>();
+    addTearDown(routes.close);
+    final gateway = _FakePluginRuntimeGateway(_connected);
+    final container = ProviderContainer(
+      overrides: [
+        diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
+        pluginRuntimeGatewayProvider.overrideWithValue(gateway),
+        configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
+        systemProxyEnvironmentProvider.overrideWith((ref) => routes.stream),
+      ],
+    );
+    addTearDown(container.dispose);
+    final subscription = container.listen(pluginRuntimeConnectionProvider, (_, _) {}, fireImmediately: true);
+    addTearDown(subscription.close);
+    await container.read(pluginRuntimeConnectionProvider.future);
+    for (final endpoint in ['http://127.90.34.61:42695', 'http://127.128.122.21:39373', null]) {
+      final next = Completer<void>();
+      final listener = container.listen(pluginRuntimeConnectionProvider, (_, state) {
+        if (!state.isLoading && state.hasValue && !next.isCompleted) next.complete();
+      });
+      routes.add({'HTTPS_PROXY': ?endpoint});
+      await next.future.timeout(const Duration(seconds: 5));
+      listener.close();
+    }
+    expect(gateway.calls, 4);
+  });
+
   test('application port projects success with exactly one span terminal', () async {
     final diagnostics = DiagnosticsTestkit();
     addTearDown(diagnostics.dispose);
@@ -99,6 +131,14 @@ void main() {
 
     expect(error.code, AppErrorCode.runtimeStartFailed);
     expect(error.detail, detail);
+  });
+
+  test('invalid Runtime launch options map to a safe actionable startup detail', () {
+    final error = normalizePluginRuntimeError(const PluginRuntimeException('runtime_invalid_launch_options', 'Runtime 启动参数无效或与当前应用版本不兼容。'));
+
+    expect(error.code, AppErrorCode.runtimeStartFailed);
+    expect(error.detail, 'Runtime 启动参数无效或与当前应用版本不兼容。');
+    expect(error.toString(), isNot(contains('RUNTIME-SECRET')));
   });
 
   test('plugin response failures retain reviewed validation detail and location', () {
@@ -341,9 +381,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('数据源'), findsOneWidget);
-    expect(find.text('数据源列表'), findsOneWidget);
-    expect(find.textContaining('1 个已启用'), findsOneWidget);
+    expect(find.text('数据源管理'), findsOneWidget);
+    expect(find.text('我的数据源'), findsOneWidget);
+    expect(find.textContaining('1 个数据源'), findsOneWidget);
     expect(find.text('示例插件'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('data-source-org.example.fixture')), findsOneWidget);
     expect(find.byKey(const Key('data-source-add')), findsOneWidget);
@@ -387,27 +427,32 @@ void main() {
     expect(find.byType(ProfilePage), findsOneWidget);
     final profileContent = find.byKey(const Key('profile-page-content'));
     await tester.scrollUntilVisible(
-      find.byKey(const Key('profile-setting-source-management')),
+      find.byKey(const Key('profile-setting-data-storage')),
       220,
       scrollable: find.descendant(of: profileContent, matching: find.byType(Scrollable)),
     );
-    await tester.tap(find.byKey(const Key('profile-setting-source-management')));
+    await tester.tap(find.byKey(const Key('profile-setting-data-storage')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('数据源管理'));
     await tester.pumpAndSettle();
 
     expect(find.byType(PluginRuntimeStatusPage), findsOneWidget);
-    expect(find.text('数据源'), findsOneWidget);
+    expect(find.text('数据源管理'), findsOneWidget);
     expect(find.text('示例插件'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey<String>('data-source-org.example.fixture')));
     await tester.pumpAndSettle();
     expect(find.byType(PluginRuntimeSourceDetailPage), findsOneWidget);
-    expect(find.text('查看数据源'), findsOneWidget);
+    expect(find.text('数据源详情'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('data-source-detail-back')));
     await tester.pumpAndSettle();
     expect(find.byType(PluginRuntimeStatusPage), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('profile-detail-back')));
+    await tester.pumpAndSettle();
+    expect(find.text('数据与存储'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('secondary-placeholder-back')));
     await tester.pumpAndSettle();
     expect(find.byType(ProfilePage), findsOneWidget);
   });
@@ -491,6 +536,7 @@ const _connected = PluginRuntimeConnection(
       enabled: true,
       id: 'org.example.fixture',
       name: '示例插件',
+      sourceUrl: 'https://example.org/',
       pendingVersion: null,
       status: 'active',
     ),

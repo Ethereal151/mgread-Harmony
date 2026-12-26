@@ -10,12 +10,17 @@
 /// - 本文件负责竖向与方形封面；横向封面由独立通用组件负责。
 /// - 分类 chips 按可用宽度等分可见按钮，最后一行保持同一列宽而不按内容收缩。
 /// - 横向书架在组件内允许触摸、手写笔、触控板和鼠标直接拖动。
+/// - TV 封面网格按屏幕高度和可用宽度调整海报尺寸与列数，保留封面比例和焦点留白。
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
+import 'widgets/discovery_remote_action.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_view_data.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_semantic_icons.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_book_cover.dart';
@@ -34,26 +39,33 @@ class DiscoveryCoverGrid extends StatelessWidget {
     if (items.isEmpty) return const SizedBox.shrink();
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = switch (constraints.maxWidth) {
-          < 600 => 3,
-          < 1040 => 4,
-          < 1440 => 5,
-          _ => 6,
-        };
-        const gap = AppSpacing.discoveryComponentGap;
+        final tvGrid = discoveryTvGridLayout(context, constraints.maxWidth);
+        final columns =
+            tvGrid?.columns ??
+            switch (constraints.maxWidth) {
+              < 600 => 3,
+              < 1040 => 4,
+              < 1440 => 5,
+              _ => 6,
+            };
+        final gap = tvGrid?.gap ?? AppSpacing.discoveryComponentGap;
         final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
         return Wrap(
           key: const Key('runtime-discovery-cover-grid'),
           spacing: gap,
-          runSpacing: AppSpacing.discoverySectionContentGap,
+          runSpacing: tvGrid == null ? AppSpacing.discoverySectionContentGap : gap * 4 / 3,
           children: items
               .map(
                 (item) => SizedBox(
+                  key: ValueKey(item.content.id),
                   width: width,
                   child: _CoverTile(
                     item: item,
                     width: width,
-                    coverHeight: null,
+                    coverHeight: tvGrid != null
+                        ? (width - 2 * DiscoveryRemoteAction.coverInset) *
+                              (item.content.coverOrientation == PluginCoverOrientation.square ? 1 : AppSpacing.discoveryCoverAspectRatio)
+                        : null,
                     inBookshelf: isInBookshelf(item.content),
                     onPressed: () => onPressed(item.content),
                   ),
@@ -85,31 +97,60 @@ class DiscoveryBookShelf extends StatelessWidget {
     if (items.isEmpty) return const SizedBox.shrink();
     return SizedBox(
       key: const Key('runtime-discovery-book-shelf'),
-      height: coverHeightRatio == 1
+      height: TvModeScope.isEnabled(context)
+          ? (AppSpacing.discoveryShelfItemWidth * 1.5 - 2 * DiscoveryRemoteAction.coverInset) * coverHeightRatio +
+                discoveryRemoteMetadataExtent(context) +
+                2 * DiscoveryRemoteAction.coverInset
+          : coverHeightRatio == 1
           ? AppSpacing.discoveryShelfItemWidth + AppSpacing.discoveryCoverMetadataExtent
           : AppSpacing.discoveryShelfHeight,
       child: ScrollConfiguration(
         behavior: discoveryDragScrollBehavior(context),
-        child: ListView.separated(
-          primary: false,
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.only(right: AppSpacing.discoveryComponentGap),
-          itemCount: items.length,
-          separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.discoveryComponentGap),
-          itemBuilder: (context, index) {
-            final item = items[index];
-            return SizedBox(
-              width: AppSpacing.discoveryShelfItemWidth,
-              child: _CoverTile(
-                item: item,
-                width: AppSpacing.discoveryShelfItemWidth,
-                coverHeight: AppSpacing.discoveryShelfItemWidth * coverHeightRatio,
-                inBookshelf: isInBookshelf(item.content),
-                onPressed: () => onPressed(item.content),
+        child: TvModeScope.isEnabled(context)
+            ? SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final item in items)
+                      Padding(
+                        key: ValueKey(item.content.id),
+                        padding: const EdgeInsets.only(right: AppSpacing.discoveryComponentGap),
+                        child: SizedBox(
+                          width: AppSpacing.discoveryShelfItemWidth * 1.5,
+                          child: _CoverTile(
+                            item: item,
+                            width: AppSpacing.discoveryShelfItemWidth * 1.5,
+                            coverHeight:
+                                (AppSpacing.discoveryShelfItemWidth * 1.5 - 2 * DiscoveryRemoteAction.coverInset) * coverHeightRatio,
+                            inBookshelf: isInBookshelf(item.content),
+                            onPressed: () => onPressed(item.content),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              )
+            : ListView.separated(
+                primary: false,
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.only(right: AppSpacing.discoveryComponentGap),
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.discoveryComponentGap),
+                itemBuilder: (context, index) {
+                  final item = items[index];
+                  return SizedBox(
+                    width: AppSpacing.discoveryShelfItemWidth,
+                    child: _CoverTile(
+                      item: item,
+                      width: AppSpacing.discoveryShelfItemWidth,
+                      coverHeight: AppSpacing.discoveryShelfItemWidth * coverHeightRatio,
+                      inBookshelf: isInBookshelf(item.content),
+                      onPressed: () => onPressed(item.content),
+                    ),
+                  );
+                },
               ),
-            );
-          },
-        ),
       ),
     );
   }
@@ -148,58 +189,62 @@ class DiscoveryCompactBookList extends StatelessWidget {
                   if (content.categories.isNotEmpty) content.categories.first,
                 ].join(' · ');
                 final rankColor = rank <= 3 ? tokens.notification : tokens.mutedText;
-                return Semantics(
-                  button: true,
-                  label: '${showRanks ? '第 $rank 名，' : ''}${content.title}',
-                  child: InkWell(
-                    key: ValueKey<String>('runtime-discovery-compact-${content.id}'),
-                    onTap: () => onPressed(content),
-                    borderRadius: _rowRadius(index, items.length),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: AppSpacing.discoveryCompactRowMinHeight),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.discoveryPanelPadding, vertical: AppSpacing.compact),
-                        child: Row(
-                          children: <Widget>[
-                            if (showRanks) ...<Widget>[
-                              SizedBox(
-                                width: 24,
-                                child: Text(
-                                  '$rank',
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.titleSmall?.copyWith(color: rankColor, fontWeight: FontWeight.w800),
+                return DiscoveryRemoteAction(
+                  onPressed: () => onPressed(content),
+                  label: content.title,
+                  child: Semantics(
+                    button: true,
+                    label: '${showRanks ? '第 $rank 名，' : ''}${content.title}',
+                    child: InkWell(
+                      key: ValueKey<String>('runtime-discovery-compact-${content.id}'),
+                      onTap: () => onPressed(content),
+                      borderRadius: _rowRadius(index, items.length),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: AppSpacing.discoveryCompactRowMinHeight),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.discoveryPanelPadding, vertical: AppSpacing.compact),
+                          child: Row(
+                            children: <Widget>[
+                              if (showRanks) ...<Widget>[
+                                SizedBox(
+                                  width: 24,
+                                  child: Text(
+                                    '$rank',
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.titleSmall?.copyWith(color: rankColor, fontWeight: FontWeight.w800),
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.compact),
+                              ],
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(content.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
+                                    if (metadata.isNotEmpty) ...<Widget>[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        metadata,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
-                              const SizedBox(width: AppSpacing.compact),
+                              if (isInBookshelf(content)) ...<Widget>[
+                                const SizedBox(width: AppSpacing.compact),
+                                Icon(Icons.bookmark_added_rounded, size: 17, color: tokens.accent),
+                              ],
+                              if (item.metric != null) ...<Widget>[
+                                const SizedBox(width: AppSpacing.compact),
+                                Text(item.metric!.value, style: theme.textTheme.labelSmall?.copyWith(color: tokens.mutedText)),
+                              ],
+                              const SizedBox(width: AppSpacing.unit),
+                              Icon(Icons.chevron_right_rounded, size: 18, color: tokens.mutedText),
                             ],
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(content.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
-                                  if (metadata.isNotEmpty) ...<Widget>[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      metadata,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            if (isInBookshelf(content)) ...<Widget>[
-                              const SizedBox(width: AppSpacing.compact),
-                              Icon(Icons.bookmark_added_rounded, size: 17, color: tokens.accent),
-                            ],
-                            if (item.metric != null) ...<Widget>[
-                              const SizedBox(width: AppSpacing.compact),
-                              Text(item.metric!.value, style: theme.textTheme.labelSmall?.copyWith(color: tokens.mutedText)),
-                            ],
-                            const SizedBox(width: AppSpacing.unit),
-                            Icon(Icons.chevron_right_rounded, size: 18, color: tokens.mutedText),
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -282,7 +327,7 @@ class DiscoveryComponentSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
-    return Material(
+    return MotionMaterial(
       color: tokens.surface,
       shape: RoundedRectangleBorder(
         borderRadius: AppRadii.discoveryPanel,
@@ -319,10 +364,26 @@ class DiscoveryComponentChip extends StatelessWidget {
       color: selected ? theme.colorScheme.onPrimaryContainer : theme.colorScheme.onSurface,
       fontWeight: FontWeight.w600,
     );
+    if (TvModeScope.isEnabled(context)) {
+      return TvFocusable(
+        selected: selected,
+        onPressed: onPressed,
+        child: Row(
+          mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (icon != null) ...[Icon(icon, size: 22, color: tokens.accent), const SizedBox(width: AppSpacing.unit)],
+            Flexible(
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: labelStyle),
+            ),
+          ],
+        ),
+      );
+    }
     return SizedBox(
       height: AppSpacing.minimumTouchTarget,
       child: expanded
-          ? Material(
+          ? MotionMaterial(
               type: MaterialType.transparency,
               child: InkWell(
                 onTap: onPressed,
@@ -386,7 +447,8 @@ class DiscoveryComponentChip extends StatelessWidget {
                       ),
                       child: SizedBox(
                         height: AppSpacing.discoveryChipVisualHeight,
-                        child: ChoiceChip(
+                        child: MotionChoiceChip(
+                          chipAnimationStyle: motionChipAnimationStyle(context),
                           showCheckmark: false,
                           selected: selected,
                           onSelected: (_) => onPressed(),
@@ -432,62 +494,67 @@ class _CoverTile extends StatelessWidget {
     final content = item.content;
     final theme = Theme.of(context);
     final tokens = AppThemeTokens.of(context);
-    return Semantics(
-      button: true,
-      label: '查看 ${content.title}${inBookshelf ? '，已在书架' : ''}',
-      child: InkWell(
-        key: ValueKey<String>('runtime-discovery-cover-${content.id}'),
-        onTap: onPressed,
-        borderRadius: AppRadii.discoveryTile,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Stack(
-              children: <Widget>[
-                DiscoveryBookCover(
-                  title: content.title,
-                  contentKind: content.contentKind,
-                  coverBytes: content.coverBytes,
-                  remoteContentId: content.id,
-                  coverUrl: content.coverUrl,
-                  variant: _coverVariant(content.id),
-                  presentation: discoveryCoverPresentation(content.coverOrientation),
-                  width: width,
-                  height: coverHeight,
-                ),
-                if (inBookshelf) const Positioned(top: 6, right: 6, child: DiscoveryBookshelfBadge()),
-                if (item.metric != null)
-                  Positioned(
-                    left: 6,
-                    bottom: 6,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.66), borderRadius: AppRadii.pill),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                        child: Text(
-                          item.metric!.value,
-                          style: theme.textTheme.labelSmall?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+    return DiscoveryRemoteAction(
+      onPressed: onPressed,
+      label: content.title,
+      padding: const EdgeInsets.all(DiscoveryRemoteAction.coverInset),
+      child: Semantics(
+        button: true,
+        label: '查看 ${content.title}${inBookshelf ? '，已在书架' : ''}',
+        child: InkWell(
+          key: ValueKey<String>('runtime-discovery-cover-${content.id}'),
+          onTap: onPressed,
+          borderRadius: AppRadii.discoveryTile,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Stack(
+                children: <Widget>[
+                  DiscoveryBookCover(
+                    title: content.title,
+                    contentKind: content.contentKind,
+                    coverBytes: content.coverBytes,
+                    remoteContentId: content.id,
+                    coverUrl: content.coverUrl,
+                    variant: _coverVariant(content.id),
+                    presentation: discoveryCoverPresentation(content.coverOrientation),
+                    width: width,
+                    height: coverHeight,
+                  ),
+                  if (inBookshelf) const Positioned(top: 6, right: 6, child: DiscoveryBookshelfBadge()),
+                  if (item.metric != null)
+                    Positioned(
+                      left: 6,
+                      bottom: 6,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.66), borderRadius: AppRadii.pill),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                          child: Text(
+                            item.metric!.value,
+                            style: theme.textTheme.labelSmall?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 7),
-            Text(
-              content.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              content.author ?? (content.categories.isEmpty ? _contentKindLabel(content.contentKind) : content.categories.first),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
-            ),
-          ],
+                ],
+              ),
+              const SizedBox(height: 7),
+              Text(
+                content.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                content.author ?? (content.categories.isEmpty ? _contentKindLabel(content.contentKind) : content.categories.first),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -527,36 +594,40 @@ class _CategoryGrid extends StatelessWidget {
             .map(
               (category) => SizedBox(
                 width: width,
-                child: Material(
-                  color: tokens.featureSurface,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: AppRadii.discoveryTile,
-                    side: BorderSide(color: tokens.divider),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: ValueKey<String>('runtime-discovery-category-${category.id}'),
-                    onTap: () => onSelected(category.target),
-                    borderRadius: AppRadii.discoveryTile,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.discoveryPanelPadding),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(discoverySemanticIcon(category.icon), size: 18, color: tokens.accent),
-                            const SizedBox(width: AppSpacing.compact),
-                            Expanded(
-                              child: Text(
-                                category.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                child: DiscoveryRemoteAction(
+                  label: category.title,
+                  onPressed: () => onSelected(category.target),
+                  child: MotionMaterial(
+                    color: tokens.featureSurface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: AppRadii.discoveryTile,
+                      side: BorderSide(color: tokens.divider),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: ValueKey<String>('runtime-discovery-category-${category.id}'),
+                      onTap: () => onSelected(category.target),
+                      borderRadius: AppRadii.discoveryTile,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.discoveryPanelPadding),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(discoverySemanticIcon(category.icon), size: 18, color: tokens.accent),
+                              const SizedBox(width: AppSpacing.compact),
+                              Expanded(
+                                child: Text(
+                                  category.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                                ),
                               ),
-                            ),
-                            if (category.count != null)
-                              Text('${category.count}', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-                          ],
+                              if (category.count != null)
+                                Text('${category.count}', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -588,32 +659,36 @@ class _CategoryList extends StatelessWidget {
             Builder(
               builder: (context) {
                 final category = categories[index];
-                return InkWell(
-                  key: ValueKey<String>('runtime-discovery-category-${category.id}'),
-                  onTap: () => onSelected(category.target),
-                  borderRadius: _rowRadius(index, categories.length),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: AppSpacing.discoveryCompactRowMinHeight),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.discoveryPanelPadding),
-                      child: Row(
-                        children: <Widget>[
-                          Icon(discoverySemanticIcon(category.icon), size: 18, color: tokens.accent),
-                          const SizedBox(width: AppSpacing.compact),
-                          Expanded(
-                            child: Text(
-                              category.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                return DiscoveryRemoteAction(
+                  label: category.title,
+                  onPressed: () => onSelected(category.target),
+                  child: InkWell(
+                    key: ValueKey<String>('runtime-discovery-category-${category.id}'),
+                    onTap: () => onSelected(category.target),
+                    borderRadius: _rowRadius(index, categories.length),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: AppSpacing.discoveryCompactRowMinHeight),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.discoveryPanelPadding),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(discoverySemanticIcon(category.icon), size: 18, color: tokens.accent),
+                            const SizedBox(width: AppSpacing.compact),
+                            Expanded(
+                              child: Text(
+                                category.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                              ),
                             ),
-                          ),
-                          if (category.count != null) ...<Widget>[
-                            Text('${category.count}', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-                            const SizedBox(width: AppSpacing.unit),
+                            if (category.count != null) ...<Widget>[
+                              Text('${category.count}', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
+                              const SizedBox(width: AppSpacing.unit),
+                            ],
+                            Icon(Icons.chevron_right_rounded, size: 18, color: tokens.mutedText),
                           ],
-                          Icon(Icons.chevron_right_rounded, size: 18, color: tokens.mutedText),
-                        ],
+                        ),
                       ),
                     ),
                   ),

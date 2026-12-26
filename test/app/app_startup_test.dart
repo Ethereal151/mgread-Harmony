@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read/app/app_startup.dart';
 import 'package:mg_read/app/bootstrap.dart';
+import 'package:mg_read/features/library/application/library_page_controller.dart';
+import 'package:mg_read/features/library/presentation/widgets/tv_library_shell.dart';
 import 'package:mg_read/app/mg_read_app.dart';
 import 'package:mg_read/core/diagnostics/diagnostics.dart';
 import 'package:mg_read/core/errors/app_error.dart';
@@ -96,11 +98,15 @@ void main() {
         return const AppStartupResources();
       },
     );
-    addTearDown(startup.close);
+    addTearDown(() async {
+      if (!gate.isCompleted) gate.complete();
+      await startup.close();
+    });
     final boot = startup.start();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          pluginRuntimeFacadeProvider.overrideWith(testPluginRuntimeFacade),
           appSettingsProvider.overrideWithValue(settings),
           appStartupControllerProvider.overrideWithValue(startup),
           pluginRuntimeGatewayProvider.overrideWithValue(const TestReadyPluginRuntimeGateway()),
@@ -136,6 +142,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          pluginRuntimeFacadeProvider.overrideWith(testPluginRuntimeFacade),
           appSettingsProvider.overrideWithValue(settings),
           appStartupControllerProvider.overrideWithValue(startup),
           pluginRuntimeGatewayProvider.overrideWithValue(const TestReadyPluginRuntimeGateway()),
@@ -170,6 +177,63 @@ void main() {
     expect(startup.isInteractive, isTrue);
   });
 
+  group('real SQLite TV startup', () {
+    late Directory root;
+    late AppPersistence persistence;
+    late AppSettingsManager settings;
+    late AppStartupController startup;
+
+    // Open and close background SQLite outside the widget test's FakeAsync
+    // zone; native I/O and stream cleanup must continue in real time.
+    setUp(() async {
+      settings = await createTestAppSettings();
+      await settings.set(AppSettingKeys.tvMode, true);
+      root = await Directory.systemTemp.createTemp('mgread-tv-cold-start-');
+      persistence = await AppPersistence.open(dataRoot: root, registry: RecordDocumentRegistry(contentLibraryRecordDocumentCodecs));
+      final library = ContentLibrary.fromPersistence(persistence);
+      startup = AppStartupController(
+        ownsLoadingAnimation: true,
+        diagnostics: DiagnosticsManager(
+          sink: const NoopDiagnosticEventSink(),
+          registry: AppDiagnosticEvents.registry,
+          source: DiagnosticSource.app,
+        ),
+        openResources: () async => AppStartupResources(contentLibrary: library, persistence: persistence),
+      );
+      await startup.start();
+    });
+    tearDown(() async {
+      await startup.close().timeout(const Duration(seconds: 10));
+      await settings.close();
+      await root.delete(recursive: true);
+    });
+
+    testWidgets('opens the empty shelf and removes the mask', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final app = testMgReadApp(settings, startupController: startup) as ProviderScope;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [...app.overrides, libraryOverviewLoaderProvider.overrideWithValue(DeferredLibraryOverviewLoader(startup))],
+          child: app.child,
+        ),
+      );
+      for (var turn = 0; turn < 100 && !startup.isInteractive; turn++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      // A terminal post-frame callback schedules the gate's next rebuild.
+      await tester.pump();
+      expect(startup.isInteractive, isTrue);
+      expect(find.byKey(const Key('app-startup-mask')), findsNothing);
+      expect(find.byType(TvLibraryShell), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, timeout: const Timeout(Duration(minutes: 1)));
+  });
+
   test('Runtime startup phases retain count, duration and catalog state', () async {
     final diagnostics = DiagnosticsTestkit();
     addTearDown(diagnostics.dispose);
@@ -202,17 +266,20 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          pluginRuntimeFacadeProvider.overrideWith(testPluginRuntimeFacade),
           appSettingsProvider.overrideWithValue(settings),
           appStartupControllerProvider.overrideWithValue(startup),
           diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
           pluginRuntimeGatewayProvider.overrideWithValue(const TestReadyPluginRuntimeGateway()),
+          pluginRuntimeConnectionProvider.overrideWith(
+            (ref) async => PluginRuntimeConnection(isHealthy: true, nodeVersion: 'test', runtimeVersion: 'test', plugins: const []),
+          ),
         ],
         child: const MgReadApp(),
       ),
     );
-    for (var index = 0; index < 5; index += 1) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
+    // Background warmup starts only after the now-uncovered route is painted.
+    await tester.pumpAndSettle();
 
     final stages = diagnostics.sink.events
         .where((event) => event.eventName == 'app.startup.stage')

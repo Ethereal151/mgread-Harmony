@@ -386,7 +386,7 @@ String _dartExecutable() {
   while (true) {
     final candidate = File(
       '${directory.path}${Platform.pathSeparator}bin${Platform.pathSeparator}cache${Platform.pathSeparator}'
-      'dart-sdk${Platform.pathSeparator}bin${Platform.pathSeparator}dart.exe',
+      'dart-sdk${Platform.pathSeparator}bin${Platform.pathSeparator}${Platform.isWindows ? 'dart.exe' : 'dart'}',
     );
     if (candidate.existsSync()) return candidate.path;
     final parent = directory.parent;

@@ -1,35 +1,132 @@
+/// 漫画图片单元与会话内解码像素预算。
+///
+/// 同时挂载的图片按需求比例共享预算，不能因先到先占把后续图片解码成纯色色块。
+/// 分配变化在帧结束后通知单元自行重解码；编码字节与布局尺寸仍由缓存及父列表持有。
+/// 单元销毁或更换预算时释放预留，延迟通知只访问仍登记的单元。
+/// 总量或单图上限为 null 时不施加对应软上限，仍允许内存压力后切回有限预算。
+library;
+
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:typed_data';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 
+import '../../api/comic_contracts.dart';
 import '../../api/contracts.dart';
 import '../../api/comic_models.dart';
 import '../../api/models.dart';
 import '../comments/reader_comment_strings.dart';
 import '../reader_theme.dart';
 import 'comic_image_cache.dart';
+import 'comic_image_dimensions.dart';
+import 'comic_predecoded_image_cache.dart';
 import 'comic_reader_strings.dart';
 
 class ComicDecodedImageBudget {
-  ComicDecodedImageBudget({this.maximumPixels = 12 * 1024 * 1024});
+  ComicDecodedImageBudget({
+    int? maximumPixels = 500 * 1024 * 1024 ~/ 4,
+    int? maximumImagePixels = 125 * 1024 * 1024 ~/ 4,
+    this.onUsageChanged,
+  }) : assert(maximumPixels == null || maximumPixels > 0),
+       assert(maximumImagePixels == null || maximumImagePixels > 0),
+       _maximumPixels = maximumPixels,
+       _maximumImagePixels = maximumImagePixels;
 
-  final int maximumPixels;
-  final Map<Object, int> _reservations = <Object, int>{};
-  int _usedPixels = 0;
+  int? _maximumPixels;
+  int? _maximumImagePixels;
+  int? get maximumPixels => _maximumPixels;
+  int? get maximumImagePixels => _maximumImagePixels;
+  final VoidCallback? onUsageChanged;
+  int _allocatedPixels = 0;
+  int get allocatedPixels => _allocatedPixels;
+  final Map<Object, _ComicDecodeReservation> _reservations =
+      <Object, _ComicDecodeReservation>{};
+  bool _notificationScheduled = false;
 
-  int reserve(Object owner, int desiredPixels) {
-    _usedPixels -= _reservations.remove(owner) ?? 0;
-    final int available = (maximumPixels - _usedPixels).clamp(0, maximumPixels);
-    final int granted = desiredPixels.clamp(1, available < 1 ? 1 : available);
-    _reservations[owner] = granted;
-    _usedPixels += granted;
-    return granted;
+  int allocationFor(Object owner) => _reservations[owner]?.grantedPixels ?? 0;
+
+  void updateLimits({
+    required int? maximumPixels,
+    required int? maximumImagePixels,
+  }) {
+    assert(maximumPixels == null || maximumPixels > 0);
+    assert(maximumImagePixels == null || maximumImagePixels > 0);
+    if (_maximumPixels == maximumPixels &&
+        _maximumImagePixels == maximumImagePixels) {
+      return;
+    }
+    _maximumPixels = maximumPixels;
+    _maximumImagePixels = maximumImagePixels;
+    _rebalance();
+    _scheduleNotification();
+  }
+
+  int reserve(Object owner, int desiredPixels, {VoidCallback? onChanged}) {
+    final int desired = math.max(1, desiredPixels);
+    final _ComicDecodeReservation? previous = _reservations[owner];
+    if (previous != null && previous.desiredPixels == desired) {
+      previous.onChanged = onChanged;
+      return previous.grantedPixels;
+    }
+    _reservations[owner] = _ComicDecodeReservation(desired, onChanged);
+    _rebalance();
+    return allocationFor(owner);
   }
 
   void release(Object owner) {
-    _usedPixels -= _reservations.remove(owner) ?? 0;
+    if (_reservations.remove(owner) != null) _rebalance();
   }
+
+  void _rebalance() {
+    final int desiredTotal = _reservations.values.fold<int>(
+      0,
+      (total, reservation) => total + reservation.desiredPixels,
+    );
+    bool notify = false;
+    var allocated = 0;
+    for (final _ComicDecodeReservation reservation in _reservations.values) {
+      final int? maximum = maximumPixels;
+      final int granted = maximum == null || desiredTotal <= maximum
+          ? reservation.desiredPixels
+          : reservation.desiredPixels * maximum ~/ desiredTotal;
+      allocated += granted;
+      if (granted != reservation.grantedPixels) {
+        reservation.grantedPixels = granted;
+        notify = notify || reservation.onChanged != null;
+      }
+    }
+    if (_allocatedPixels != allocated) {
+      _allocatedPixels = allocated;
+      notify = notify || onUsageChanged != null;
+    }
+    if (notify) _scheduleNotification();
+  }
+
+  void _scheduleNotification() {
+    if (_notificationScheduled) return;
+    _notificationScheduled = true;
+    // reserve/release can run while Flutter builds or removes a list cell.
+    // Publish the final allocation after that frame instead of calling
+    // setState on a sibling that is still in the middle of its build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _notificationScheduled = false;
+      for (final Object owner in _reservations.keys.toList()) {
+        _reservations[owner]?.onChanged?.call();
+      }
+      onUsageChanged?.call();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+}
+
+class _ComicDecodeReservation {
+  _ComicDecodeReservation(this.desiredPixels, this.onChanged);
+  final int desiredPixels;
+  int grantedPixels = 0;
+  VoidCallback? onChanged;
 }
 
 /// Private progressive image cell used by the comic reader surface.
@@ -48,6 +145,8 @@ class ComicProgressiveImageTile extends StatefulWidget {
     required this.palette,
     required this.onFailure,
     required this.decodeBudget,
+    this.predecodedImages,
+    this.leadingScrollOffset,
     this.onPresented,
     this.onAutomaticRetryAvailable,
     this.commentFeed,
@@ -61,15 +160,28 @@ class ComicProgressiveImageTile extends StatefulWidget {
   final ComicImageInfo image;
   final double width;
   final double placeholderHeight;
+
+  /// The tile's list offset, including leading padding.
+  final double? leadingScrollOffset;
   final ReaderPalette palette;
   final ValueChanged<Object> onFailure;
   final ComicDecodedImageBudget decodeBudget;
+  final ComicPredecodedImageCache? predecodedImages;
   final ValueChanged<bool>? onPresented;
   final ValueChanged<Future<void> Function()>? onAutomaticRetryAvailable;
   final ReaderCommentFeed? commentFeed;
   final String? bookId;
   final ValueChanged<ReaderCommentTarget>? onOpenComments;
   final bool pageMode;
+
+  bool overlapsViewport(ScrollMetrics metrics) {
+    final double? offset = leadingScrollOffset;
+    return offset != null &&
+        metrics.hasPixels &&
+        metrics.hasViewportDimension &&
+        offset < metrics.pixels + metrics.viewportDimension &&
+        offset + placeholderHeight > metrics.pixels;
+  }
 
   @override
   State<ComicProgressiveImageTile> createState() =>
@@ -80,9 +192,11 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
   late Future<Uint8List> _future;
   Uint8List? _decodedBytes;
   ImageProvider<Object>? _decodedProvider;
+  ui.Image? _animationPreview;
   double? _decodedAspectRatio;
   int? _decodeWidth;
-  int? _decodeHeight;
+  int? _reservedPixels;
+  int? _reservedImagePixelLimit;
   bool _reportedError = false;
   bool _presented = false;
   late bool _cacheHit;
@@ -90,14 +204,18 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
   @override
   void initState() {
     super.initState();
-    _cacheHit = widget.cache.contains(widget.chapterId, widget.image);
-    _future = widget.cache.load(widget.chapterId, widget.image);
+    _loadBytes();
   }
 
   @override
   void didUpdateWidget(covariant ComicProgressiveImageTile oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.decodeBudget, widget.decodeBudget)) {
+      oldWidget.decodeBudget.release(this);
+      _reservedPixels = null;
+    }
     if (oldWidget.cache != widget.cache ||
+        oldWidget.predecodedImages != widget.predecodedImages ||
         oldWidget.chapterId != widget.chapterId ||
         oldWidget.image.id != widget.image.id ||
         oldWidget.image.contentVersion != widget.image.contentVersion ||
@@ -105,9 +223,22 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
       _evictDecodedImage();
       _reportedError = false;
       _presented = false;
-      _cacheHit = widget.cache.contains(widget.chapterId, widget.image);
-      _future = widget.cache.load(widget.chapterId, widget.image);
+      _loadBytes();
     }
+  }
+
+  void _loadBytes() {
+    final warmedBytes = widget.predecodedImages?.bytesFor(
+      widget.chapterId,
+      widget.image,
+      includePending: true,
+    );
+    _cacheHit =
+        warmedBytes != null ||
+        widget.cache.contains(widget.chapterId, widget.image);
+    _future = warmedBytes == null
+        ? widget.cache.load(widget.chapterId, widget.image)
+        : SynchronousFuture(warmedBytes);
   }
 
   @override
@@ -121,17 +252,32 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
     final ImageProvider<Object>? provider = _decodedProvider;
     _decodedBytes = null;
     _decodedProvider = null;
+    _animationPreview?.dispose();
+    _animationPreview = null;
     _decodedAspectRatio = null;
     _decodeWidth = null;
-    _decodeHeight = null;
     if (provider != null) provider.evict().ignore();
+  }
+
+  void _handleDecodeBudgetChanged() {
+    if (!mounted ||
+        _reservedPixels == null ||
+        (widget.decodeBudget.allocationFor(this) == _reservedPixels &&
+            widget.decodeBudget.maximumImagePixels ==
+                _reservedImagePixelLimit)) {
+      return;
+    }
+    setState(() {});
   }
 
   void _retry() {
     if (!mounted) return;
     setState(() {
+      widget.predecodedImages?.remove(widget.chapterId, widget.image);
       _evictDecodedImage();
       _reportedError = false;
+      _presented = false;
+      _cacheHit = false;
       _future = widget.cache.load(
         widget.chapterId,
         widget.image,
@@ -146,56 +292,88 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
     return _future.then<void>((_) {}, onError: (Object _, StackTrace _) {});
   }
 
+  Future<void> _showReloadMenu(Offset position) async {
+    final future = _future;
+    final overlay =
+        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+    final reload = await showMenu<bool>(
+      context: context,
+      position: RelativeRect.fromSize(
+        overlay.globalToLocal(position) & Size.zero,
+        overlay.size,
+      ),
+      popUpAnimationStyle: motionDisabled(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      items: const [
+        PopupMenuItem(value: true, child: Text(ComicReaderStrings.reloadImage)),
+      ],
+    );
+    if (mounted && reload == true && identical(_future, future)) _retry();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final future = _future;
     return FutureBuilder<Uint8List>(
-      future: _future,
+      future: future,
       builder: (BuildContext context, AsyncSnapshot<Uint8List> snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return _loadingPlaceholder();
+        }
         if (snapshot.hasData) {
-          if (!_presented) {
-            _presented = true;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) widget.onPresented?.call(_cacheHit);
-            });
-          }
           final Uint8List bytes = snapshot.data!;
           final double devicePixelRatio = MediaQuery.devicePixelRatioOf(
             context,
           );
           final double logicalRatio = _declaredAspectRatio;
           final double idealWidth = widget.width * devicePixelRatio;
-          final int idealPixels = (idealWidth * (idealWidth / logicalRatio))
-              .round();
           final int maxDecodedPixels = widget.decodeBudget.reserve(
             this,
-            idealPixels.clamp(1, 4 * 1024 * 1024),
+            comicImagePixelDemand(
+              idealWidth,
+              logicalRatio,
+              widget.decodeBudget.maximumImagePixels,
+            ),
+            onChanged: _handleDecodeBudgetChanged,
           );
-          final double pixelSafeWidth = math.sqrt(
-            maxDecodedPixels * logicalRatio,
-          );
-          final int decodeWidth =
-              (idealWidth < pixelSafeWidth ? idealWidth : pixelSafeWidth)
-                  .round()
-                  .clamp(1, 8192);
+          _reservedPixels = maxDecodedPixels;
+          _reservedImagePixelLimit = widget.decodeBudget.maximumImagePixels;
+          if (maxDecodedPixels == 0) {
+            return _loadingPlaceholder();
+          }
           // Limit decode width only. Supplying a height derived from source
           // metadata can distort an image whose declared dimensions are stale.
-          const int? decodeHeight = null;
-          if (!identical(_decodedBytes, bytes) ||
-              _decodeWidth != decodeWidth ||
-              _decodeHeight != decodeHeight) {
+          final int decodeWidth = comicImageDecodeWidth(
+            idealWidth,
+            logicalRatio,
+            maxDecodedPixels,
+          );
+          if (!identical(_decodedBytes, bytes) || _decodeWidth != decodeWidth) {
             _evictDecodedImage();
             _decodedBytes = bytes;
             _decodeWidth = decodeWidth;
-            _decodeHeight = decodeHeight;
-            _decodedProvider = ResizeImage.resizeIfNeeded(
-              decodeWidth,
-              decodeHeight,
-              MemoryImage(bytes),
-            );
+            _decodedProvider =
+                widget.predecodedImages?.providerFor(
+                  widget.chapterId,
+                  widget.image,
+                  bytes,
+                  decodeWidth,
+                ) ??
+                ResizeImage(MemoryImage(bytes), width: decodeWidth);
             _decodedAspectRatio = widget.cache.aspectRatio(
               widget.chapterId,
               widget.image,
             );
+            if (!_presented) {
+              _animationPreview = widget.predecodedImages
+                  ?.cloneAnimationPreview(
+                    widget.chapterId,
+                    widget.image,
+                    bytes,
+                    decodeWidth,
+                  );
+            }
           }
           final Widget content = Semantics(
             image: true,
@@ -208,6 +386,43 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
                     'comic-reader-image-${widget.chapterId}-${widget.image.id}',
                   ),
                   image: _decodedProvider!,
+                  gaplessPlayback: true,
+                  frameBuilder: (_, child, frame, _) {
+                    if (frame == null) {
+                      final preview = _animationPreview;
+                      if (preview != null) {
+                        return RawImage(
+                          image: preview,
+                          fit: widget.pageMode || _decodedAspectRatio == null
+                              ? BoxFit.contain
+                              : BoxFit.fill,
+                          alignment: Alignment.topCenter,
+                        );
+                      }
+                      // Keep the existing frame while a new size decodes.
+                      return _presented ? child : _loadingPlaceholder();
+                    }
+                    _animationPreview?.dispose();
+                    _animationPreview = null;
+                    if (!_presented) {
+                      _presented = true;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && identical(_future, future)) {
+                          widget.onPresented?.call(_cacheHit);
+                        }
+                      });
+                    }
+                    if (widget.cache.dataSource
+                        is! ComicReaderImageReloadDataSource) {
+                      return child;
+                    }
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPressStart: (details) =>
+                          _showReloadMenu(details.globalPosition),
+                      child: child,
+                    );
+                  },
                   // The outer tile already uses the encoded image ratio.
                   // Fill it once that ratio is known so integer decode-size
                   // rounding cannot expose a fractional black row between
@@ -257,34 +472,24 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
           _reportErrorOnce(snapshot.error!);
           return _error();
         }
-        return _placeholder(
-          Semantics(
-            label: ComicReaderStrings.loadingImage,
-            child: SizedBox(
-              width: 24,
-              height: 24,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: widget.palette.accent,
-              ),
-            ),
-          ),
-        );
+        return _loadingPlaceholder();
       },
     );
   }
 
-  double get _declaredAspectRatio {
-    final double? known = widget.cache.aspectRatio(
-      widget.chapterId,
-      widget.image,
-    );
-    if (known != null) return known;
-    final int? width = widget.image.width;
-    final int? height = widget.image.height;
-    if (width == null || height == null) return .75;
-    return (width / height).clamp(.02, 20).toDouble();
-  }
+  double get _declaredAspectRatio => comicImageAspectRatio(
+    widget.image,
+    widget.cache.aspectRatio(widget.chapterId, widget.image),
+  );
+
+  Widget _loadingPlaceholder() => _placeholder(
+    Icon(
+      Icons.hourglass_empty_rounded,
+      color: widget.palette.accent,
+      size: 24,
+      semanticLabel: ComicReaderStrings.loadingImage,
+    ),
+  );
 
   Widget _placeholder(Widget child) => SizedBox(
     height: widget.placeholderHeight,
@@ -310,8 +515,9 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
   void _reportErrorOnce(Object error) {
     if (_reportedError) return;
     _reportedError = true;
+    final future = _future;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
+      if (mounted && identical(_future, future)) {
         widget.onAutomaticRetryAvailable?.call(_retryForAutomatic);
         widget.onFailure(error);
       }
@@ -415,14 +621,14 @@ class _ComicImageCommentButtonState extends State<_ComicImageCommentButton> {
         : _failed
         ? ComicReaderStrings.imageCommentFailed
         : ComicReaderStrings.imageCommentCount(_count);
-    return Tooltip(
+    return MotionTooltip(
       message: label,
       excludeFromSemantics: true,
       child: Semantics(
         button: true,
         label: label,
         excludeSemantics: true,
-        child: Material(
+        child: MotionMaterial(
           color: const Color(0xB8181A1C),
           shape: const CircleBorder(),
           child: InkWell(

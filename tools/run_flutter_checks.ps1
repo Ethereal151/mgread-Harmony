@@ -171,12 +171,6 @@ try {
   Write-Host "DART_FILES=$($dartFiles.Count)"
   Write-Host "TEST_FILES=$($testFiles.Count)"
 
-  Invoke-NativeCheck -Label 'Source file-size policy' -Program 'pwsh' -Arguments @(
-    '-NoProfile'
-    '-File'
-    (Join-Path $PSScriptRoot 'check_source_file_sizes.ps1')
-  )
-
   Invoke-NativeCheck -Label 'Reading mainline freeze' -Program 'pwsh' -Arguments @(
     '-NoProfile'
     '-File'

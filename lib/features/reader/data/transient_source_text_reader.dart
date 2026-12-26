@@ -1,7 +1,15 @@
+/// 临时小说会话适配；正文由宿主执行有界重试，目录与阅读状态只保留在路由内存。
+/// 正文失败保留来源、书籍和章节身份以及原始原因，供阅读器展示与复制。
+library;
+
+import 'package:flutter/foundation.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 
+import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/features/reader/application/reader_launch_request.dart';
+import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/reader/data/novel_chapter_request.dart';
 
 /// Loads one Runtime-owned source chapter without exposing transport to reader UI.
 typedef SourceChapterContentLoader = Future<PluginChapterContent> Function(String chapterId);
@@ -16,6 +24,7 @@ final class TransientSourceTextReader {
     required this.detail,
     required PluginChaptersResult catalog,
     required SourceChapterContentLoader loadChapterContent,
+    SourceContentGateway? gateway,
     List<int>? entryCoverBytes,
     String? bookId,
     this.chapterPreloadCount = 1,
@@ -24,6 +33,7 @@ final class TransientSourceTextReader {
          detail: detail,
          catalog: catalog,
          loadChapterContent: loadChapterContent,
+         gateway: gateway,
          bookId: bookId ?? 'source:${detail.pluginId}:${detail.summary.id}',
        );
 
@@ -61,11 +71,12 @@ final class TransientSourceTextReader {
   }
 }
 
-final class _TransientSourceTextReaderDataSource implements TextReaderDataSource {
+final class _TransientSourceTextReaderDataSource implements TextReaderDataSource, ScheduledTextReaderDataSource {
   _TransientSourceTextReaderDataSource({
     required this.detail,
     required PluginChaptersResult catalog,
     required this._loadChapterContent,
+    required this.gateway,
     required this.bookId,
   }) {
     _cacheCatalog(catalog);
@@ -74,6 +85,7 @@ final class _TransientSourceTextReaderDataSource implements TextReaderDataSource
   final PluginContentDetail detail;
   final String bookId;
   final SourceChapterContentLoader _loadChapterContent;
+  final SourceContentGateway? gateway;
   late final PluginChaptersResult _catalog;
   final Map<int, PluginChapterSummary> _chapterByIndex = <int, PluginChapterSummary>{};
   final Map<String, int> _indexByChapterId = <String, int>{};
@@ -138,13 +150,19 @@ final class _TransientSourceTextReaderDataSource implements TextReaderDataSource
   }
 
   @override
-  Future<TextChapterContent> loadChapterContent(String bookId, String chapterId) async {
+  Future<TextChapterContent> loadChapterContent(String bookId, String chapterId) => _load(bookId, chapterId);
+
+  @override
+  Future<TextChapterContent> loadScheduledChapter(String bookId, String chapterId, ValueListenable<ReaderChapterPriority?> priority) =>
+      runReaderChapterLoad(priority, (owner) => _load(bookId, chapterId, owner));
+
+  Future<TextChapterContent> _load(String bookId, String chapterId, [PluginInvocationCancellation? owner]) async {
     _requireBook(bookId);
     final chapter = _chapterByIndex[_indexByChapterId[chapterId]];
     if (chapter == null) throw ArgumentError.value(chapterId, 'chapterId');
     final PluginChapterContent content;
     try {
-      content = await _loadChapterContent(chapterId);
+      content = await requestNovelChapter(() => _loadChapterContent(chapterId), gateway: gateway, owner: owner);
     } on ReaderFailure {
       rethrow;
     } on Object catch (error) {
@@ -153,7 +171,9 @@ final class _TransientSourceTextReaderDataSource implements TextReaderDataSource
         '小说正文暂时无法加载，请检查数据源或网络后重试。',
         code: 'source_text_content_load_failed',
         location: '请求小说章节正文',
-        cause: error,
+        cause: AppError.fromUnknown(
+          error,
+        ).withContext(location: 'source=${detail.pluginId}; book=${detail.summary.id}; chapter=$chapterId'),
       );
     }
     if (content.contentKind != PluginContentKind.novel || content.text == null) {

@@ -2,21 +2,30 @@
 ///
 /// 职责：
 /// - 展示 Runtime 数据源状态及受控管理操作。
-/// - 保持主页只承载数据源添加、查找、筛选、查看与启停。
+/// - 管理列表负责筛选与启停，单源详情负责维护；内容操作作为次级入口。
 ///
 /// 注意：
 /// - 页面只调用应用层窄端口，不接触 Runtime HTTP 或资源 token。
 /// - 低频工具统一收纳到更多面板；安装和卸载互斥，调试持久化仍归 Runtime 所有。
+/// - TV 使用独立双栏布局；分类、查询共用本页状态，导入只展示一次进度。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focus_traversal.dart';
+import 'source_management_tv.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_text_input_navigation.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/plugins/application/source_collection_import.dart';
+import 'package:mg_read/features/plugins/application/source_plugin_transfer_gateway.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/app_loading_state.dart';
 import 'package:mg_read/shared/presentation/widgets/app_secondary_page_chrome.dart';
@@ -27,6 +36,12 @@ import 'plugin_runtime_help_page.dart';
 import 'plugin_import_error_dialog.dart';
 import 'plugin_runtime_source_projection.dart';
 import 'source_collection_import_sheet.dart';
+import 'source_update_actions.dart';
+
+part 'data_source_management_tv.dart';
+part 'data_source_management_content.dart';
+part 'data_source_management_widgets.dart';
+part 'data_source_management_import.dart';
 
 /// Runtime-backed data-source management presentation.
 class PluginRuntimeStatusPage extends ConsumerWidget {
@@ -34,7 +49,10 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
     required this.onBackRequested,
     required this.onDestinationRequested,
     this.onSourcePressed = _ignoreSourcePressed,
+    this.onDiscoverSource,
+    this.onSearchSource,
     this.onRuntimeStatusRequested,
+    this.launchSourceUrl,
     this.onVerifyAllRequested,
     super.key,
   });
@@ -42,17 +60,17 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
   final VoidCallback onBackRequested;
   final ValueChanged<AppNavigationDestination> onDestinationRequested;
   final ValueChanged<String> onSourcePressed;
+  final ValueChanged<String>? onDiscoverSource;
+  final ValueChanged<String>? onSearchSource;
   final VoidCallback? onRuntimeStatusRequested;
+  final Future<bool> Function(Uri url)? launchSourceUrl;
   final VoidCallback? onVerifyAllRequested;
 
-  bool _managementBusy(WidgetRef ref) =>
-      ref.read(pluginRuntimeSourceImportProvider).isImporting || ref.read(pluginRuntimeSourceActionProvider).isNotEmpty;
+  bool _managementBusy(WidgetRef ref) => ref.read(pluginRuntimeSourceManagementBusyProvider);
 
   Future<void> _openManagementTools(BuildContext context, WidgetRef ref) async {
-    final action = await showModalBottomSheet<DataSourceManagementAction>(
+    final action = await showSourceManagementSheet<DataSourceManagementAction>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
       builder: (_) => Consumer(
         builder: (context, sheetRef, _) {
           final connection = sheetRef.watch(pluginRuntimeConnectionProvider).asData?.value;
@@ -60,7 +78,9 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
           final importing = sheetRef.watch(pluginRuntimeSourceImportProvider).isImporting;
           final pending = sheetRef.watch(pluginRuntimeSourceActionProvider);
           return DataSourceManagementSheet(
+            canCheckUpdates: supportsSourceCollectionImport,
             canVerify: onVerifyAllRequested != null,
+            verificationSupported: sheetRef.watch(sourceVerificationHostProvider).supportsSourceVerification,
             canDiagnose: onRuntimeStatusRequested != null,
             canUninstall: sources.any((source) => !source.isDevelopment),
             busy: importing || pending.isNotEmpty,
@@ -70,6 +90,8 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
     );
     if (!context.mounted) return;
     switch (action) {
+      case DataSourceManagementAction.checkUpdates:
+        if (!_managementBusy(ref)) await _checkSourceUpdates(context, ref);
       case DataSourceManagementAction.verify:
         if (!_managementBusy(ref)) onVerifyAllRequested?.call();
       case DataSourceManagementAction.diagnostics:
@@ -87,11 +109,17 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
     }
   }
 
+  Future<void> _checkSourceUpdates(BuildContext context, WidgetRef ref) async {
+    if (!supportsSourceCollectionImport || _managementBusy(ref)) return;
+    await checkSourceUpdates(context, ref);
+  }
+
   Future<void> _clearAllSources(BuildContext context, WidgetRef ref, List<DataSourceManagementRowData> sources) async {
     final installedSourceCount = sources.where((source) => !source.isDevelopment).length;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showSourceManagementDialog<bool>(
       context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
+      builder: (BuildContext dialogContext) => SourceManagementDialog(
+        destructive: true,
         title: const Text('卸载全部数据源？'),
         content: Text('将删除 $installedSourceCount 个已安装数据源及其运行数据、缓存和安装包。书架内容和开发数据源项目会保留。此操作无法撤销。'),
         actions: <Widget>[
@@ -112,17 +140,31 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
     try {
       await ref.read(pluginRuntimeSourceActionProvider.notifier).uninstallAll(totalItems: installedSourceCount);
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已卸载 $installedSourceCount 个本地数据源。')));
+      ScaffoldMessenger.of(context).showMotionSnackBar(context, SnackBar(content: Text('已卸载 $installedSourceCount 个本地数据源。')));
     } on Object {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('卸载失败，请稍后重试。')));
+      ScaffoldMessenger.of(context).showMotionSnackBar(context, const SnackBar(content: Text('卸载失败，请稍后重试。')));
+    }
+  }
+
+  Future<void> _openSourceUrl(BuildContext context, DataSourceManagementRowData source) async {
+    final sourceUrl = source.sourceUrl;
+    if (sourceUrl == null) return;
+    try {
+      final uri = Uri.parse(sourceUrl);
+      final opened = launchSourceUrl == null ? await launchUrl(uri, mode: LaunchMode.externalApplication) : await launchSourceUrl!(uri);
+      if (!opened && context.mounted) {
+        ScaffoldMessenger.of(context).showMotionSnackBar(context, const SnackBar(content: Text('无法调用系统浏览器打开来源网址。')));
+      }
+    } on Object {
+      if (context.mounted) ScaffoldMessenger.of(context).showMotionSnackBar(context, const SnackBar(content: Text('无法调用系统浏览器打开来源网址。')));
     }
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final AsyncValue<PluginRuntimeConnection> connection = ref.watch(pluginRuntimeConnectionProvider);
-    return Scaffold(
+    return MotionScaffold(
       body: SafeArea(
         bottom: false,
         child: AppSecondaryPageContent(
@@ -131,7 +173,7 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
               AppSecondaryPageTopBar(
                 headerKey: const Key('data-source-top-bar'),
                 backButtonKey: const Key('profile-detail-back'),
-                title: '数据源',
+                title: '数据源管理',
                 onBack: onBackRequested,
                 actions: <Widget>[
                   AppSecondaryPageIconButton(
@@ -144,10 +186,18 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
               ),
               Expanded(
                 child: connection.when(
+                  skipLoadingOnReload: true,
+                  skipError: connection.hasValue,
                   loading: () => const _DataSourceLoading(),
                   error: (Object _, StackTrace _) => _DataSourceFailure(onRetry: () => ref.invalidate(pluginRuntimeConnectionProvider)),
-                  data: (PluginRuntimeConnection value) =>
-                      _DataSourceContent(sources: pluginManagementSourcesFromConnection(value), onSourcePressed: onSourcePressed),
+                  data: (PluginRuntimeConnection value) => _DataSourceContent(
+                    sources: pluginManagementSourcesFromConnection(value),
+                    onSourcePressed: onSourcePressed,
+                    onOpenSourceUrl: (source) => _openSourceUrl(context, source),
+                    onDiscoverSource: onDiscoverSource,
+                    onSearchSource: onSearchSource,
+                    onRetry: connection.hasError && !connection.isLoading ? () => ref.invalidate(pluginRuntimeConnectionProvider) : null,
+                  ),
                 ),
               ),
             ],
@@ -176,534 +226,15 @@ class _DataSourceFailure extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: TextButton(key: const Key('data-source-management-retry'), onPressed: onRetry, child: const Text('数据源暂不可用，点击重试')),
+    const retryKey = Key('data-source-management-retry');
+    final isTv = TvModeScope.isEnabled(context);
+    return _DataSourceEmptyState(
+      icon: Icons.cloud_off_rounded,
+      title: '无法读取数据源',
+      description: '请重试，或在更多管理中查看运行诊断。',
+      action: isTv
+          ? TvFocusable(key: retryKey, autofocus: true, onPressed: onRetry, child: const Text('重试'))
+          : FilledButton(key: retryKey, onPressed: onRetry, child: const Text('重试')),
     );
   }
 }
-
-class _DataSourceContent extends ConsumerStatefulWidget {
-  const _DataSourceContent({required this.sources, required this.onSourcePressed});
-
-  final List<DataSourceManagementRowData> sources;
-  final ValueChanged<String> onSourcePressed;
-
-  @override
-  ConsumerState<_DataSourceContent> createState() => _DataSourceContentState();
-}
-
-class _DataSourceContentState extends ConsumerState<_DataSourceContent> {
-  final TextEditingController _searchController = TextEditingController();
-  _DataSourceFilter _filter = _DataSourceFilter.all;
-  String _query = '';
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _setSourceEnabled(DataSourceManagementRowData source, bool enabled) async {
-    try {
-      await ref.read(pluginRuntimeSourceActionProvider.notifier).setEnabled(pluginId: source.id, enabled: enabled);
-    } on Object {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('数据源状态更新失败，请稍后重试。')));
-    }
-  }
-
-  Future<void> _importDataSource() async {
-    final choice = await showDataSourceImportSheet(context);
-    if (!mounted ||
-        choice == null ||
-        ref.read(pluginRuntimeSourceImportProvider).isImporting ||
-        ref.read(pluginRuntimeSourceActionProvider).isNotEmpty) {
-      return;
-    }
-    final online = choice == DataSourceImportChoice.onlineRepository;
-    try {
-      if (online || choice == DataSourceImportChoice.collection) {
-        if (!supportsSourceCollectionImport) return;
-        List<SourceCollectionCandidate>? candidates;
-        final results = await ref.read(pluginRuntimeSourceImportProvider.notifier).importSourceCollection(() async {
-          final collection = online
-              ? await ref.read(onlineSourceCatalogServiceProvider).loadCatalog()
-              : await ref.read(sourceCollectionImportServiceProvider).pickCollection();
-          if (collection == null || !mounted) return null;
-          final plan = await ref
-              .read(pluginRuntimeFacadeProvider)
-              .invoke(
-                PluginTransferPlanInvocation(artifacts: <PluginTransferArtifact>[for (final item in collection.plugins) item.artifact]),
-              );
-          if (!mounted) return null;
-          final connection = await ref.read(pluginRuntimeConnectionProvider.future);
-          candidates = planSourceCollection(collection: collection, plan: plan, installed: connection.plugins);
-          if (!mounted) return null;
-          final selection = await showSourceCollectionImportSheet(context, candidates!, onlineRepository: online);
-          if (selection == null || !mounted) return null;
-          return ref
-              .read(pluginRuntimeFacadeProvider)
-              .importPluginArtifacts(selection.artifacts, forceUpgradePluginIds: selection.forceUpgradePluginIds);
-        }, initialMessage: online ? '正在读取在线插件仓库' : '正在准备数据源合集');
-        if (!mounted || results == null) return;
-        await showSourceCollectionImportResults(
-          context,
-          results,
-          candidates ?? const <SourceCollectionCandidate>[],
-          onlineRepository: online,
-        );
-      } else {
-        final imported = await ref
-            .read(pluginRuntimeSourceImportProvider.notifier)
-            .importLocalPlugin(native: choice == DataSourceImportChoice.native);
-        if (!mounted || !imported) return;
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('数据源已添加。')));
-      }
-    } on Object catch (error) {
-      if (!mounted) return;
-      if (online || choice == DataSourceImportChoice.collection) {
-        await showDialog<void>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: Text(online ? '在线插件仓库无法使用' : '数据源合集无法导入'),
-            content: SelectableText(error is SourceCollectionImportException ? error.message : '未能完成数据源安装，请稍后重试。'),
-            actions: <Widget>[TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('知道了'))],
-          ),
-        );
-      } else {
-        await showPluginImportErrorDialog(context, error);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    final Set<String> pendingSourceIds = ref.watch(pluginRuntimeSourceActionProvider);
-    final bool isClearingAll = pendingSourceIds.contains('__all_installed_sources__');
-    final PluginSourceRemovalProgress removalProgress = ref.watch(pluginRuntimeSourceRemovalProgressProvider);
-    final PluginSourceImportState importState = ref.watch(pluginRuntimeSourceImportProvider);
-    final int enabledCount = widget.sources.where((DataSourceManagementRowData source) => source.enabled).length;
-    final String normalizedQuery = _query.trim().toLowerCase();
-    final List<DataSourceManagementRowData> visibleSources = widget.sources
-        .where((DataSourceManagementRowData source) {
-          final bool matchesFilter = switch (_filter) {
-            _DataSourceFilter.all => true,
-            _DataSourceFilter.enabled => source.enabled,
-            _DataSourceFilter.disabled => !source.enabled,
-          };
-          if (!matchesFilter) return false;
-          if (normalizedQuery.isEmpty) return true;
-          return '${source.name} ${source.description} ${source.kindLabel}'.toLowerCase().contains(normalizedQuery);
-        })
-        .toList(growable: false);
-    return ListView(
-      key: const Key('data-source-management-content'),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(
-        AppDetailMetrics.horizontalPadding,
-        AppSpacing.regular,
-        AppDetailMetrics.horizontalPadding,
-        AppSpacing.section,
-      ),
-      children: <Widget>[
-        _DataSourceOverviewCard(
-          enabledCount: enabledCount,
-          sourceCount: widget.sources.length,
-          importState: importState,
-          onAddPressed: importState.isImporting || pendingSourceIds.isNotEmpty ? null : _importDataSource,
-          isClearingAll: isClearingAll,
-          removalProgress: removalProgress,
-        ),
-        const SizedBox(height: AppSpacing.comfortable),
-        _DataSourceSearchField(
-          controller: _searchController,
-          query: _query,
-          onChanged: (String value) => setState(() => _query = value),
-          onClear: () {
-            _searchController.clear();
-            setState(() => _query = '');
-          },
-        ),
-        const SizedBox(height: AppSpacing.regular),
-        _DataSourceFilterBar(selected: _filter, onSelected: (_DataSourceFilter value) => setState(() => _filter = value)),
-        const SizedBox(height: AppSpacing.regular),
-        _DataSourceListHeader(visibleCount: visibleSources.length, totalCount: widget.sources.length),
-        const SizedBox(height: AppSpacing.regular),
-        if (widget.sources.isEmpty)
-          const _DataSourceEmptyState(message: '暂无已安装的数据源')
-        else if (visibleSources.isEmpty)
-          _DataSourceEmptyState(
-            message: '没有符合条件的数据源',
-            actionLabel: '清除筛选',
-            onAction: () {
-              _searchController.clear();
-              setState(() {
-                _query = '';
-                _filter = _DataSourceFilter.all;
-              });
-            },
-          )
-        else
-          DecoratedBox(
-            key: const Key('data-source-list-card'),
-            decoration: BoxDecoration(
-              color: tokens.surface,
-              borderRadius: AppRadii.detailCard,
-              border: Border.all(color: tokens.divider),
-              boxShadow: <BoxShadow>[BoxShadow(color: tokens.shadow.withValues(alpha: 0.08), blurRadius: 14, offset: const Offset(0, 4))],
-            ),
-            child: ClipRRect(
-              borderRadius: AppRadii.detailCard,
-              child: Column(
-                children: <Widget>[
-                  for (int index = 0; index < visibleSources.length; index++) ...<Widget>[
-                    DataSourceManagementRow(
-                      source: visibleSources[index],
-                      isPending: importState.isImporting || isClearingAll || pendingSourceIds.contains(visibleSources[index].id),
-                      onPressed: () => widget.onSourcePressed(visibleSources[index].id),
-                      onChanged: (bool enabled) => _setSourceEnabled(visibleSources[index], enabled),
-                    ),
-                    if (index < visibleSources.length - 1)
-                      Padding(
-                        padding: const EdgeInsets.only(left: AppSpacing.dataSourceManagementMarkExtent + AppSpacing.comfortable * 2),
-                        child: Divider(height: 1, color: tokens.divider),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        const SizedBox(height: AppSpacing.comfortable),
-        Text(
-          '开发数据源会即时生效且不能在这里停用；点击任意数据源可查看详情。',
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText),
-        ),
-      ],
-    );
-  }
-}
-
-enum _DataSourceFilter { all, enabled, disabled }
-
-class _DataSourceImportProgress extends StatelessWidget {
-  const _DataSourceImportProgress({required this.state});
-
-  final PluginSourceImportState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    final double? fraction = state.fraction?.clamp(0, 1).toDouble();
-    final String percent = fraction == null ? '处理中' : '${(fraction * 100).round()}%';
-    return Semantics(
-      liveRegion: true,
-      label: '${state.message}，$percent',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  state.message,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: tokens.dataSourceAccent, fontWeight: FontWeight.w600),
-                ),
-              ),
-              Text(percent, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.unit),
-          LinearProgressIndicator(value: fraction, minHeight: 4, backgroundColor: tokens.mutedSurface, color: tokens.dataSourceAccent),
-        ],
-      ),
-    );
-  }
-}
-
-class _DataSourceImportLog extends StatelessWidget {
-  const _DataSourceImportLog({required this.logs});
-
-  final List<String> logs;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return Container(
-      key: const Key('data-source-import-log'),
-      constraints: const BoxConstraints(maxHeight: 128),
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
-      decoration: BoxDecoration(color: tokens.mutedSurface, borderRadius: AppRadii.detailControl),
-      child: ListView(
-        shrinkWrap: true,
-        children: logs
-            .map(
-              (String log) => Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Text('· $log', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-              ),
-            )
-            .toList(growable: false),
-      ),
-    );
-  }
-}
-
-class _DataSourceOverviewCard extends StatelessWidget {
-  const _DataSourceOverviewCard({
-    required this.enabledCount,
-    required this.sourceCount,
-    required this.importState,
-    required this.onAddPressed,
-    required this.isClearingAll,
-    required this.removalProgress,
-  });
-
-  final int enabledCount;
-  final int sourceCount;
-  final PluginSourceImportState importState;
-  final VoidCallback? onAddPressed;
-  final bool isClearingAll;
-  final PluginSourceRemovalProgress removalProgress;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final tokens = AppThemeTokens.of(context);
-    return Container(
-      key: const Key('data-source-management-card'),
-      padding: const EdgeInsets.all(AppSpacing.comfortable),
-      decoration: BoxDecoration(
-        color: tokens.featureSurface,
-        borderRadius: AppRadii.detailCard,
-        border: Border.all(color: tokens.divider),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            sourceCount == 0 ? '添加你的第一个数据源' : '已添加 $sourceCount 个数据源',
-            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: AppSpacing.compact),
-          Text(
-            sourceCount == 0 ? '导入数据源后，即可搜索和浏览内容' : '$enabledCount 个已启用 · ${sourceCount - enabledCount} 个已停用',
-            key: const Key('data-source-enabled-count'),
-            style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText),
-          ),
-          const SizedBox(height: AppSpacing.comfortable),
-          _AddDataSourceButton(isImporting: importState.isImporting, onPressed: onAddPressed),
-          if (isClearingAll) ...[const SizedBox(height: AppSpacing.regular), _DataSourceRemovalProgress(progress: removalProgress)],
-          if (importState.isImporting) ...[
-            const SizedBox(height: AppSpacing.regular),
-            _DataSourceImportProgress(state: importState),
-            if (importState.logs.isNotEmpty) ...[const SizedBox(height: AppSpacing.unit), _DataSourceImportLog(logs: importState.logs)],
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _DataSourceRemovalProgress extends StatelessWidget {
-  const _DataSourceRemovalProgress({required this.progress});
-
-  final PluginSourceRemovalProgress progress;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    final fraction = progress.fraction;
-    final count = progress.totalItems == 0 ? '处理中' : '${progress.completedItems}/${progress.totalItems}';
-    return Semantics(
-      liveRegion: true,
-      label: '${progress.message}，$count',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(progress.message, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-              ),
-              Text(count, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.unit),
-          LinearProgressIndicator(value: fraction, minHeight: 4, backgroundColor: tokens.mutedSurface, color: tokens.notification),
-        ],
-      ),
-    );
-  }
-}
-
-class _DataSourceSearchField extends StatelessWidget {
-  const _DataSourceSearchField({required this.controller, required this.query, required this.onChanged, required this.onClear});
-
-  final TextEditingController controller;
-  final String query;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onClear;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return TextField(
-      key: const Key('data-source-search'),
-      controller: controller,
-      onChanged: onChanged,
-      textInputAction: TextInputAction.search,
-      decoration: InputDecoration(
-        hintText: '搜索数据源',
-        prefixIcon: const Icon(Icons.search_rounded, size: 21),
-        suffixIcon: query.isEmpty
-            ? null
-            : IconButton(
-                key: const Key('data-source-search-clear'),
-                tooltip: '清除搜索',
-                onPressed: onClear,
-                icon: const Icon(Icons.close_rounded),
-              ),
-        filled: true,
-        fillColor: tokens.surface,
-        contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.comfortable, vertical: AppSpacing.comfortable),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: AppRadii.detailControl,
-          borderSide: BorderSide(color: tokens.divider),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: AppRadii.detailControl,
-          borderSide: BorderSide(color: tokens.dataSourceAccent, width: 1.4),
-        ),
-      ),
-    );
-  }
-}
-
-class _DataSourceFilterBar extends StatelessWidget {
-  const _DataSourceFilterBar({required this.selected, required this.onSelected});
-
-  final _DataSourceFilter selected;
-  final ValueChanged<_DataSourceFilter> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return Wrap(
-      key: const Key('data-source-filters'),
-      spacing: AppSpacing.compact,
-      children: <Widget>[
-        for (final _DataSourceFilter filter in _DataSourceFilter.values)
-          ChoiceChip(
-            key: Key('data-source-filter-${filter.name}'),
-            label: Text(_filterLabel(filter)),
-            selected: selected == filter,
-            showCheckmark: false,
-            side: BorderSide(color: selected == filter ? tokens.dataSourceAccent.withValues(alpha: 0.26) : tokens.divider),
-            selectedColor: tokens.accentSoft,
-            backgroundColor: tokens.surface,
-            labelStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: selected == filter ? tokens.dataSourceAccent : tokens.mutedText,
-              fontWeight: selected == filter ? FontWeight.w600 : FontWeight.w400,
-            ),
-            onSelected: (_) => onSelected(filter),
-          ),
-      ],
-    );
-  }
-}
-
-class _DataSourceListHeader extends StatelessWidget {
-  const _DataSourceListHeader({required this.visibleCount, required this.totalCount});
-
-  final int visibleCount;
-  final int totalCount;
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return Row(
-      children: <Widget>[
-        Expanded(child: Text('数据源列表', style: theme.textTheme.titleMedium)),
-        Text(
-          visibleCount == totalCount ? '共 $totalCount 个' : '$visibleCount / $totalCount',
-          style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
-        ),
-      ],
-    );
-  }
-}
-
-class _DataSourceEmptyState extends StatelessWidget {
-  const _DataSourceEmptyState({required this.message, this.actionLabel, this.onAction});
-
-  final String message;
-  final String? actionLabel;
-  final VoidCallback? onAction;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return DecoratedBox(
-      key: const Key('data-source-management-empty'),
-      decoration: BoxDecoration(
-        color: tokens.surface,
-        borderRadius: AppRadii.detailCard,
-        border: Border.all(color: tokens.divider),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.comfortable, vertical: AppSpacing.section),
-        child: Column(
-          children: <Widget>[
-            Icon(Icons.manage_search_rounded, size: 34, color: tokens.mutedText),
-            const SizedBox(height: AppSpacing.compact),
-            Text(message, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
-            if (onAction != null && actionLabel != null) ...<Widget>[
-              const SizedBox(height: AppSpacing.compact),
-              TextButton(onPressed: onAction, child: Text(actionLabel!)),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _AddDataSourceButton extends StatelessWidget {
-  const _AddDataSourceButton({required this.isImporting, this.onPressed});
-
-  final bool isImporting;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
-      child: FilledButton.icon(
-        key: const Key('data-source-add'),
-        onPressed: onPressed,
-        icon: isImporting
-            ? SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(strokeWidth: 2, color: Theme.of(context).colorScheme.onPrimary),
-              )
-            : const Icon(Icons.add_rounded, size: 21),
-        label: Text(isImporting ? '正在导入…' : '添加数据源'),
-        style: FilledButton.styleFrom(
-          backgroundColor: tokens.dataSourceAccent,
-          foregroundColor: Theme.of(context).colorScheme.onPrimary,
-          shape: const RoundedRectangleBorder(borderRadius: AppRadii.detailControl),
-        ),
-      ),
-    );
-  }
-}
-
-String _filterLabel(_DataSourceFilter value) => switch (value) {
-  _DataSourceFilter.all => '全部',
-  _DataSourceFilter.enabled => '已启用',
-  _DataSourceFilter.disabled => '已停用',
-};

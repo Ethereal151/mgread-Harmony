@@ -1,3 +1,5 @@
+/// Session navigation, semantic progress and image geometry reconciliation.
+/// Restore operations use the extent index until jumpTo has been laid out.
 part of 'comic_reader_view.dart';
 
 // ignore_for_file: invalid_use_of_protected_member
@@ -30,7 +32,7 @@ extension _ComicReaderSession on _ComicReaderViewState {
     _catalogByIndex.clear();
     _window.clear();
     _boundaryFailures.clear();
-    _boundaryLoadOwners.clear();
+    _boundaryLoads.clear();
     _catalogCursors.clear();
     _catalogCursor = null;
     _catalogTotal = 0;
@@ -40,15 +42,16 @@ extension _ComicReaderSession on _ComicReaderViewState {
     _afterBoundaryIndex = null;
     _book = null;
     _currentChapter = null;
-    _pendingChapter = null;
+    _retryChapterOpen = null;
     _progress = null;
+    _restoredProgress = null;
     _preferences = ComicReaderPreferences.defaults;
     _preferencesAuthoritative = false;
     _bookmarks = const <ComicReaderBookmark>[];
     _firstContentPresented = false;
     _preloader?.cancel();
     _imageRetryCoordinator.clear();
-    _layoutCorrection = 0;
+    _layoutOffset = null;
     _failure = null;
     _loading = true;
     if (mounted) setState(() {});
@@ -64,36 +67,34 @@ extension _ComicReaderSession on _ComicReaderViewState {
     final int generation = _sessionGeneration;
     final ComicReaderDataSource dataSource = widget.dataSource;
     final String bookId = widget.bookId;
+    _catalogLoading = true;
     try {
       if (dataSource case final ReaderCatalogRefreshDataSource refreshable) {
         await refreshable.refreshCatalog(bookId);
       }
       if (!_isSessionForSource(generation, bookId, dataSource)) return;
-      final current = _currentChapter;
-      _catalog.clear();
-      _catalogById.clear();
-      _catalogByIndex.clear();
-      _catalogCursors.clear();
-      _catalogCursor = null;
-      _catalogTotal = 0;
-      _catalogHasMore = false;
-      _catalogPageCoverage = 0;
       final page = await dataSource.loadChapterCatalog(
         bookId,
         pageSize: _ComicReaderViewState._catalogPageSize,
       );
       if (!_isSessionForSource(generation, bookId, dataSource)) return;
-      _mergeCatalog(page, requestedCursor: null);
+      final current = _currentChapter;
+      _mergeCatalog(page, requestedCursor: null, replacing: true);
       if (current != null && !_catalogById.containsKey(current.id)) {
         _rememberChapter(current);
       }
       if (current != null) {
         _currentChapter = _catalogById[current.id] ?? current;
       }
-      if (mounted) setState(() {});
       _publishSnapshot();
     } on Object {
       // A silent background signal must never interrupt an active chapter.
+    } finally {
+      if (_isSessionForSource(generation, bookId, dataSource)) {
+        _catalogLoading = false;
+        _activeCatalogRevision?.value++;
+        if (mounted) setState(() {});
+      }
     }
   }
 
@@ -129,6 +130,7 @@ extension _ComicReaderSession on _ComicReaderViewState {
     ComicReaderPreferences? preferenceOverride,
   }) async {
     final int session = generation ?? ++_sessionGeneration;
+    final int navigation = _navigationGeneration;
     final String bookId = widget.bookId;
     final ComicReaderDataSource dataSource = widget.dataSource;
     final ComicReaderStateStore store = widget.stateStore;
@@ -152,7 +154,7 @@ extension _ComicReaderSession on _ComicReaderViewState {
       final _BookStoreKey stateKey = _BookStoreKey(store, bookId);
       final Future<_Result<ComicReaderProgress?>> progressFuture = _captureCall(
         () async {
-          await (_progressWrites[stateKey] ?? Future<void>.value());
+          await _progressQueueFor(store).waitFor(bookId);
           return store.loadProgress(bookId);
         },
       );
@@ -224,14 +226,25 @@ extension _ComicReaderSession on _ComicReaderViewState {
         );
         return;
       }
-      final ComicReaderProgress? saved = savedResult.value;
+      final int? initialIndex = widget.initialChapterIndex;
+      final ComicReaderProgress? saved = initialIndex == null
+          ? savedResult.value
+          : null;
       ComicChapterInfo target = _catalog.first;
-      if (saved != null) {
+      if (initialIndex != null) {
+        target = await _chapterAtIndex(initialIndex);
+      } else if (saved != null) {
         final ComicChapterInfo? restored = await _resolveSavedChapter(saved);
         if (restored != null) target = restored;
       }
-      if (!_isSession(session, bookId, dataSource, store)) return;
-      await _openChapterInfo(target, replaceWindow: true);
+      if (!_isSession(session, bookId, dataSource, store) ||
+          !_isNavigation(navigation)) {
+        return;
+      }
+      await _openChapter(
+        (_) => target,
+        restore: _supportsPreciseProgress ? saved : null,
+      );
       if (!_isSession(session, bookId, dataSource, store)) return;
       unawaited(
         _notify(
@@ -272,49 +285,55 @@ extension _ComicReaderSession on _ComicReaderViewState {
     }
     final ComicChapterInfo? known = _catalogById[saved.chapterId];
     if (known != null) return known;
-    if (saved.chapterIndex < 0 ||
-        (_catalogTotal > 0 && saved.chapterIndex >= _catalogTotal)) {
-      return null;
+    final int session = _sessionGeneration;
+    final String bookId = widget.bookId;
+    final ComicReaderDataSource source = widget.dataSource;
+    bool isCurrent() => _isSessionForSource(session, bookId, source);
+    final ComicChapterInfo? byIndex = saved.chapterIndex < _catalogTotal
+        ? await _chapterAtIndex(saved.chapterIndex)
+        : null;
+    if (!isCurrent()) return null;
+    if (byIndex?.id == saved.chapterId) return byIndex;
+
+    // A catalog refresh can move a chapter to a different page. Resolve its
+    // stable ID before using its old index as a fallback.
+    while (_catalogHasMore) {
+      final loaded = await _loadNextCatalogPage(throwOnFailure: true);
+      if (!isCurrent()) return null;
+      if (!loaded) throw StateError('The comic catalog is being refreshed.');
+      final chapter = _catalogById[saved.chapterId];
+      if (chapter != null) return chapter;
     }
-    try {
-      final ComicChapterInfo info = await _chapterAtIndex(saved.chapterIndex);
-      if (info.id != saved.chapterId) return null;
-      return info;
-    } catch (error) {
-      unawaited(_reportFailure(_asFailure(error, ReaderFailureKind.data)));
-      return null;
-    }
+    return byIndex;
   }
 
-  Future<void> _openChapterById(String chapterId) async {
+  Future<void> _openChapterById(
+    String chapterId, {
+    ComicReaderProgress? restore,
+  }) async {
     final String id = chapterId.trim();
     if (id.isEmpty) return;
-    _beginChapterLookup();
-    ComicChapterInfo? chapter = _catalogById[id];
-    while (chapter == null && _catalogHasMore && !_disposed) {
-      final bool loaded = await _loadNextCatalogPage();
-      if (!loaded) break;
-      chapter = _catalogById[id];
-    }
-    if (chapter == null) {
-      _endChapterLookup();
-      unawaited(
-        _reportFailure(
-          const ReaderFailure(ReaderFailureKind.data, '找不到指定漫画章节'),
-        ),
-      );
-      return;
-    }
-    await _openChapterInfo(chapter, replaceWindow: true);
+    await _openChapter((navigation) async {
+      ComicChapterInfo? chapter = _catalogById[id];
+      while (chapter == null && _catalogHasMore && _isNavigation(navigation)) {
+        final loaded = await _loadNextCatalogPage(throwOnFailure: true);
+        if (!loaded) break;
+        chapter = _catalogById[id];
+      }
+      if (chapter == null) {
+        throw const ReaderFailure(ReaderFailureKind.data, '暂时无法定位指定漫画章节');
+      }
+      return chapter;
+    }, restore: restore);
   }
 
-  Future<void> _openChapterInfo(
-    ComicChapterInfo info, {
+  Future<void> _openChapter(
+    FutureOr<ComicChapterInfo> Function(int navigation) resolveChapter, {
     ComicReaderProgress? restore,
-    required bool replaceWindow,
     bool forceRefresh = false,
+    bool reloadImages = false,
   }) async {
-    _pendingChapter = info;
+    if (!mounted || _disposed) return;
     final ComicReaderProgress? checkpoint = _progress;
     if (checkpoint != null) {
       unawaited(
@@ -327,45 +346,72 @@ extension _ComicReaderSession on _ComicReaderViewState {
     }
     _saveTimer?.cancel();
     _preloader?.cancel();
-    _layoutCorrection = 0;
+    _predecodedImages.clear();
+    _layoutOffset = null;
+    _restoring = false;
+    // Own the navigation before waiting for catalog metadata or chapter content.
     final int navigation = ++_navigationGeneration;
-    if (mounted) {
-      setState(() {
-        _loading = true;
-        _failure = null;
-        if (replaceWindow) {
-          _boundaryLoadOwners.clear();
-          _boundaryFailures.clear();
-          _afterBoundaryIndex = null;
-        }
-      });
-    }
+    _retryChapterOpen = () => _openChapter(
+      resolveChapter,
+      restore: restore,
+      forceRefresh: forceRefresh,
+      reloadImages: reloadImages,
+    );
+    setState(() {
+      _loading = true;
+      _failure = null;
+      _boundaryLoads.clear();
+      _boundaryFailures.clear();
+      _afterBoundaryIndex = null;
+    });
     _publishSnapshot();
     try {
+      final info = await resolveChapter(navigation);
+      if (!_isNavigation(navigation)) return;
+      _retryChapterOpen = () => _openChapter(
+        (_) => info,
+        restore: restore,
+        forceRefresh: true,
+        reloadImages: reloadImages,
+      );
       final ComicChapterContent content = await _loadContent(
         info,
         forceRefresh: forceRefresh,
+        reloadImages: reloadImages,
       );
       if (!_isNavigation(navigation)) return;
-      if (replaceWindow) _window.clear();
+      if (forceRefresh) {
+        _imageCache.removeChapter(info.id);
+        // Reloads commonly return the same page IDs and content versions.
+        // Recreate their mounted tiles so they resolve fresh bytes as well.
+        _imageKeys.removeWhere((key, _) => key.startsWith('${info.id}\u0000'));
+      }
       _window
-        ..removeWhere((item) => item.info.id == info.id)
-        ..add(_LoadedComicChapter(info, content))
-        ..sort((a, b) => a.info.index.compareTo(b.info.index));
+        ..clear()
+        ..add(_LoadedComicChapter(info, content));
       _trimWindow(aroundIndex: info.index);
       _currentChapter = info;
-      _pendingChapter = null;
-      _startChapterPreload();
+      _retryChapterOpen = null;
       final ComicReaderProgress? resolvedRestore = _progressForContent(
         info,
         content,
         restore,
       );
       _progress = resolvedRestore;
+      _restoredProgress = _supportsPreciseProgress && restore != null
+          ? resolvedRestore
+          : null;
       if (resolvedRestore != null) _scheduleProgressSave();
       _loading = false;
       _failure = null;
       _restoring = true;
+      if (_foreground && resolvedRestore != null) {
+        final targetImage = content.images.firstWhere(
+          (image) => image.id == resolvedRestore.imageId,
+        );
+        _imageCache.load(info.id, targetImage).ignore();
+      }
+      _startChapterPreload();
       if (mounted) setState(() {});
       _publishSnapshot();
       unawaited(
@@ -389,7 +435,7 @@ extension _ComicReaderSession on _ComicReaderViewState {
         error,
         ReaderFailureKind.data,
         code: 'comic_chapter_load_failed',
-        location: '加载漫画章节内容',
+        location: '打开漫画章节',
       );
       setState(() {
         _loading = false;
@@ -438,6 +484,7 @@ extension _ComicReaderSession on _ComicReaderViewState {
   Future<ComicChapterContent> _loadContent(
     ComicChapterInfo info, {
     bool forceRefresh = false,
+    bool reloadImages = false,
   }) {
     if (forceRefresh) {
       _contentEpochs[info.id] = (_contentEpochs[info.id] ?? 0) + 1;
@@ -455,11 +502,13 @@ extension _ComicReaderSession on _ComicReaderViewState {
     final int contentEpoch = _contentEpochs[info.id] ?? 0;
     final String bookId = widget.bookId;
     final ComicReaderDataSource source = widget.dataSource;
+    final loadContent =
+        reloadImages && source is ComicReaderChapterReloadDataSource
+        ? (source as ComicReaderChapterReloadDataSource).reloadChapterContent
+        : source.loadChapterContent;
     late final Future<ComicChapterContent> load;
-    load = source.loadChapterContent(bookId, info.id).then((
-      ComicChapterContent content,
-    ) {
-      _validateContent(content, info);
+    load = loadContent(bookId, info.id).then((ComicChapterContent content) {
+      _validateContent(content, info, refreshedManifest: reloadImages);
       if (_isSessionForSource(session, bookId, source) &&
           contentEpoch == (_contentEpochs[info.id] ?? 0) &&
           identical(_contentLoads[info.id], load)) {
@@ -482,20 +531,25 @@ extension _ComicReaderSession on _ComicReaderViewState {
 
   Future<void> _loadNextAdjacent(int index) async {
     if (_disposed ||
+        _loading ||
         index < 0 ||
         (_catalogTotal > 0 && index >= _catalogTotal) ||
         !_isNextBoundaryCursor(index) ||
-        _window.any((chapter) => chapter.info.index == index) ||
-        _boundaryLoadOwners.containsKey(index)) {
+        _window.any((chapter) => chapter.info.index == index)) {
       return;
     }
-    final int owner = ++_nextBoundaryLoadOwner;
-    _boundaryLoadOwners[index] = owner;
+    // Scrolling and preloading share the append so the preloader can wait
+    // for a chapter already being fetched at the end of the reading surface.
+    final active = _boundaryLoads[index];
+    if (active != null) return active.future;
+    final load = Completer<void>();
+    _boundaryLoads[index] = load;
     if (mounted) setState(() => _boundaryFailures.remove(index));
     final int navigation = _navigationGeneration;
     var scanAdvanced = false;
     try {
       final ComicChapterInfo info = await _chapterAtIndex(index);
+      if (!_isNavigation(navigation)) return;
       final ComicChapterContent content = await _loadContent(info);
       if (!_isNavigation(navigation)) return;
       if (content.images.isEmpty && info.index != _currentChapter?.index) {
@@ -505,47 +559,27 @@ extension _ComicReaderSession on _ComicReaderViewState {
         return;
       }
       if (!_isNextBoundaryCursor(index)) return;
-      double removedFromTop = 0;
       setState(() {
         _afterBoundaryIndex = index + 1;
         _window
           ..add(_LoadedComicChapter(info, content))
           ..sort((a, b) => a.info.index.compareTo(b.info.index));
-        removedFromTop = _trimWindow(
-          aroundIndex: _currentChapter?.index ?? info.index,
-        );
+        _trimWindow(aroundIndex: _currentChapter?.index ?? info.index);
       });
-      if (removedFromTop != 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!_isNavigation(navigation) || !_scrollController.hasClients) {
-            return;
-          }
-          _restoring = true;
-          // Preserve the visible content when a now-distant chapter is
-          // removed from the top of the forward-only window.
-          final double liveOffset = _scrollController.offset;
-          _scrollController.jumpTo(
-            (liveOffset - removedFromTop).clamp(
-              0,
-              _scrollController.position.maxScrollExtent,
-            ),
-          );
-          _restoring = false;
-        });
-      }
     } catch (error) {
       if (!_isNavigation(navigation)) return;
       final ReaderFailure failure = _asFailure(error, ReaderFailureKind.data);
       setState(() => _boundaryFailures[index] = failure);
       unawaited(_reportFailure(failure));
     } finally {
-      if (_boundaryLoadOwners[index] == owner) {
-        _boundaryLoadOwners.remove(index);
+      if (identical(_boundaryLoads[index], load)) {
+        _boundaryLoads.remove(index);
         if (mounted && _isNavigation(navigation)) setState(() {});
         if (_isNavigation(navigation) && scanAdvanced) {
           unawaited(_loadNextAdjacent(index + 1));
         }
       }
+      load.complete();
     }
   }
 
@@ -581,15 +615,12 @@ extension _ComicReaderSession on _ComicReaderViewState {
     return load;
   }
 
-  double _trimWindow({required int aroundIndex}) {
-    double removedFromTop = 0;
+  void _trimWindow({required int aroundIndex}) {
     while (_window.length > _ComicReaderViewState._metadataWindowLimit) {
       final int firstDistance = (_window.first.info.index - aroundIndex).abs();
       final int lastDistance = (_window.last.info.index - aroundIndex).abs();
       if (firstDistance > lastDistance) {
-        final _LoadedComicChapter removed = _window.first;
         _window.removeAt(0);
-        removedFromTop += _chapterExtent(removed.content);
       } else {
         final _LoadedComicChapter removed = _window.removeLast();
         _afterBoundaryIndex = removed.info.index;
@@ -605,7 +636,6 @@ extension _ComicReaderSession on _ComicReaderViewState {
     for (final String id in _contentCache.keys.toList()) {
       if (!retained.contains(id)) _contentCache.remove(id);
     }
-    return removedFromTop;
   }
 
   Future<void> _nextChapter() async {
@@ -613,55 +643,49 @@ extension _ComicReaderSession on _ComicReaderViewState {
     if (current == null) return;
     final int next = current.index + 1;
     if (_catalogTotal > 0 && next >= _catalogTotal) return;
-    _beginChapterLookup();
-    try {
-      await _openChapterInfo(await _chapterAtIndex(next), replaceWindow: true);
-    } catch (error) {
-      _endChapterLookup();
-      unawaited(_reportFailure(_asFailure(error, ReaderFailureKind.data)));
-    }
+    await _openChapter((_) => _chapterAtIndex(next));
   }
 
   Future<void> _previousChapter() async {
     final ComicChapterInfo? current = _currentChapter;
     if (current == null || current.index <= 0) return;
-    _beginChapterLookup();
-    try {
-      await _openChapterInfo(
-        await _chapterAtIndex(current.index - 1),
-        replaceWindow: true,
-      );
-    } catch (error) {
-      _endChapterLookup();
-      unawaited(_reportFailure(_asFailure(error, ReaderFailureKind.data)));
-    }
-  }
-
-  void _beginChapterLookup() {
-    if (!mounted) return;
-    setState(() {
-      _loading = true;
-      _failure = null;
-    });
-    _publishSnapshot();
-  }
-
-  void _endChapterLookup() {
-    if (!mounted) return;
-    setState(() => _loading = false);
-    _publishSnapshot();
+    await _openChapter((_) => _chapterAtIndex(current.index - 1));
   }
 
   Future<void> _refreshCurrentChapter() async {
-    final ComicChapterInfo? target = _pendingChapter ?? _currentChapter;
+    final retry = _retryChapterOpen;
+    if (retry != null) {
+      await retry();
+      return;
+    }
+    final ComicChapterInfo? target = _currentChapter;
     if (target == null) return;
-    _imageCache.removeChapter(target.id);
-    await _openChapterInfo(
-      target,
-      restore: target.id == _currentChapter?.id ? _progress : null,
-      replaceWindow: true,
+    await _openChapter((_) => target, restore: _progress, forceRefresh: true);
+  }
+
+  Future<void> _reloadCurrentChapter() async {
+    final target = _currentChapter;
+    if (target == null || _loading) return;
+    await _openChapter(
+      (_) => target,
+      restore: _progress,
       forceRefresh: true,
+      reloadImages: true,
     );
+  }
+
+  double get _progressProbeOffset =>
+      _viewportHeight * _ComicReaderViewState._progressProbeFraction;
+
+  double _offsetForImageAnchor(
+    _ComicImageEntry entry,
+    double start,
+    double fraction,
+  ) {
+    if (entry.image.index == 0 && fraction == 0) {
+      return start - _ComicReaderViewState._chapterHeaderExtent;
+    }
+    return _topPadding + start + entry.extent * fraction - _progressProbeOffset;
   }
 
   void _restorePosition(ComicReaderProgress? saved) {
@@ -693,30 +717,21 @@ extension _ComicReaderSession on _ComicReaderViewState {
       return;
     }
     if (!_scrollController.hasClients || _window.isEmpty) return;
-    double anchorOffset = _topPadding;
-    bool found = false;
-    for (final _ComicListEntry entry in _entries()) {
-      if (entry is _ComicImageEntry &&
-          saved != null &&
-          entry.chapter.info.id == saved.chapterId &&
-          entry.image.id == saved.imageId) {
-        anchorOffset +=
-            entry.placeholderExtent * saved.imageFraction.clamp(0, 1);
-        found = true;
-        break;
+    final chapterId = saved?.chapterId ?? _currentChapter?.id;
+    double offset = 0;
+    for (var index = 0; index < _entryCache.length; index++) {
+      final entry = _entryCache[index];
+      if (entry is! _ComicImageEntry || entry.chapter.info.id != chapterId) {
+        continue;
       }
-      if (saved == null &&
-          entry is _ComicImageEntry &&
-          entry.chapter.info.id == _currentChapter?.id) {
-        found = true;
-        break;
-      }
-      anchorOffset += entry.extent;
+      if (saved != null && entry.image.id != saved.imageId) continue;
+      offset = _offsetForImageAnchor(
+        entry,
+        _entryStarts[index],
+        saved?.imageFraction.clamp(0, 1) ?? 0,
+      );
+      break;
     }
-    if (!found) anchorOffset = _topPadding;
-    final double offset =
-        anchorOffset -
-        _viewportHeight * _ComicReaderViewState._progressProbeFraction;
     _scrollController.jumpTo(
       offset.clamp(0, _scrollController.position.maxScrollExtent),
     );
@@ -725,6 +740,9 @@ extension _ComicReaderSession on _ComicReaderViewState {
 
   void _handleScroll() {
     if (_disposed || _restoring || !_scrollController.hasClients) return;
+    // Layout corrections do not notify the controller. Scrolling takes over
+    // from the restored point immediately, even while images are still loading.
+    _restoredProgress = null;
     _imageRetryCoordinator.onViewportChanged();
     _updateProgressFromScroll();
     final ScrollPosition position = _scrollController.position;
@@ -762,29 +780,33 @@ extension _ComicReaderSession on _ComicReaderViewState {
   }
 
   void _updateProgressFromScroll() {
-    if (_window.isEmpty || _viewportWidth <= 0) return;
-    final double probe =
-        _scrollController.offset +
-        _viewportHeight * _ComicReaderViewState._progressProbeFraction;
-    final ({_ComicImageEntry entry, double fraction})? measured =
-        _imageAtViewportProbe();
-    _ComicImageEntry? selected = measured?.entry;
-    double fraction = measured?.fraction ?? 0;
-    if (selected == null) {
-      final List<_ComicListEntry> entries = _entries();
-      final int candidate = _entryIndexAt(probe - _topPadding);
-      for (int index = candidate; index < entries.length; index++) {
-        final _ComicListEntry entry = entries[index];
-        if (entry is! _ComicImageEntry) continue;
-        selected = entry;
-        final double start = _entryStarts[index] + _topPadding;
-        fraction = ((probe - start) / entry.placeholderExtent)
-            .clamp(0, 1)
-            .toDouble();
-        break;
+    if (_isPageMode || !_scrollController.hasClients) return;
+    if (_restoredProgress != null ||
+        _entryCache.isEmpty ||
+        _viewportWidth <= 0) {
+      return;
+    }
+    // Use the extents that the current viewport uses. A fetched image's
+    // new height may be known before its next layout pass.
+    final top = _scrollController.offset - _topPadding;
+    final probe = top <= 0 ? 0.0 : top + _progressProbeOffset;
+    final probeIndex = _entryIndexAt(probe);
+    var index = probeIndex;
+    while (index < _entryCache.length &&
+        _entryCache[index] is! _ComicImageEntry) {
+      index++;
+    }
+    if (index == _entryCache.length) {
+      // A short viewport can put the probe in the footer or bottom padding.
+      index = probeIndex - 1;
+      while (index >= 0 && _entryCache[index] is! _ComicImageEntry) {
+        index--;
       }
     }
-    if (selected == null) return;
+    if (index < 0) return;
+    final selected = _entryCache[index] as _ComicImageEntry;
+    final double fraction = ((probe - _entryStarts[index]) / selected.extent)
+        .clamp(0, 1);
     _updateProgressFromImage(selected, fraction);
   }
 
@@ -813,7 +835,12 @@ extension _ComicReaderSession on _ComicReaderViewState {
           .clamp(0, 1)
           .toDouble(),
     );
+    final ComicReaderProgress? previous = _progress;
     final bool chapterChanged = _currentChapter?.id != chapter.info.id;
+    final bool positionChanged =
+        previous?.chapterId != next.chapterId ||
+        previous?.imageId != next.imageId ||
+        (previous?.imageFraction ?? -1) != next.imageFraction;
     _progress = next;
     if (chapterChanged) {
       _currentChapter = chapter.info;
@@ -825,22 +852,35 @@ extension _ComicReaderSession on _ComicReaderViewState {
         ),
       );
     }
-    if (chapterChanged) _scheduleProgressSave();
+    if (chapterChanged || (_supportsPreciseProgress && positionChanged)) {
+      _scheduleProgressSave();
+    }
     _scheduleSnapshotPublish();
-    _startChapterPreload();
+    _startChapterPreload(imageIndex: imageIndex);
   }
 
-  void _startChapterPreload() {
-    if (_disposed || !_foreground || _currentChapter == null) return;
+  void _startChapterPreload({int? imageIndex}) {
+    if (_disposed || _loading || !_foreground || _currentChapter == null) {
+      return;
+    }
     final chapters = _window.where((c) => c.info.id == _currentChapter!.id);
     if (chapters.isEmpty) return;
     final chapter = chapters.first;
+    final int anchor = math.max(
+      0,
+      imageIndex ??
+          chapter.content.images.indexWhere(
+            (image) => image.id == _progress?.imageId,
+          ),
+    );
     final int navigation = _navigationGeneration;
     (_preloader ??= ComicChapterPreloader(
       _imageCache,
       onProgress: _updateChapterCacheProgress,
+      predecodedImages: _predecodedImages,
     )).start(
       chapter.content,
+      initialImageIndex: anchor,
       followingChapterCount: widget.chapterPreloadCount,
       followingChapter: (int offset) async {
         final int index = chapter.info.index + offset;
@@ -861,6 +901,13 @@ extension _ComicReaderSession on _ComicReaderViewState {
         final ComicChapterContent content = await _loadContent(info);
         return _isNavigation(navigation) ? content : null;
       },
+    );
+    _predecodedImages.prepareChapter(
+      chapter.content,
+      _imageCache,
+      imageIndex: anchor,
+      pixelWidth: _viewportPixelWidth,
+      maximumImagePixels: _decodeBudget.maximumImagePixels,
     );
   }
 
@@ -903,7 +950,6 @@ extension _ComicReaderSession on _ComicReaderViewState {
         _window[index] = _LoadedComicChapter(updated, loaded.content);
       }
     }
-    if (_pendingChapter?.id == updated.id) _pendingChapter = updated;
     if (_currentChapter?.id == updated.id) {
       _currentChapter = updated;
       if (finished || cachedImageCount == 0) _scheduleSnapshotPublish();
@@ -912,10 +958,10 @@ extension _ComicReaderSession on _ComicReaderViewState {
     if (revision != null) revision.value++;
   }
 
-  double _takeLayoutCorrection() {
-    final correction = _layoutCorrection;
-    _layoutCorrection = 0;
-    return correction;
+  double? _takeLayoutOffset() {
+    final offset = _layoutOffset;
+    _layoutOffset = null;
+    return offset;
   }
 
   void _scheduleDimensionsUpdate() {
@@ -928,104 +974,8 @@ extension _ComicReaderSession on _ComicReaderViewState {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  ({_ComicImageEntry entry, double fraction})? _imageAtViewportProbe() {
-    final RenderBox? surface =
-        _readingSurfaceKey.currentContext?.findRenderObject() as RenderBox?;
-    if (surface == null || !surface.hasSize) return null;
-    final double probeY = surface
-        .localToGlobal(
-          Offset(
-            0,
-            _viewportHeight * _ComicReaderViewState._progressProbeFraction,
-          ),
-        )
-        .dy;
-    for (final _ComicListEntry entry in _entries()) {
-      if (entry is! _ComicImageEntry) continue;
-      final RenderBox? image =
-          _imageKeys['${entry.chapter.info.id}\u0000${entry.image.id}']
-                  ?.currentContext
-                  ?.findRenderObject()
-              as RenderBox?;
-      if (image == null || !image.hasSize || image.size.height <= 0) continue;
-      final double top = image.localToGlobal(Offset.zero).dy;
-      if (probeY < top || probeY > top + image.size.height) continue;
-      return (
-        entry: entry,
-        fraction: ((probeY - top) / image.size.height).clamp(0, 1).toDouble(),
-      );
-    }
-    return null;
-  }
-
   void _scheduleProgressSave() {
     _saveTimer?.cancel();
     _saveTimer = Timer(_ComicReaderViewState._saveDelay, _flushProgress);
-  }
-
-  Future<void> _flushProgress() {
-    _saveTimer?.cancel();
-    final ComicReaderProgress? progress = _progress;
-    if (progress == null) return Future<void>.value();
-    return _queueProgressSave(
-      store: widget.stateStore,
-      bookId: widget.bookId,
-      progress: progress,
-    );
-  }
-
-  Future<void> _queueProgressSave({
-    required ComicReaderStateStore store,
-    required String bookId,
-    required ComicReaderProgress progress,
-  }) {
-    final ComicReaderProgress durableProgress = _chapterStartProgress(progress);
-    final _BookStoreKey stateKey = _BookStoreKey(store, bookId);
-    final String writeKey =
-        '${durableProgress.chapterId}\u0000'
-        '${durableProgress.chapterIndex}';
-    if (_lastProgressWriteKeys[stateKey] == writeKey) {
-      return _progressWrites[stateKey] ?? Future<void>.value();
-    }
-    _lastProgressWriteKeys[stateKey] = writeKey;
-    return _enqueueStoreWrite(
-      _progressWrites,
-      stateKey,
-      () => store.saveProgress(bookId, durableProgress),
-      (Object error) {
-        if (_lastProgressWriteKeys[stateKey] == writeKey) {
-          _lastProgressWriteKeys.remove(stateKey);
-        }
-        if (!_disposed &&
-            identical(store, widget.stateStore) &&
-            bookId == widget.bookId) {
-          unawaited(_reportFailure(_stateFailure(error)));
-        }
-      },
-    );
-  }
-
-  /// Keeps exact image coordinates transient while persisting only a stable
-  /// chapter-start anchor until image-position restoration is reliable.
-  ComicReaderProgress _chapterStartProgress(ComicReaderProgress progress) {
-    String firstImageId = progress.imageId;
-    for (final _LoadedComicChapter chapter in _window) {
-      if (chapter.info.id == progress.chapterId &&
-          chapter.content.images.isNotEmpty) {
-        firstImageId = chapter.content.images.first.id;
-        break;
-      }
-    }
-    final int total = _catalogTotal > 0
-        ? _catalogTotal
-        : math.max(progress.chapterIndex + 1, 1);
-    return ComicReaderProgress(
-      chapterId: progress.chapterId,
-      imageId: firstImageId,
-      imageFraction: 0,
-      chapterIndex: progress.chapterIndex,
-      chapterFraction: 0,
-      bookFraction: (progress.chapterIndex / total).clamp(0, 1).toDouble(),
-    );
   }
 }

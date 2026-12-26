@@ -27,7 +27,7 @@ class _DeviceSyncCard extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: tokens.surface,
-        borderRadius: const BorderRadius.all(Radius.circular(18)),
+        borderRadius: AppRadii.card,
         border: Border.all(color: tokens.divider),
       ),
       child: Padding(
@@ -241,10 +241,32 @@ class _CapabilityCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
-    return Material(
+    if (TvModeScope.isEnabled(context)) {
+      return TvFocusable(
+        onPressed: onTap,
+        label: actionLabel,
+        backgroundColor: tokens.surface,
+        child: Row(
+          children: [
+            Icon(icon),
+            const SizedBox(width: AppSpacing.regular),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: Theme.of(context).textTheme.titleMedium),
+                  Text(description, style: Theme.of(context).textTheme.bodyMedium),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return MotionMaterial(
       color: tokens.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.all(Radius.circular(18)),
+        borderRadius: AppRadii.card,
         side: BorderSide(color: tokens.divider),
       ),
       clipBehavior: Clip.antiAlias,
@@ -355,7 +377,7 @@ class _TemporaryDataSheet extends StatelessWidget {
       children: <Widget>[
         if (state.phase == LanSyncPhase.idle || state.phase == LanSyncPhase.cancelled)
           const Center(
-            child: Padding(padding: EdgeInsets.all(AppSpacing.regular), child: CircularProgressIndicator()),
+            child: Padding(padding: EdgeInsets.all(AppSpacing.regular), child: MotionCircularProgressIndicator()),
           )
         else ...<Widget>[_StatusCard(state: state), const SizedBox(height: AppSpacing.regular), ...phaseContent(state)],
         if (state.phase == LanSyncPhase.completed || state.phase == LanSyncPhase.failed) ...<Widget>[

@@ -470,12 +470,8 @@ extension _TextReaderAdjacentPagination on _TextReaderViewState {
               paragraphCursor == 0 && characterCursor == 0 && pages.isEmpty,
           maximumPages: 1,
           firstParagraphStartOffset: characterCursor,
-          paragraphTrailingWidth: _hasParagraphComments
-              ? _TextReaderViewState._inlineCommentHitSize
-              : 0,
-          paragraphTrailingHeight: _hasParagraphComments
-              ? _TextReaderViewState._inlineCommentHitSize
-              : 0,
+          paragraphTrailingWidth: fingerprint.paragraphCommentPlaceholder,
+          paragraphTrailingHeight: fingerprint.paragraphCommentPlaceholder,
           continuation: continuation,
           finish: false,
         );
@@ -539,6 +535,7 @@ extension _TextReaderAdjacentPagination on _TextReaderViewState {
         dataSource,
         bookId,
         next.id,
+        priority: ReaderChapterPriority.adjacent,
       );
       if (!_isSessionCurrent(session) ||
           !identical(dataSource, widget.dataSource) ||
@@ -668,10 +665,6 @@ extension _TextReaderAdjacentPagination on _TextReaderViewState {
       chapterCommentPlaceholder: current.chapterCommentPlaceholder,
     );
   }
-
-  bool get _hasParagraphComments =>
-      widget.extensions.commentFeed != null &&
-      _preferences.showParagraphComments;
 
   bool get _hasChapterComments =>
       widget.extensions.commentFeed != null && _preferences.showChapterComments;

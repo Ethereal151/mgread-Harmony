@@ -1,47 +1,46 @@
-/// Content Library-backed comic reader adapters.
+/// Content Library-backed comic catalog, manifest and image session adapter.
 ///
 /// Runtime supplies catalogs and regenerable manifests; Content Library owns
 /// the catalog, URL-safe manifest, progress, bookmarks, and persistent images.
-/// Session resource state and request single-flights stay in this file. Live manifests use a three-entry
-/// LRU so visiting chapters cannot grow session memory without bound. Unless
-/// a caller-owned fetcher is injected, this adapter lazily owns one bounded
-/// HttpClient and closes it when the reader route disposes the data source.
+/// Stable manifest page IDs support resuming at a fraction within an image.
+/// Session resource state and request single-flights stay in this file. Live
+/// manifests use a three-entry LRU so visiting chapters cannot grow session
+/// memory without bound. An injected fetcher remains caller-owned; otherwise
+/// the extracted HTTP transport is disposed with this data source.
 /// Durable or still-valid refreshable manifests open locally; session-only or
 /// expired manifests refresh through Runtime before their resources are used.
 /// A dead worker or expired resource permits one manifest refresh for regenerable pages.
+/// State and transport remain re-exported for existing app composition callers.
 library;
 
-import 'dart:async';
-import 'dart:io';
+import 'package:mg_read/core/content_limits.dart';
 import 'dart:typed_data';
 
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 
 import 'package:mg_read/core/content_library/content_library.dart';
-import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
 import 'package:mg_read/features/discovery/application/source_manga_projection.dart';
-import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
-import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';
 import 'package:mg_read/features/reader/application/reader_launch_request.dart';
 import 'package:mg_read/features/reader/data/bounded_reader_session_cache.dart';
+import 'package:mg_read/features/reader/data/comic_image_transport.dart';
+import 'package:mg_read/features/reader/data/content_library_comic_image_cache.dart';
 
-typedef ComicImageFetcher = Future<Uint8List> Function(Uri uri);
-typedef ComicHttpClientFactory = Future<HttpClient> Function();
+import 'content_library_comic_reader_state_store.dart';
 
-ComicHttpClientFactory createProxyAwareComicHttpClientFactory(FlutterNetworkProxyManager manager) =>
-    () => manager.createHttpClient(NetworkProxyTraffic.manga);
-
-/// HTTP status failure retained for the reader's one bounded URL refresh.
-final class ComicImageHttpStatusException extends HttpException {
-  ComicImageHttpStatusException(this.statusCode, Uri uri) : super('Image status $statusCode.', uri: uri);
-
-  final int statusCode;
-}
+export 'comic_image_transport.dart';
+export 'content_library_comic_reader_state_store.dart';
 
 /// Content Library adapter for a source-backed comic session.
 final class ContentLibraryComicReaderDataSource
-    implements ComicReaderDataSource, ComicReaderImageCacheStateDataSource, DisposableReaderDataSource, ReaderCatalogRefreshDataSource {
+    implements
+        ComicReaderDataSource,
+        ComicReaderImageCacheStateDataSource,
+        ComicReaderImageReloadDataSource,
+        ComicReaderChapterReloadDataSource,
+        ComicReaderPreciseProgressDataSource,
+        DisposableReaderDataSource,
+        ReaderCatalogRefreshDataSource {
   ContentLibraryComicReaderDataSource({
     required this.library,
     required this.gateway,
@@ -52,52 +51,54 @@ final class ContentLibraryComicReaderDataSource
        _externalFetcher = fetcher,
        _httpClientOwner = fetcher == null ? createComicImageHttpClientOwner(httpClientFactory) : null;
 
-  static const _maximumImageBytes = 8 * 1024 * 1024;
+  static const _maximumImageBytes = ContentLimits.imageBytes;
 
   final ContentLibrary library;
   final SourceContentGateway gateway;
   LibraryItem item;
+  late final _shelfImages = ContentLibraryComicImageCache(() async => library, item.id);
+  late final _previewImages = ContentLibraryComicImageCache(
+    () async => library,
+    sourceMangaPreviewCacheId(pluginId: item.source.pluginId, remoteContentId: item.source.remoteContentId),
+  );
   final ComicImageFetcher? _externalFetcher;
   final ComicImageHttpClientOwner? _httpClientOwner;
   _CatalogSnapshot? _catalog;
   Future<_CatalogSnapshot>? _catalogLoading;
   final BoundedReaderSessionCache<String, _ChapterManifest> _manifests = BoundedReaderSessionCache<String, _ChapterManifest>(maxEntries: 3);
   final Map<String, Future<_ChapterManifest>> _runtimeManifestLoads = <String, Future<_ChapterManifest>>{};
-  final Map<String, Future<Uint8List>> _imageLoads = <String, Future<Uint8List>>{};
+  final _imageLoads = ComicImageRequests();
   final Map<String, Uint8List> _preparedImages = <String, Uint8List>{};
   bool _usedNetwork = false;
   bool _disposed = false;
 
-  /// Resolves the target manifest and first image before shelf navigation.
+  /// Resolves the target manifest and reuses any cached opening image.
+  /// Network image requests belong to the progressive reader after navigation.
   Future<({int estimatedBytes, ReaderLaunchPreparationKind kind, Duration networkElapsed})> prepareFirstContent() async {
+    _ensureActive();
+    await ContentLibraryComicReaderStateStore.progressQueueFor(library).waitFor(item.id.value);
     _ensureActive();
     _usedNetwork = false;
     final stopwatch = Stopwatch()..start();
     final session = (await _ensureCatalog()).session;
-    if (session == null) {
-      stopwatch.stop();
-      return (
-        estimatedBytes: 0,
-        kind: _usedNetwork ? ReaderLaunchPreparationKind.network : ReaderLaunchPreparationKind.persistent,
-        networkElapsed: _usedNetwork ? stopwatch.elapsed : Duration.zero,
-      );
+    var estimatedBytes = 0;
+    if (session != null) {
+      final chapterId = session.initialChapter.remoteIdentity;
+      final manifest = await _persistedManifest(chapterId) ?? await _runtimeManifest(chapterId);
+      estimatedBytes = await _warmOpeningImage(manifest, session.progress) ?? 0;
     }
-    final entry = session.initialChapter;
-    final content = await loadChapterContent(item.id.value, entry.remoteIdentity);
-    if (content.images.isEmpty) throw StateError('Source manga manifest is empty.');
-    final first = content.images.first;
-    final bytes = await loadImageBytes(item.id.value, entry.remoteIdentity, first.id);
-    _preparedImages['${entry.remoteIdentity}\u0000${first.id}'] = bytes;
     stopwatch.stop();
     return (
-      estimatedBytes: bytes.lengthInBytes,
+      estimatedBytes: estimatedBytes,
       kind: _usedNetwork ? ReaderLaunchPreparationKind.network : ReaderLaunchPreparationKind.persistent,
       networkElapsed: _usedNetwork ? stopwatch.elapsed : Duration.zero,
     );
   }
 
-  /// Warms only a fully local target manifest and first image.
+  /// Warms a locally cached manifest and the image shown on entry.
   Future<int?> warmLocalFirstContent() async {
+    _ensureActive();
+    await ContentLibraryComicReaderStateStore.progressQueueFor(library).waitFor(item.id.value);
     _ensureActive();
     final session = await library.openMangaReaderSession(item.id);
     if (session == null) return null;
@@ -112,11 +113,23 @@ final class ContentLibraryComicReaderDataSource
       sessionOnlyUrls: const <String, Uri>{},
     );
     _manifests[entry.remoteIdentity] = manifest;
-    final first = manifest.pages.first;
-    final bytes = await _readCachedImage(entry.remoteIdentity, first);
+    return _warmOpeningImage(manifest, session.progress);
+  }
+
+  Future<int?> _warmOpeningImage(_ChapterManifest manifest, LibraryMangaReadingProgress? progress) async {
+    final page = _resumePage(manifest, progress);
+    final bytes = await _readCachedImage(manifest.chapterId, page);
     if (bytes == null) return null;
-    _preparedImages['${entry.remoteIdentity}\u0000${first.pageId}'] = bytes;
+    _preparedImages['${manifest.chapterId}\u0000${page.pageId}'] = bytes;
     return bytes.lengthInBytes;
+  }
+
+  MangaPage _resumePage(_ChapterManifest manifest, LibraryMangaReadingProgress? progress) {
+    if (progress != null && progress.chapterId == manifest.chapterId && progress.imageFraction >= 0 && progress.imageFraction <= 1) {
+      final page = manifest.page(progress.imageId);
+      if (page != null) return page;
+    }
+    return manifest.pages.first;
   }
 
   @override
@@ -185,16 +198,39 @@ final class ContentLibraryComicReaderDataSource
   }
 
   @override
-  Future<Uint8List> loadImageBytes(String bookId, String chapterId, String imageId) {
+  Future<ComicChapterContent> reloadChapterContent(String bookId, String chapterId) {
     _checkBook(bookId);
-    final key = '$chapterId\u0000$imageId';
-    final active = _imageLoads[key];
-    if (active != null) return active;
-    final task = _loadImageBytes(chapterId, imageId);
-    _imageLoads[key] = task;
-    return task.whenComplete(() {
-      if (identical(_imageLoads[key], task)) _imageLoads.remove(key);
+    return _imageLoads.reloadChapter(chapterId, () async {
+      _ensureActive();
+      final previous = await _persistedManifest(chapterId);
+      final refreshed = await _runtimeManifest(chapterId, forceRefresh: true);
+      _ensureActive();
+      final pages = {
+        for (final page in [...?previous?.pages, ...refreshed.pages]) (pageId: page.pageId, contentVersion: page.contentVersion),
+      };
+      _preparedImages.removeWhere((key, _) => key.startsWith('$chapterId\u0000'));
+      await _shelfImages.clearChapter(chapterId, pages);
+      await _previewImages.clearChapter(chapterId, pages);
+      return _readerContent(refreshed);
     });
+  }
+
+  @override
+  Future<Uint8List> loadImageBytes(String bookId, String chapterId, String imageId) =>
+      _requestImage(bookId, chapterId, imageId, reload: false);
+
+  @override
+  Future<Uint8List> reloadImageBytes(String bookId, String chapterId, String imageId) =>
+      _requestImage(bookId, chapterId, imageId, reload: true);
+
+  Future<Uint8List> _requestImage(String bookId, String chapterId, String imageId, {required bool reload}) {
+    _checkBook(bookId);
+    return _imageLoads.load(
+      chapterId,
+      imageId,
+      reload: reload,
+      fetch: (fresh) => _loadImageBytes(chapterId, imageId, reload: fresh),
+    );
   }
 
   @override
@@ -344,7 +380,8 @@ final class ContentLibraryComicReaderDataSource
     );
   }
 
-  Future<Uint8List> _loadImageBytes(String chapterId, String imageId) async {
+  Future<Uint8List> _loadImageBytes(String chapterId, String imageId, {required bool reload}) async {
+    _ensureActive();
     var manifest = await _persistedManifest(chapterId);
     manifest ??= await _runtimeManifest(chapterId);
     var page = manifest.page(imageId);
@@ -352,9 +389,12 @@ final class ContentLibraryComicReaderDataSource
 
     final key = '$chapterId\u0000$imageId';
     final prepared = _preparedImages.remove(key);
-    if (prepared != null) return prepared;
-    final cached = await _readCachedImage(chapterId, page);
-    if (cached != null) return cached;
+    if (!reload) {
+      if (prepared != null) return prepared;
+      final cached = await _readCachedImage(chapterId, page);
+      if (cached != null) return cached;
+    }
+    _ensureActive();
 
     var uri = manifest.downloadUri(page);
     var refreshed = false;
@@ -389,36 +429,17 @@ final class ContentLibraryComicReaderDataSource
       }
     }
     if (bytes.isEmpty) throw StateError('Comic image is empty.');
-    if (bytes.length > _maximumImageBytes) throw StateError('Comic image exceeds 8 MiB.');
-    try {
-      await library.saveMangaImage(
-        itemId: item.id,
-        chapterId: chapterId,
-        pageId: page.pageId,
-        contentVersion: page.contentVersion,
-        bytes: bytes,
-        mimeType: page.mimeType ?? 'image/unknown',
-      );
-    } on Object {
-      // Validated network bytes remain readable when durable cache IO fails.
+    if (bytes.length > _maximumImageBytes) {
+      throw StateError('Comic image is ${bytes.length} bytes; the limit is $_maximumImageBytes bytes.');
     }
+    await _shelfImages.save(chapterId: chapterId, pageId: page.pageId, version: page.contentVersion, bytes: bytes, mimeType: page.mimeType);
     return bytes;
   }
 
   Future<Uint8List?> _readCachedImage(String chapterId, MangaPage page) async {
-    try {
-      final cached = await library.readMangaImage(
-        itemId: item.id,
-        chapterId: chapterId,
-        pageId: page.pageId,
-        contentVersion: page.contentVersion,
-      );
-      if (cached == null || cached.isEmpty || cached.length > _maximumImageBytes) return null;
-      return Uint8List.fromList(cached);
-    } on Object {
-      // A corrupt or unavailable cache is a miss; the source remains usable.
-      return null;
-    }
+    final cached = await _shelfImages.read(chapterId: chapterId, pageId: page.pageId, version: page.contentVersion);
+    if (cached != null) return cached;
+    return _previewImages.read(chapterId: chapterId, pageId: page.pageId, version: page.contentVersion);
   }
 
   Future<_ChapterManifest> _refreshRuntimeManifest(String chapterId, _ChapterManifest stale) {
@@ -453,10 +474,10 @@ final class ContentLibraryComicReaderDataSource
     title: manifest.title,
     contentVersion: '${manifest.pages.first.contentVersion}',
     images: [
-      for (final page in manifest.pages)
+      for (final (index, page) in manifest.pages.indexed)
         ComicImageInfo(
           id: page.pageId,
-          index: page.order,
+          index: index,
           width: page.width,
           height: page.height,
           contentType: page.mimeType,
@@ -505,341 +526,3 @@ final class _ChapterManifest {
   bool needsRefresh(MangaPage page) =>
       page.resource.persistencePolicy == PersistencePolicy.refreshable && !page.resource.expiresAtUtc!.isAfter(DateTime.now().toUtc());
 }
-
-/// Comic reader state adapter backed by Content Library and app settings.
-final class ContentLibraryComicReaderStateStore implements ComicReaderStateStore {
-  ContentLibraryComicReaderStateStore(this.library, {required this.itemId, this.settings});
-  final ContentLibrary library;
-  final LibraryItemId itemId;
-  final AppSettingsManager? settings;
-  @override
-  Future<ComicReaderProgress?> loadProgress(String bookId) async {
-    _check(bookId);
-    final stored = await library.loadProgress(itemId);
-    final p = stored is LibraryMangaReadingProgress ? stored : null;
-    return p == null
-        ? null
-        : ComicReaderProgress(
-            chapterId: p.chapterId,
-            imageId: p.imageId,
-            imageFraction: p.imageFraction,
-            chapterIndex: p.chapterIndex,
-            bookFraction: p.bookFraction,
-          );
-  }
-
-  @override
-  Future<void> saveProgress(String bookId, ComicReaderProgress p) {
-    _check(bookId);
-    return library.saveProgress(
-      LibraryMangaReadingProgress(
-        itemId: itemId,
-        chapterId: p.chapterId,
-        imageId: p.imageId,
-        imageFraction: p.imageFraction,
-        chapterIndex: p.chapterIndex,
-        bookFraction: p.bookFraction,
-        updatedAtUtc: DateTime.now().toUtc(),
-      ),
-    );
-  }
-
-  @override
-  Future<ComicReaderPreferences?> loadPreferences() async {
-    final raw = settings?.get(AppSettingKeys.comicReaderPreferences) ?? const <String, Object?>{};
-    final Object? rawReadingMode = raw['readingMode'];
-    final ComicReadingMode readingMode = rawReadingMode == null
-        ? ComicReadingMode.verticalScroll
-        : switch (rawReadingMode) {
-            'verticalScroll' => ComicReadingMode.verticalScroll,
-            'horizontalLeftToRight' => ComicReadingMode.horizontalLeftToRight,
-            'horizontalRightToLeft' => ComicReadingMode.horizontalRightToLeft,
-            _ => throw StateError('Unknown comic reading mode.'),
-          };
-    return raw.isEmpty
-        ? null
-        : ComicReaderPreferences(
-            brightness: (raw['brightness'] as num?)?.toDouble() ?? 1,
-            keepScreenOn: raw['keepScreenOn'] as bool? ?? true,
-            immersiveMode: raw['immersiveMode'] as bool? ?? false,
-            pageTurnShortcuts: raw['pageTurnShortcuts'] as bool? ?? true,
-            pageTurnFraction: (raw['pageTurnFraction'] as num?)?.toDouble() ?? .9,
-            pageTurnLayout: raw['pageTurnLayout'] == 'horizontal' ? ComicPageTurnLayout.horizontal : ComicPageTurnLayout.vertical,
-            readingMode: readingMode,
-            singleHandMode: raw['singleHandMode'] as bool? ?? false,
-            imageSpacing: (raw['imageSpacing'] as num?)?.toDouble() ?? 0,
-          ).normalized();
-  }
-
-  @override
-  Future<void> savePreferences(ComicReaderPreferences p) async {
-    final s = settings;
-    if (s == null) return;
-    await s.set(AppSettingKeys.comicReaderPreferences, <String, Object?>{
-      'brightness': p.brightness,
-      'keepScreenOn': p.keepScreenOn,
-      'immersiveMode': p.immersiveMode,
-      'pageTurnShortcuts': p.pageTurnShortcuts,
-      'pageTurnFraction': p.pageTurnFraction,
-      'pageTurnLayout': p.pageTurnLayout.name,
-      'readingMode': p.readingMode.name,
-      'singleHandMode': p.singleHandMode,
-      'imageSpacing': p.imageSpacing,
-    });
-    await s.flush();
-  }
-
-  @override
-  Future<List<ComicReaderBookmark>> loadBookmarks(String bookId) async {
-    _check(bookId);
-    return [
-      for (final b in await library.loadBookmarks(itemId, ContentKind.manga))
-        if (b is LibraryMangaBookmark)
-          ComicReaderBookmark(
-            id: b.id,
-            bookId: b.itemId.value,
-            chapterId: b.chapterId,
-            imageId: b.imageId,
-            imageFraction: b.imageFraction,
-            chapterTitle: '',
-            createdAt: b.createdAtUtc,
-          ),
-    ];
-  }
-
-  @override
-  Future<void> addBookmark(ComicReaderBookmark b) {
-    _check(b.bookId);
-    return library.saveBookmark(
-      LibraryMangaBookmark(
-        id: b.id,
-        itemId: itemId,
-        chapterId: b.chapterId,
-        imageId: b.imageId,
-        imageFraction: b.imageFraction,
-        createdAtUtc: b.createdAt.toUtc(),
-      ),
-    );
-  }
-
-  @override
-  Future<void> removeBookmark(String bookId, String id) {
-    _check(bookId);
-    return library.deleteBookmark(itemId, id);
-  }
-
-  void _check(String bookId) {
-    if (bookId != itemId.value) throw ArgumentError.value(bookId, 'bookId');
-  }
-}
-
-/// Retries only transient transport/status failures, with bounded backoff.
-/// Both saved and discovery comic readers share this transport policy.
-Future<Uint8List> fetchComicImage(Uri uri, {HttpClient? client, bool Function()? isActive}) async {
-  for (var attempt = 0; ; attempt++) {
-    if (isActive != null && !isActive()) throw StateError('Comic image request is disposed.');
-    try {
-      return await _fetchComicImageAttempt(uri, client: client);
-    } on Object catch (error) {
-      final transient =
-          error is SocketException ||
-          error is TimeoutException ||
-          (error is HttpException && error is! ComicImageHttpStatusException && error is! _ComicImageValidationException) ||
-          (error is ComicImageHttpStatusException && const <int>{408, 500, 502, 503, 504}.contains(error.statusCode));
-      if (!transient || attempt >= 2) rethrow;
-      await Future<void>.delayed(Duration(milliseconds: attempt == 0 ? 250 : 750));
-    }
-  }
-}
-
-final class _ComicImageValidationException extends HttpException {
-  _ComicImageValidationException(super.message);
-}
-
-Future<Uint8List> _fetchComicImageAttempt(Uri uri, {HttpClient? client}) async {
-  const maximumBytes = 8 * 1024 * 1024;
-  final ownedClient = client ?? HttpClient();
-  if (client == null) {
-    ownedClient
-      ..maxConnectionsPerHost = 4
-      ..connectionTimeout = const Duration(seconds: 15);
-  }
-  HttpClientRequest? activeRequest;
-  HttpClientResponse? unreadResponse;
-  try {
-    var current = uri;
-    for (var redirects = 0; ; redirects++) {
-      if (current.scheme != 'http' && current.scheme != 'https') {
-        throw ArgumentError.value(current, 'uri', 'Comic images require HTTP or HTTPS.');
-      }
-      if (client == null && _isLoopback(current)) {
-        // Runtime source resources are private loopback URLs. They must never
-        // be sent through a desktop proxy, which can turn a valid one-time
-        // resource into an unrelated remote request.
-        ownedClient.findProxy = (_) => 'DIRECT';
-      }
-      var openingExpired = false;
-      final request = await ownedClient
-          .getUrl(current)
-          .then((request) {
-            if (openingExpired) request.abort();
-            return request;
-          })
-          .timeout(
-            const Duration(seconds: 15),
-            onTimeout: () {
-              openingExpired = true;
-              throw TimeoutException('Comic image connection timed out.');
-            },
-          );
-      activeRequest = request;
-      request.followRedirects = false;
-      final response = await request.close().timeout(const Duration(seconds: 20));
-      unreadResponse = response;
-      if (response.isRedirect) {
-        final location = response.headers.value(HttpHeaders.locationHeader);
-        if (redirects >= 3 || location == null) throw _ComicImageValidationException('Too many redirects.');
-        unreadResponse = null;
-        await response.timeout(const Duration(seconds: 20)).drain<void>();
-        activeRequest = null;
-        current = current.resolve(location);
-        continue;
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw ComicImageHttpStatusException(response.statusCode, current);
-      }
-      final mime = response.headers.contentType?.mimeType ?? '';
-      final declaredAsImage = RegExp(r'^image/[^\s/]+$', caseSensitive: false).hasMatch(mime);
-      final declaredAsGenericBinary = mime.toLowerCase() == 'application/octet-stream';
-      if (!declaredAsImage && !declaredAsGenericBinary) {
-        throw _ComicImageValidationException('Image MIME is invalid.');
-      }
-      if (response.contentLength > maximumBytes) throw StateError('Image exceeds 8 MiB.');
-      unreadResponse = null;
-      final bytes = await response
-          .timeout(const Duration(seconds: 20))
-          .fold<BytesBuilder>(BytesBuilder(), (b, chunk) {
-            b.add(chunk);
-            if (b.length > maximumBytes) throw StateError('Image exceeds 8 MiB.');
-            return b;
-          })
-          .then((b) => b.takeBytes());
-      if (bytes.isEmpty) throw StateError('Image is empty.');
-      if (declaredAsGenericBinary && !_hasKnownImageSignature(bytes)) {
-        throw _ComicImageValidationException('Generic binary response is not an image.');
-      }
-      activeRequest = null;
-      return Uint8List.fromList(bytes);
-    }
-  } finally {
-    // Once headers arrive, HttpClientRequest.abort no longer closes the
-    // response. Cancelling its body releases the pooled connection and tells
-    // Runtime to abort upstream work, even if an error body never finishes.
-    await unreadResponse?.listen(null).cancel();
-    activeRequest?.abort();
-    if (client == null) ownedClient.close(force: true);
-  }
-}
-
-bool _hasKnownImageSignature(Uint8List bytes) {
-  bool startsWith(List<int> signature) {
-    if (bytes.length < signature.length) return false;
-    for (var index = 0; index < signature.length; index += 1) {
-      if (bytes[index] != signature[index]) return false;
-    }
-    return true;
-  }
-
-  if (startsWith(<int>[0xff, 0xd8, 0xff]) ||
-      startsWith(<int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
-      startsWith(<int>[0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
-      startsWith(<int>[0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) ||
-      startsWith(<int>[0x42, 0x4d])) {
-    return true;
-  }
-  if (bytes.length < 12 || !startsWith(<int>[0x52, 0x49, 0x46, 0x46])) return false;
-  return bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50;
-}
-
-Future<HttpClient> _createSystemComicHttpClient() => FlutterNetworkProxyManager().createHttpClient(NetworkProxyTraffic.manga);
-
-ComicImageHttpClientOwner createComicImageHttpClientOwner(ComicHttpClientFactory? factory) =>
-    ComicImageHttpClientOwner(factory ?? _createSystemComicHttpClient);
-
-/// Shared bounded-refresh classification; callers enforce the single retry.
-/// Uses the resource's lifetime contract instead of interpreting engine URLs.
-bool shouldRefreshComicResourceAfterFailure(Object error, {required bool regenerable}) {
-  if (error is ComicImageHttpStatusException) {
-    return error.statusCode == HttpStatus.unauthorized ||
-        error.statusCode == HttpStatus.forbidden ||
-        (regenerable && (error.statusCode == HttpStatus.notFound || error.statusCode == HttpStatus.gone));
-  }
-  return regenerable && error is SocketException;
-}
-
-/// Owns one lazy HTTP client for a single reader data-source lifetime.
-final class ComicImageHttpClientOwner {
-  ComicImageHttpClientOwner(this._factory);
-
-  final ComicHttpClientFactory _factory;
-  final Set<Future<void>> _loads = <Future<void>>{};
-  HttpClient? _client;
-  Future<HttpClient>? _clientLoading;
-  bool _disposed = false;
-
-  Future<Uint8List> fetch(Uri uri) {
-    if (_disposed) return Future<Uint8List>.error(StateError('Comic image HTTP client is disposed.'));
-    final task = _fetch(uri);
-    late final Future<void> tracked;
-    tracked = task.then<void>((_) {}, onError: (Object _, StackTrace _) {}).whenComplete(() => _loads.remove(tracked));
-    _loads.add(tracked);
-    return task;
-  }
-
-  Future<Uint8List> _fetch(Uri uri) async => fetchComicImage(uri, client: await _ensureClient(), isActive: () => !_disposed);
-
-  Future<HttpClient> _ensureClient() async {
-    if (_disposed) throw StateError('Comic image HTTP client is disposed.');
-    final current = _client;
-    if (current != null) return current;
-    final active = _clientLoading;
-    if (active != null) return active;
-    final task = _initializeClient();
-    _clientLoading = task;
-    try {
-      return await task;
-    } finally {
-      if (identical(_clientLoading, task)) _clientLoading = null;
-    }
-  }
-
-  Future<HttpClient> _initializeClient() async {
-    final created = await _factory();
-    if (_disposed) {
-      created.close(force: true);
-      throw StateError('Comic image HTTP client is disposed.');
-    }
-    created
-      ..maxConnectionsPerHost = 4
-      ..connectionTimeout = const Duration(seconds: 15);
-    return _client = created;
-  }
-
-  Future<void> dispose() async {
-    if (_disposed) return;
-    _disposed = true;
-    _client?.close(force: true);
-    final loading = _clientLoading;
-    if (loading != null) {
-      try {
-        (await loading).close(force: true);
-      } on Object {
-        // A failed client factory has already completed its caller-facing
-        // request. Disposal remains best-effort and never leaks that error.
-      }
-    }
-    if (_loads.isNotEmpty) await Future.wait<void>(_loads.toList(growable: false));
-  }
-}
-
-bool _isLoopback(Uri uri) => uri.host == 'localhost' || uri.host == '127.0.0.1' || uri.host == '::1';

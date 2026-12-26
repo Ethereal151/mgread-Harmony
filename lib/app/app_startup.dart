@@ -9,9 +9,10 @@
 /// session for the surrounding ProviderScope instead of rebuilding per cover.
 library;
 
+import 'package:mg_read/features/reader/data/content_library_local_reader.dart';
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
@@ -44,8 +45,6 @@ import 'package:mg_read/features/discovery/data/content_library_bookshelf_member
 import 'package:mg_read/features/discovery/data/content_library_source_cover_persistence.dart';
 import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
 import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';
-import 'package:mg_read/features/notifications/application/notification_center.dart';
-import 'package:mg_read/features/notifications/data/content_library_notification_center.dart';
 import 'package:mg_read/features/reader/application/library_reader_launcher.dart';
 import 'package:mg_read/features/reader/application/chapter_cache_task_controller.dart';
 import 'package:mg_read/features/reader/application/reader_launch_request.dart';
@@ -54,6 +53,16 @@ import 'package:mg_read/features/reader/data/content_library_source_comic_reader
 import 'package:mg_read/features/reader/data/content_library_source_comic_reader_launcher.dart';
 import 'package:mg_read/features/reader/data/content_library_source_text_reader.dart';
 import 'package:mg_read/shared/presentation/widgets/async_book_cover_loader.dart';
+
+enum AppStartupPhase {
+  persistence('正在打开本地书架…'),
+  library('正在加载书架数据…'),
+  settings('正在读取应用设置…'),
+  firstFrame('正在准备书架…');
+
+  const AppStartupPhase(this.label);
+  final String label;
+}
 
 enum AppStartupStatus { booting, ready, retryableFailure }
 
@@ -120,6 +129,16 @@ final class AppStartupController extends ValueNotifier<AppStartupState> {
   AppStartupState get state => value;
   set state(AppStartupState next) => value = next;
   int get attemptNumber => _attemptNumber;
+  AppStartupPhase _activePhase = AppStartupPhase.persistence;
+  AppStartupPhase get activePhase => _activePhase;
+
+  void beginPhase(AppStartupPhase phase) {
+    if (_disposed) return;
+    _activePhase = phase;
+    recordStage(phase.name, resultState: 'starting');
+    notifyListeners();
+  }
+
   bool get requiresLibraryFrame => _resources?.contentLibrary != null;
   bool get hasLibraryTerminalFrame => _libraryFrameRecorded;
   bool get isInteractive => state.isReady && (!requiresLibraryFrame || hasLibraryTerminalFrame);
@@ -207,9 +226,13 @@ final class AppStartupController extends ValueNotifier<AppStartupState> {
     int? itemCount,
     String? catalogState,
   }) {
+    debugPrint(
+      '[MgRead startup] stage=$stage state=$resultState attempt=${attempt ?? _attemptNumber} elapsedMs=${_elapsed.elapsedMilliseconds}${errorCode == null ? '' : ' code=$errorCode'}',
+    );
     try {
       diagnostics.emit(
         AppDiagnosticEvents.startupStage,
+        severity: resultState == 'timeout' ? DiagnosticSeverity.warn : null,
         attributes: () => DiagnosticObjectValue(<String, DiagnosticValue>{
           'stage': DiagnosticValue.string(stage),
           'durationMicros': DiagnosticValue.int64(durationMicros ?? _elapsed.elapsedMicroseconds),
@@ -290,6 +313,7 @@ final class AppStartupController extends ValueNotifier<AppStartupState> {
         return;
       }
       _resources = resources;
+      _activePhase = AppStartupPhase.firstFrame;
       state = const AppStartupState.ready();
       recordStage('resourcesReady', resultState: 'ready', attempt: attemptNumber);
     } on Object catch (error) {
@@ -500,16 +524,32 @@ final class DeferredLibraryBookDetailLauncher implements LibraryBookDetailLaunch
   Future<LibraryBookDetailLaunchData> load(String bookId) async => ContentLibraryBookDetailLauncher(await _get()).load(bookId);
 }
 
-final class DeferredLibraryBookRefresher implements LibraryBookRefresher, LibraryBookRefreshReporter {
-  const DeferredLibraryBookRefresher(this._get, this._gateway);
+final class DeferredLibraryBookRefresher implements LibraryBookRefresher, LibraryBookRefreshReporter, LibraryCatalogOnlyRefresher {
+  DeferredLibraryBookRefresher(this._get, this._gateway);
   final ContentLibraryGetter _get;
   final SourceContentGateway _gateway;
+  ContentLibraryBookRefresher? _delegate;
+
+  Future<ContentLibraryBookRefresher> _resolve() async {
+    final library = await _get();
+    return _delegate ??= ContentLibraryBookRefresher(
+      library,
+      _gateway,
+      mayStartAutomatic: () {
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        return lifecycle == null || lifecycle == AppLifecycleState.resumed;
+      },
+    );
+  }
 
   @override
-  Future<void> refresh(String bookId) async => ContentLibraryBookRefresher(await _get(), _gateway).refresh(bookId);
+  Future<void> refresh(String bookId) async => (await _resolve()).refresh(bookId);
 
   @override
-  Future<bool> refreshAndReport(String bookId) async => ContentLibraryBookRefresher(await _get(), _gateway).refreshAndReport(bookId);
+  Future<bool> refreshAndReport(String bookId) async => (await _resolve()).refreshAndReport(bookId);
+
+  @override
+  Future<bool> refreshCatalogOnly(String bookId) async => (await _resolve()).refreshCatalogOnly(bookId);
 }
 
 final class DeferredProfileReadingStatsLoader implements ProfileReadingStatsLoader {
@@ -517,19 +557,6 @@ final class DeferredProfileReadingStatsLoader implements ProfileReadingStatsLoad
   final ContentLibraryGetter _get;
   @override
   Future<ProfileReadingStats> load() async => ContentLibraryProfileReadingStatsLoader(await _get()).load();
-}
-
-/// Defers the first notification query until the notification page opens.
-final class DeferredNotificationCenter implements NotificationCenter {
-  const DeferredNotificationCenter(this._get);
-
-  final ContentLibraryGetter _get;
-
-  @override
-  Future<List<LibraryNotification>> load() async => ContentLibraryNotificationCenter(await _get()).load();
-
-  @override
-  Future<void> clear() async => ContentLibraryNotificationCenter(await _get()).clear();
 }
 
 final class DeferredBookshelfMembershipLoader implements BookshelfMembershipLoader {
@@ -551,7 +578,9 @@ final class DeferredBookCoverBytesLoader implements BookCoverBytesLoader {
   bool _disposed = false;
 
   @override
-  Future<List<int>?> resolve(BookCoverRequest request) async => (await _ensurePersistence()).resolve(request);
+  Future<List<int>?> resolve(BookCoverRequest request) async => request.isLocal
+      ? (await _get()).readLocalDocumentCover(LibraryItemId(request.remoteContentId))
+      : (await _ensurePersistence()).resolve(request);
 
   Future<ContentLibrarySourceCoverPersistence> _ensurePersistence() async {
     if (_disposed) throw StateError('Deferred book cover loader is disposed.');
@@ -599,7 +628,7 @@ final class DeferredBookCoverBytesLoader implements BookCoverBytesLoader {
 }
 
 final class DeferredDiscoveryBookshelfSaver implements DiscoveryBookshelfSaver {
-  const DeferredDiscoveryBookshelfSaver(
+  DeferredDiscoveryBookshelfSaver(
     this._get,
     this._gateway,
     this._membership, {
@@ -608,6 +637,8 @@ final class DeferredDiscoveryBookshelfSaver implements DiscoveryBookshelfSaver {
     this.onMutationCommitted,
     this.onMutationFailed,
   });
+  ContentLibraryDiscoveryBookshelfSaver? _delegate;
+  ContentLibrary? _library;
   final ContentLibraryGetter _get;
   final SourceContentGateway _gateway;
   final BookshelfMembershipController _membership;
@@ -624,7 +655,11 @@ final class DeferredDiscoveryBookshelfSaver implements DiscoveryBookshelfSaver {
     PluginChaptersResult? catalog,
   }) async {
     final library = await _get();
-    await ContentLibraryDiscoveryBookshelfSaver(
+    if (!identical(_library, library)) {
+      _library = library;
+      _delegate = null;
+    }
+    final saver = _delegate ??= ContentLibraryDiscoveryBookshelfSaver(
       library,
       prefetcher: prefetchers.resolve(library, _gateway),
       membership: _membership,
@@ -667,7 +702,8 @@ final class DeferredDiscoveryBookshelfSaver implements DiscoveryBookshelfSaver {
         );
       },
       onMutationFailed: onMutationFailed,
-    ).save(source: source, content: content, detail: detail, catalog: catalog);
+    );
+    await saver.save(source: source, content: content, detail: detail, catalog: catalog);
   }
 }
 
@@ -695,6 +731,7 @@ final class DeferredLibraryReaderLauncher implements LibraryReaderLauncher, Loca
     if (item == null) {
       return _textReader(library).launch(libraryItemId);
     }
+    if (item.source.isLocal) return ContentLibraryLocalReader(library, _settings).launch(libraryItemId);
     return switch (item.kind) {
       ContentKind.novel => _textReader(library).launch(libraryItemId),
       ContentKind.manga => _comicReader(library).launch(libraryItemId),
@@ -706,7 +743,7 @@ final class DeferredLibraryReaderLauncher implements LibraryReaderLauncher, Loca
   Future<ReaderLaunchRequest?> warmLocal(String libraryItemId) async {
     final library = await _get();
     final item = await library.getLibraryItem(LibraryItemId(libraryItemId));
-    if (item == null) return null;
+    if (item == null || item.source.isLocal) return null;
     return switch (item.kind) {
       ContentKind.novel => _textReader(library).warmLocal(libraryItemId),
       ContentKind.manga => _comicReader(library).warmLocal(libraryItemId),

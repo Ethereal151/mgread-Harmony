@@ -9,9 +9,11 @@
 /// - 标题栏固定在内容滚动区域之外，并由安全区和共享页面壳统一定位。
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/features/profile/presentation/widgets/profile_detail_list.dart';
 import 'package:mg_read/features/profile/presentation/widgets/feedback_thanks_banner.dart';
 import 'package:mg_read/features/profile/presentation/widgets/profile_detail_chrome.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
@@ -35,7 +37,7 @@ class FeedbackPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return MotionScaffold(
       body: SafeArea(
         bottom: false,
         child: AppSecondaryPageContent(
@@ -43,7 +45,7 @@ class FeedbackPage extends StatelessWidget {
             children: <Widget>[
               ProfileDetailTopBar(title: '意见反馈', onBack: onBackRequested),
               Expanded(
-                child: ListView(
+                child: ProfileDetailList(
                   key: const Key('feedback-page-content'),
                   padding: EdgeInsets.zero,
                   children: <Widget>[
@@ -157,5 +159,5 @@ Future<void> _openGithubIssues(BuildContext context, String feedbackUrl) async {
 void _showLaunchFailure(BuildContext context) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
-    ..showSnackBar(const SnackBar(content: Text('无法调用系统浏览器打开 GitHub 反馈地址。')));
+    ..showMotionSnackBar(context, const SnackBar(content: Text('无法调用系统浏览器打开 GitHub 反馈地址。')));
 }

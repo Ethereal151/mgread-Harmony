@@ -13,16 +13,19 @@
 library;
 
 import 'dart:async';
+import 'package:mg_read/features/local_import/application/local_import_controller.dart';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'package:mg_read/app/app.dart';
 import 'package:mg_read/app/app_content_library_source_prefetcher_coordinator.dart';
 import 'package:mg_read/app/app_diagnostics_boundary.dart';
 import 'package:mg_read/app/app_fatal_error_reporter.dart';
+import 'package:mg_read/app/app_failure_environment.dart';
 import 'package:mg_read/app/app_settings_lifecycle.dart';
 import 'package:mg_read/app/app_startup.dart';
 import 'package:mg_read/core/diagnostics/diagnostics.dart';
@@ -37,6 +40,7 @@ import 'package:mg_read/features/library/application/library_book_detail_launche
 import 'package:mg_read/features/library/application/library_book_refresher.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_gateway.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_network_environment.dart';
+import 'package:mg_read/features/lan_sync/application/lan_sync_preference.dart';
 import 'package:mg_read/features/lan_sync/application/device_identity_store.dart';
 import 'package:mg_read/features/lan_sync/application/paired_device_repository.dart';
 import 'package:mg_read/features/lan_sync/data/deferred_lan_sync_gateway.dart';
@@ -45,7 +49,7 @@ import 'package:mg_read/features/lan_sync/data/platform_lan_sync_network_environ
 import 'package:mg_read/features/lan_sync/data/persistent_device_identity_store.dart';
 import 'package:mg_read/features/lan_sync/data/persistent_paired_device_repository.dart';
 import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
-import 'package:mg_read/features/notifications/application/notification_center.dart';
+import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/profile/application/profile_reading_stats_loader.dart';
 import 'package:mg_read/features/discovery/application/bookshelf_membership.dart';
@@ -63,6 +67,11 @@ import 'package:mg_read/features/discovery/application/discovery_bookshelf_remov
 import 'package:mg_read/features/diagnostics/application/diagnostics_activation.dart';
 import 'package:mg_read/features/library/domain/library_item_summary.dart';
 import 'package:mg_read/platform/platform_capabilities.dart';
+import 'package:mg_read/features/lan_sync/application/lan_peer_service.dart';
+import 'package:mg_read/features/tv_companion/application/companion_controller.dart';
+import 'package:mg_read/features/tv_companion/data/companion_repository.dart';
+import 'app_tv_companion.dart';
+import 'app_tv_companion_video.dart';
 
 typedef SettingsDataRootResolver = Future<Directory> Function();
 typedef MgReadAppRunner = void Function(Widget app);
@@ -93,6 +102,7 @@ Future<void> bootstrapMgReadApp({
   ContentLibraryFactory? contentLibraryFactory = _openDefaultContentLibrary,
   AppPersistenceFactory? appPersistenceFactory = _openDefaultAppPersistence,
   SettingsDataRootResolver dataRootResolver = _defaultSettingsDataRoot,
+  Future<bool> Function() televisionDetector = _detectTelevision,
   MgReadAppRunner appRunner = runApp,
   Widget child = const MgReadApp(),
 }) async {
@@ -127,11 +137,25 @@ Future<void> bootstrapMgReadApp({
       );
   final diagnosticsPorts = DeferredDiagnosticsPorts(coldArchive: ColdDiagnosticsLogArchive(resolveDataRoot));
   if (diagnosticsService != null) diagnosticsPorts.attach(diagnosticsService);
-  final fatalErrorReporter = AppFatalErrorReporter(diagnostics);
+  AppSettingsManager? manager = settingsManager;
+  final fatalErrorReporter = AppFatalErrorReporter(
+    diagnostics,
+    environment: AppFailureEnvironment(
+      proxyPreferences: () {
+        final current = manager;
+        if (current == null) return {'customSourceProxyEnabled': 'unknown'};
+        final settings = NetworkProxySettings.fromSettingValue(current.get(AppSettingKeys.networkProxyPreferences));
+        final enabled = settings.isEnabled(NetworkProxyTraffic.sourceHttp);
+        return {
+          'customSourceProxyEnabled': enabled.toString(),
+          if (enabled) 'customSourceProxy': Uri(scheme: settings.protocol.name, host: settings.host, port: settings.port).toString(),
+        };
+      },
+    ),
+  );
   final errorBoundary = AppDiagnosticsErrorBoundary.install(diagnostics, fatalReporter: fatalErrorReporter);
   AppPersistence? sharedPersistence;
   AppDiagnosticsService? persistentDiagnostics = diagnosticsService;
-  AppSettingsManager? manager = settingsManager;
   manager ??= AppSettingsManager(
     registry: AppSettingKeys.registry,
     diagnostics: diagnostics,
@@ -191,13 +215,16 @@ Future<void> bootstrapMgReadApp({
     try {
       if (attemptLibrary == null && contentLibraryFactory != null) {
         if (appPersistenceFactory != null) {
+          startup.beginPhase(AppStartupPhase.persistence);
           attemptPersistence = await appPersistenceFactory(await resolveDataRoot(), diagnostics);
           sharedPersistence = attemptPersistence;
           startup.recordStage('persistence', resultState: 'ready');
         }
+        startup.beginPhase(AppStartupPhase.library);
         attemptLibrary = await contentLibraryFactory(await resolveDataRoot(), diagnostics, attemptPersistence);
         startup.recordStage('library', resultState: 'ready');
       }
+      startup.beginPhase(AppStartupPhase.settings);
       if (startup.attemptNumber > 1 && resolvedManager.state == SettingsState.failed) {
         await resolvedManager.retryInitialization();
       } else {
@@ -206,18 +233,30 @@ Future<void> bootstrapMgReadApp({
       if (resolvedManager.state != SettingsState.ready) {
         throw StateError('settings_not_ready');
       }
+      if (resolvedManager.supports(AppSettingKeys.tvMode) &&
+          !resolvedManager.isExplicitlySet(AppSettingKeys.tvMode) &&
+          await televisionDetector()) {
+        await resolvedManager.set(AppSettingKeys.tvMode, true);
+      }
       startup.recordStage('settings', resultState: 'ready');
       if (resolvedManager.supports(AppSettingKeys.diagnosticsEnabled) && resolvedManager.get(AppSettingKeys.diagnosticsEnabled)) {
         fileRecordingEnabled = true;
         attemptDiagnostics = await openPersistentDiagnostics();
       }
       return AppStartupResources(contentLibrary: attemptLibrary, persistence: attemptPersistence, diagnosticsService: attemptDiagnostics);
-    } on Object {
+    } on Object catch (error, stack) {
+      fatalErrorReporter.reportUnhandled(
+        boundary: 'app-startup',
+        errorCode: 'startup_failed',
+        errorText: error.toString(),
+        stackTrace: stack,
+        fatal: false,
+      );
       try {
-        await attemptLibrary?.close();
+        await attemptLibrary?.close().timeout(const Duration(seconds: 2));
       } catch (_) {}
       try {
-        await attemptPersistence?.close();
+        await attemptPersistence?.close().timeout(const Duration(seconds: 2));
       } catch (_) {}
       rethrow;
     }
@@ -263,7 +302,32 @@ Future<void> bootstrapMgReadApp({
         fatalErrorReporterProvider.overrideWithValue(fatalErrorReporter),
         deviceIdentityStoreProvider.overrideWithValue(DeferredPersistentDeviceIdentityStore(getPersistence)),
         lanSyncNetworkEnvironmentProvider.overrideWithValue(PlatformLanSyncNetworkEnvironment()),
+        lanSyncSettingsProvider.overrideWithValue(resolvedManager),
         pairedDeviceRepositoryProvider.overrideWithValue(DeferredPairedDeviceRepository(getPersistence)),
+        companionRepositoryProvider.overrideWithValue(PersistentCompanionRepository(() async => (await getPersistence()).metadataRecords)),
+        companionLibraryProvider.overrideWithValue(getLibrary),
+        localContentLibraryProvider.overrideWithValue(getLibrary),
+        lanPeerServiceProvider.overrideWith((ref) => ref.read(companionControllerProvider)),
+        companionHandoffLauncherProvider.overrideWith(
+          (ref) =>
+              (content, execution) => launchCompanionSourceVideo(ref, content, execution),
+        ),
+        companionOpenSearchProvider.overrideWith(
+          (ref) =>
+              () => openCompanionSearch(ref),
+        ),
+        companionNavigateProvider.overrideWith(
+          (ref) =>
+              (key) => navigateCompanion(ref, key),
+        ),
+        companionLocalResumeLauncherProvider.overrideWith(
+          (ref) =>
+              (checkpoint) => resumeCompanionHistoryLocally(ref, checkpoint),
+        ),
+        companionOpenDeviceSyncProvider.overrideWith(
+          (ref) =>
+              () => openCompanionDeviceSync(ref),
+        ),
         diagnosticsQueryProvider.overrideWithValue(diagnosticsService ?? diagnosticsPorts),
         diagnosticsCaptureProvider.overrideWithValue(diagnosticsService ?? diagnosticsPorts),
         diagnosticsMaintenanceProvider.overrideWithValue(diagnosticsService ?? diagnosticsPorts),
@@ -284,8 +348,6 @@ Future<void> bootstrapMgReadApp({
           ),
         if (contentLibrary != null || contentLibraryFactory != null)
           profileReadingStatsLoaderProvider.overrideWithValue(DeferredProfileReadingStatsLoader(getLibrary)),
-        if (contentLibrary != null || contentLibraryFactory != null)
-          notificationCenterProvider.overrideWithValue(DeferredNotificationCenter(getLibrary)),
         if (contentLibrary != null || contentLibraryFactory != null)
           lanSyncGatewayProvider.overrideWith((ref) {
             final runtime = ref.watch(pluginRuntimeFacadeProvider);
@@ -478,6 +540,7 @@ Future<AppPersistence> _openDefaultAppPersistence(Directory dataRoot, Diagnostic
     ...contentLibraryRecordDocumentCodecs,
     ...deviceIdentityRecordDocumentCodecs,
     pairedDeviceRecordDocumentCodec,
+    companionPolicyCodec,
     ...settingsRecordDocumentCodecs(AppSettingKeys.registry, scopeKind: 'app'),
   ]),
   diagnostics: diagnostics,
@@ -514,3 +577,13 @@ LibraryItemSummary _summaryFromShelfRequest(String mutationId, BookshelfAddReque
       LibraryItemSummaryAttribute(key: attribute.key, label: attribute.label, value: attribute.value),
   ],
 );
+
+Future<bool> _detectTelevision() async {
+  if (!Platform.isAndroid) return false;
+  try {
+    return await const MethodChannel('mgread/device_profile').invokeMethod<bool>('isTelevision').timeout(const Duration(seconds: 2)) ??
+        false;
+  } catch (_) {
+    return false;
+  }
+}

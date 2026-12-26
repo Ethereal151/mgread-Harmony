@@ -3,6 +3,7 @@
 /// 职责：
 /// - 将稳定路由参数映射为页面。
 /// - 仅为顶层目的地提供可被返回打断的空间过渡。
+/// - TV 顶层页面支持触屏横滑切换外栏标签，详情与弹窗保留自己的手势。
 ///
 /// 注意：
 /// - 路由不携带可变依赖或内容正文。
@@ -10,34 +11,44 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
+import 'package:mg_read/features/local_import/presentation/local_import_page.dart';
+import 'package:mg_read/features/local_import/presentation/local_document_detail_page.dart';
 import 'dart:async';
+import 'dart:io';
+import 'app_navigation_activity.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
-import 'package:novel_reader_ui/novel_reader_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/app/app_source_launch_callbacks.dart';
+import 'package:mg_read/app/app_top_level_transition.dart';
 import 'package:mg_read/app/app_theme_mode_scope.dart';
 import 'package:mg_read/core/diagnostics/diagnostics.dart';
-import 'package:mg_read/core/settings/settings.dart';
+
 import 'package:mg_read/features/cache/presentation/cache_management_page.dart';
+import 'package:mg_read/features/media/application/source_video_player_launcher.dart';
+import 'package:mg_read/features/media/presentation/source_video_downloads_page.dart';
 import 'package:mg_read/features/diagnostics/presentation/diagnostics_viewer_page.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+
+import 'package:mg_read/features/discovery/presentation/source_preview_page.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_destination_page.dart';
 import 'package:mg_read/features/discovery/presentation/search_page.dart';
+import 'package:mg_read/features/app_update/application/github_apk_update.dart';
+import 'package:mg_read/features/app_update/presentation/github_apk_update_prompt.dart';
 import 'package:mg_read/features/library/presentation/library_page.dart';
 import 'package:mg_read/features/library/presentation/private_library_page.dart';
 import 'package:mg_read/features/library/presentation/reading_history_page.dart';
 import 'package:mg_read/features/import_export/presentation/import_export_page.dart';
 import 'package:mg_read/features/lan_sync/presentation/lan_sync_page.dart';
-import 'package:mg_read/features/media/application/source_audio_player_launcher.dart';
-import 'package:mg_read/features/media/application/source_video_player_launcher.dart';
-import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
-import 'package:mg_read/features/notifications/application/notification_center.dart';
-import 'package:mg_read/features/notifications/presentation/notifications_page.dart';
+import 'package:mg_read/features/tv_companion/presentation/companion_page.dart';
+import 'package:mg_read/features/tv_companion/presentation/companion_remote_shortcut.dart';
+
 import 'package:mg_read/features/plugins/presentation/plugin_runtime_status_page.dart';
+import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/plugins/presentation/plugin_runtime_health_page.dart';
 import 'package:mg_read/features/plugins/presentation/plugin_runtime_source_detail_page.dart';
 import 'package:mg_read/features/plugins/presentation/source_verification_page.dart';
@@ -52,12 +63,11 @@ import 'package:mg_read/features/profile/application/profile_identity_store.dart
 import 'package:mg_read/features/profile/domain/profile_identity.dart';
 import 'package:mg_read/features/profile/presentation/profile_setting_placeholder_page.dart';
 import 'package:mg_read/features/reader/presentation/reader_destination_page.dart';
-import 'package:mg_read/features/reader/application/reader_launch_request.dart';
-import 'package:mg_read/features/reader/data/content_library_source_comic_reader.dart';
-import 'package:mg_read/features/reader/data/transient_source_comic_reader.dart';
-import 'package:mg_read/features/reader/data/transient_source_text_reader.dart';
-import 'package:mg_read/features/reader/presentation/reader_entry_transition.dart';
+
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_tab_swipe_navigation.dart';
 
 part 'app_router.g.dart';
 
@@ -80,6 +90,7 @@ final appRouterProvider = Provider<GoRouter>((Ref ref) {
   final diagnostics = ref.watch(diagnosticsManagerProvider);
   final GoRouter router = GoRouter(
     navigatorKey: appRootNavigatorKey,
+    observers: [ref.read(appNavigationActivityProvider)],
     routes: $appRoutes,
     errorBuilder: (BuildContext context, GoRouterState state) {
       return const _UnknownRoutePage();
@@ -125,7 +136,6 @@ String _stableRouteName(Uri uri) {
     'profile' when segments.length > 2 && segments[1] == 'about' => 'profile.about.${segments[2]}',
     'profile' when segments.length > 1 && segments[1] == 'about' => 'profile.about',
     'profile' when segments.length > 1 && segments[1] == 'feedback' => 'profile.feedback',
-    'profile' when segments.length > 1 && segments[1] == 'notifications' => 'profile.notifications',
     'profile' when segments.length > 1 && segments[1] == 'edit' => 'profile.edit',
     'profile' when segments.length > 2 && segments[1] == 'plugins' => 'profile.plugins.${segments[2]}',
     'profile' when segments.length > 1 && segments[1] == 'plugins' => 'profile.plugins',
@@ -155,20 +165,26 @@ void _goToDestination(BuildContext context, AppNavigationDestination destination
   }
 }
 
+AppSourceLaunchCallbacks _sourceLaunchCallbacks(BuildContext context) =>
+    AppSourceLaunchCallbacks(context, navigatorKey: appRootNavigatorKey);
+
 Page<void> _topLevelDestinationPage({required BuildContext context, required GoRouterState state, required Widget child}) {
   return CustomTransitionPage<void>(
     key: state.pageKey,
     transitionDuration: AppMotion.effectiveDuration(context, AppMotion.destinationTransition),
     reverseTransitionDuration: AppMotion.effectiveDuration(context, AppMotion.destinationReverseTransition),
-    child: child,
-    transitionsBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
-      final Animation<double> curvedAnimation = CurvedAnimation(
-        parent: animation,
-        curve: AppMotion.navigationCurve,
-        reverseCurve: AppMotion.navigationReverseCurve,
-      );
-      return FadeTransition(key: const Key('top-level-destination-transition'), opacity: curvedAnimation, child: child);
-    },
+    child: TvTabSwipeNavigation(
+      selected: switch (state.uri.path) {
+        '/search' => AppNavigationDestination.search,
+        '/discover' => AppNavigationDestination.discover,
+        '/profile' => AppNavigationDestination.profile,
+        _ => AppNavigationDestination.home,
+      },
+      onSelected: (destination) => _goToDestination(context, destination),
+      child: child,
+    ),
+    transitionsBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) =>
+        AppTopLevelTransition(animation: animation, child: child),
   );
 }
 
@@ -180,6 +196,7 @@ class LibraryRoute extends GoRouteData with $LibraryRoute {
 
   @override
   Page<void> buildPage(BuildContext context, GoRouterState state) {
+    final AppSourceLaunchCallbacks callbacks = _sourceLaunchCallbacks(context);
     return _topLevelDestinationPage(
       context: context,
       state: state,
@@ -190,32 +207,8 @@ class LibraryRoute extends GoRouteData with $LibraryRoute {
         onReaderRequested: (String bookId) {
           ReaderRoute(bookId: bookId).push(context);
         },
-        onAudioChapterRequested:
-            ({required detail, required firstCatalogPage, required chapter, required pluginVersion, String? libraryItemId}) {
-              final navigator = appRootNavigatorKey.currentState;
-              if (navigator == null) return Future<void>.error(StateError('The application navigator is not ready.'));
-              return openTransientSourceAudioPlayer(
-                context,
-                navigator: navigator,
-                detail: detail,
-                firstCatalogPage: firstCatalogPage,
-                chapter: chapter,
-                pluginVersion: pluginVersion,
-                libraryItemId: libraryItemId,
-              );
-            },
-        onVideoEpisodeRequested: ({required detail, required firstCatalogPage, required chapter, String? libraryItemId}) {
-          final navigator = appRootNavigatorKey.currentState;
-          if (navigator == null) return Future<void>.error(StateError('The application navigator is not ready.'));
-          return openTransientSourceVideoPlayer(
-            context,
-            navigator: navigator,
-            detail: detail,
-            firstCatalogPage: firstCatalogPage,
-            chapter: chapter,
-            libraryItemId: libraryItemId,
-          );
-        },
+        onAudioChapterRequested: callbacks.audioChapter,
+        onVideoEpisodeRequested: callbacks.videoEpisode,
         onPrivacyLibraryRequested: () {
           const PrivateLibraryRoute().push(context);
         },
@@ -225,6 +218,9 @@ class LibraryRoute extends GoRouteData with $LibraryRoute {
         onManageSourcesRequested: () {
           const PluginCenterRoute().push(context);
         },
+        onImportLocalRequested: () => const LocalImportRoute().push(context),
+        onDiagnosticsRequested: () => const DiagnosticsRoute().push(context),
+        onLocalDocumentRequested: (id) => LocalDocumentDetailRoute(itemId: id).push(context),
       ),
     );
   }
@@ -253,6 +249,8 @@ class ReadingHistoryRoute extends GoRouteData with $ReadingHistoryRoute {
     return ReadingHistoryPage(
       onBackRequested: () => _returnToLibrary(context),
       onReaderRequested: (String bookId) => ReaderRoute(bookId: bookId).push(context),
+      onAudioChapterRequested: _sourceLaunchCallbacks(context).audioChapter,
+      onVideoEpisodeRequested: _sourceLaunchCallbacks(context).videoEpisode,
     );
   }
 }
@@ -267,60 +265,25 @@ class SearchRoute extends GoRouteData with $SearchRoute {
 
   @override
   Page<void> buildPage(BuildContext context, GoRouterState state) {
-    return _topLevelDestinationPage(
-      context: context,
-      state: state,
-      child: SearchPage(
-        initialSourceId: sourceId,
-        onDestinationRequested: (AppNavigationDestination destination) {
-          _goToDestination(context, destination);
-        },
-        onSourceManagementRequested: () {
-          const PluginCenterRoute().push(context);
-        },
-        onTextChapterRequested: ({required detail, required firstCatalogPage, required chapter, required entryCoverBytes}) {
-          return _openTransientSourceTextReader(
-            context,
-            detail: detail,
-            firstCatalogPage: firstCatalogPage,
-            chapter: chapter,
-            entryCoverBytes: entryCoverBytes,
-          );
-        },
-        onComicChapterRequested: ({required detail, required firstCatalogPage, required chapter, required entryCoverBytes}) {
-          return _openTransientSourceComicReader(
-            context,
-            detail: detail,
-            firstCatalogPage: firstCatalogPage,
-            chapter: chapter,
-            entryCoverBytes: entryCoverBytes,
-          );
-        },
-        onAudioChapterRequested:
-            ({required detail, required firstCatalogPage, required chapter, required pluginVersion, String? libraryItemId}) {
-              final navigator = appRootNavigatorKey.currentState;
-              if (navigator == null) return Future<void>.error(StateError('The application navigator is not ready.'));
-              return openTransientSourceAudioPlayer(
-                context,
-                navigator: navigator,
-                detail: detail,
-                firstCatalogPage: firstCatalogPage,
-                chapter: chapter,
-                pluginVersion: pluginVersion,
-              );
-            },
-        onVideoEpisodeRequested: ({required detail, required firstCatalogPage, required chapter}) {
-          final navigator = appRootNavigatorKey.currentState;
-          if (navigator == null) return Future<void>.error(StateError('The application navigator is not ready.'));
-          return openTransientSourceVideoPlayer(
-            context,
-            navigator: navigator,
-            detail: detail,
-            firstCatalogPage: firstCatalogPage,
-            chapter: chapter,
-          );
-        },
-      ),
+    return _topLevelDestinationPage(context: context, state: state, child: buildContent(context));
+  }
+
+  /// Shares reader/player wiring with the route-local source preview.
+  Widget buildContent(BuildContext context) {
+    final AppSourceLaunchCallbacks callbacks = _sourceLaunchCallbacks(context);
+    return SearchPage(
+      initialSourceId: sourceId,
+      preferVideoSources: TvModeScope.isEnabled(context),
+      onDestinationRequested: (AppNavigationDestination destination) {
+        _goToDestination(context, destination);
+      },
+      onSourceManagementRequested: () {
+        const PluginCenterRoute().push(context);
+      },
+      onTextChapterRequested: callbacks.textChapter,
+      onComicChapterRequested: callbacks.comicChapter,
+      onAudioChapterRequested: callbacks.audioChapter,
+      onVideoEpisodeRequested: callbacks.videoEpisode,
     );
   }
 }
@@ -333,148 +296,29 @@ class DiscoveryRoute extends GoRouteData with $DiscoveryRoute {
 
   @override
   Page<void> buildPage(BuildContext context, GoRouterState state) {
-    return _topLevelDestinationPage(
-      context: context,
-      state: state,
-      child: DiscoveryDestinationPage(
-        onDestinationRequested: (AppNavigationDestination destination) {
-          _goToDestination(context, destination);
-        },
-        onSearchRequested: (String? sourceId) {
-          SearchRoute(sourceId: sourceId).go(context);
-        },
-        onSourceManagementRequested: () {
-          const PluginCenterRoute().push(context);
-        },
-        onTextChapterRequested: ({required detail, required firstCatalogPage, required chapter, required entryCoverBytes}) {
-          return _openTransientSourceTextReader(
-            context,
-            detail: detail,
-            firstCatalogPage: firstCatalogPage,
-            chapter: chapter,
-            entryCoverBytes: entryCoverBytes,
-          );
-        },
-        onComicChapterRequested: ({required detail, required firstCatalogPage, required chapter, required entryCoverBytes}) {
-          return _openTransientSourceComicReader(
-            context,
-            detail: detail,
-            firstCatalogPage: firstCatalogPage,
-            chapter: chapter,
-            entryCoverBytes: entryCoverBytes,
-          );
-        },
-        onAudioChapterRequested:
-            ({required detail, required firstCatalogPage, required chapter, required pluginVersion, String? libraryItemId}) {
-              final navigator = appRootNavigatorKey.currentState;
-              if (navigator == null) return Future<void>.error(StateError('The application navigator is not ready.'));
-              return openTransientSourceAudioPlayer(
-                context,
-                navigator: navigator,
-                detail: detail,
-                firstCatalogPage: firstCatalogPage,
-                chapter: chapter,
-                pluginVersion: pluginVersion,
-              );
-            },
-        onVideoEpisodeRequested: ({required detail, required firstCatalogPage, required chapter}) {
-          final navigator = appRootNavigatorKey.currentState;
-          if (navigator == null) return Future<void>.error(StateError('The application navigator is not ready.'));
-          return openTransientSourceVideoPlayer(
-            context,
-            navigator: navigator,
-            detail: detail,
-            firstCatalogPage: firstCatalogPage,
-            chapter: chapter,
-          );
-        },
-      ),
+    return _topLevelDestinationPage(context: context, state: state, child: buildContent(context));
+  }
+
+  /// Shares reader/player wiring with the route-local source preview.
+  Widget buildContent(BuildContext context, {ValueChanged<String?>? onSearchRequested}) {
+    final AppSourceLaunchCallbacks callbacks = _sourceLaunchCallbacks(context);
+    return DiscoveryDestinationPage(
+      onDestinationRequested: (AppNavigationDestination destination) {
+        _goToDestination(context, destination);
+      },
+      onSearchRequested:
+          onSearchRequested ??
+          (String? sourceId) {
+            SearchRoute(sourceId: sourceId).go(context);
+          },
+      onSourceManagementRequested: () {
+        const PluginCenterRoute().push(context);
+      },
+      onTextChapterRequested: callbacks.textChapter,
+      onComicChapterRequested: callbacks.comicChapter,
+      onAudioChapterRequested: callbacks.audioChapter,
+      onVideoEpisodeRequested: callbacks.videoEpisode,
     );
-  }
-}
-
-/// Opens a route-lifetime reader session without writing source data or state.
-Future<void> _openTransientSourceTextReader(
-  BuildContext context, {
-  required PluginContentDetail detail,
-  required PluginChaptersResult firstCatalogPage,
-  required PluginChapterSummary chapter,
-  required List<int>? entryCoverBytes,
-}) async {
-  final navigator = appRootNavigatorKey.currentState;
-  if (navigator == null) {
-    throw StateError('The application navigator is not ready.');
-  }
-  final container = ProviderScope.containerOf(context);
-  final gateway = container.read(sourceContentGatewayProvider);
-  final session = TransientSourceTextReader(
-    detail: detail,
-    catalog: firstCatalogPage,
-    entryCoverBytes: entryCoverBytes,
-    chapterPreloadCount: container.read(appSettingsProvider).get(AppSettingKeys.novelPreloadChapterCount),
-    loadChapterContent: (String chapterId) {
-      return gateway.getContent(pluginId: detail.pluginId, id: detail.summary.id, chapterId: chapterId);
-    },
-  );
-  await navigator.push<void>(
-    MaterialPageRoute<void>(
-      builder: (BuildContext routeContext) => ReaderEntryTransition(
-        request: session.createLaunchRequest(initialChapterId: chapter.id, observer: _DismissReaderObserver(navigator)),
-      ),
-    ),
-  );
-}
-
-/// Opens a route-lifetime comic reader from a discovery/detail chapter.
-Future<void> _openTransientSourceComicReader(
-  BuildContext context, {
-  required PluginContentDetail detail,
-  required PluginChaptersResult firstCatalogPage,
-  required PluginChapterSummary chapter,
-  required List<int>? entryCoverBytes,
-}) async {
-  final NavigatorState? navigator = appRootNavigatorKey.currentState;
-  if (navigator == null) throw StateError('The application navigator is not ready.');
-  final container = ProviderScope.containerOf(context);
-  final gateway = container.read(sourceContentGatewayProvider);
-  final request = ComicReaderLaunchRequest(
-    bookId: detail.summary.id,
-    entryCoverBytes: entryCoverBytes,
-    chapterPreloadCount: container.read(appSettingsProvider).get(AppSettingKeys.novelPreloadChapterCount),
-    dataSource: TransientSourceComicReaderDataSource(
-      detail: detail,
-      catalog: firstCatalogPage,
-      gateway: gateway,
-      httpClientFactory: createProxyAwareComicHttpClientFactory(container.read(configuredFlutterNetworkProxyManagerProvider)),
-    ),
-    stateStore: TransientComicReaderStateStore(),
-    observer: _DismissComicReaderObserver(navigator),
-  );
-  await navigator.push<void>(MaterialPageRoute<void>(builder: (_) => ReaderEntryTransition(request: request)));
-}
-
-final class _DismissReaderObserver extends ReaderObserver {
-  const _DismissReaderObserver(this._navigator);
-
-  final NavigatorState _navigator;
-
-  @override
-  Future<void> onExitRequested(ReaderProgress? progress) async {
-    // Reader exits are funneled to the host through this callback, including
-    // predictive-back completions. Guard pop to avoid double-navigation if the
-    // reader route is already popped elsewhere.
-    if (_navigator.mounted && _navigator.canPop()) _navigator.pop();
-  }
-}
-
-final class _DismissComicReaderObserver extends ComicReaderObserver {
-  const _DismissComicReaderObserver(this._navigator);
-
-  final NavigatorState _navigator;
-
-  @override
-  Future<void> onExitRequested(ComicReaderProgress? progress) async {
-    if (_navigator.mounted && _navigator.canPop()) _navigator.pop();
   }
 }
 
@@ -488,7 +332,6 @@ final class _DismissComicReaderObserver extends ComicReaderObserver {
       routes: <TypedRoute<RouteData>>[TypedGoRoute<AboutItemRoute>(path: ':itemId')],
     ),
     TypedGoRoute<FeedbackRoute>(path: 'feedback'),
-    TypedGoRoute<NotificationsRoute>(path: 'notifications'),
     TypedGoRoute<PluginCenterRoute>(path: 'plugins'),
     TypedGoRoute<PluginRuntimeHealthRoute>(path: 'plugins/status'),
     TypedGoRoute<PluginSourceVerificationRoute>(path: 'plugins/verify'),
@@ -532,15 +375,14 @@ class ProfileRoute extends GoRouteData with $ProfileRoute {
             onFeedbackRequested: () {
               const FeedbackRoute().push(context);
             },
-            onNotificationsRequested: () {
-              const NotificationsRoute().push(context);
-            },
             onPluginCenterRequested: () {
               const PluginCenterRoute().push(context);
             },
             onPluginCacheRequested: () {
               const PluginCacheRoute().push(context);
             },
+            onVideoDownloadsRequested: () => _openVideoDownloads(context),
+            tvRemoteShortcut: Platform.isAndroid || Platform.isIOS ? const CompanionRemoteShortcut() : null,
             onImportExportRequested: () {
               const ImportExportRoute().push(context);
             },
@@ -556,19 +398,6 @@ class ProfileRoute extends GoRouteData with $ProfileRoute {
           );
         },
       ),
-    );
-  }
-}
-
-/// Local bounded operation notifications reached from the profile bell.
-class NotificationsRoute extends GoRouteData with $NotificationsRoute {
-  const NotificationsRoute();
-
-  @override
-  Widget build(BuildContext context, GoRouterState state) {
-    return Consumer(
-      builder: (BuildContext context, WidgetRef ref, Widget? child) =>
-          NotificationsPage(center: ref.watch(notificationCenterProvider), onBackRequested: () => _returnToProfile(context)),
     );
   }
 }
@@ -589,6 +418,7 @@ class AboutRoute extends GoRouteData with $AboutRoute {
 
   @override
   Widget build(BuildContext context, GoRouterState state) {
+    final canOpenDataDirectories = Platform.isWindows || Platform.isMacOS;
     return Consumer(
       builder: (BuildContext context, WidgetRef ref, Widget? child) => AboutPage(
         appVersion: ref.watch(appVersionProvider).asData?.value ?? unavailableAppVersion,
@@ -599,6 +429,13 @@ class AboutRoute extends GoRouteData with $AboutRoute {
         onItemRequested: (String itemId) {
           AboutItemRoute(itemId: itemId).push(context);
         },
+        resolveAppDataDirectory: canOpenDataDirectories ? getApplicationSupportDirectory : null,
+        onOpenRuntimeDataDirectory: canOpenDataDirectories ? () => ref.read(pluginRuntimePrivateDirectoryProvider.notifier).open() : null,
+        onCheckForUpdate: () => ref.read(githubApkUpdateCoordinatorProvider).checkForUpdate(force: true),
+        onInstallUpdate: (GitHubApkRelease release) => showGitHubApkUpdateInstallProgress(
+          context,
+          (onProgress) => ref.read(githubApkUpdateCoordinatorProvider).install(release, onProgress: onProgress),
+        ),
       ),
     );
   }
@@ -657,6 +494,8 @@ class PluginCenterRoute extends GoRouteData with $PluginCenterRoute {
       onDestinationRequested: (AppNavigationDestination destination) {
         _goToDestination(context, destination);
       },
+      onDiscoverSource: (pluginId) => _openSourcePreview(context, pluginId, search: false),
+      onSearchSource: (pluginId) => _openSourcePreview(context, pluginId, search: true),
       onSourcePressed: (String pluginId) {
         PluginSourceDetailRoute(pluginId: pluginId).push(context);
       },
@@ -741,12 +580,17 @@ class PluginCacheRoute extends GoRouteData with $PluginCacheRoute {
   Widget build(BuildContext context, GoRouterState state) {
     return CacheManagementPage(
       onBackRequested: () => _returnToProfile(context),
+      onVideoDownloadsRequested: () => _openVideoDownloads(context),
       onDestinationRequested: (AppNavigationDestination destination) {
         _goToDestination(context, destination);
       },
     );
   }
 }
+
+Future<void> _openVideoDownloads(BuildContext context) => Navigator.of(
+  context,
+).push<void>(MaterialPageRoute<void>(builder: (_) => const SourceVideoDownloadsPage(onPlay: openCachedSourceVideoPlayer)));
 
 /// Selective local import/export reached from profile settings.
 class ImportExportRoute extends GoRouteData with $ImportExportRoute {
@@ -773,7 +617,7 @@ class DiagnosticsRoute extends GoRouteData with $DiagnosticsRoute {
   }
 }
 
-/// Empty secondary page for a profile setting awaiting its capability.
+/// Setting categories and detail pages share stable URLs and push one level at a time.
 class ProfileSettingPlaceholderRoute extends GoRouteData with $ProfileSettingPlaceholderRoute {
   const ProfileSettingPlaceholderRoute({required this.settingId});
 
@@ -789,9 +633,24 @@ class ProfileSettingPlaceholderRoute extends GoRouteData with $ProfileSettingPla
         },
       );
     }
+    if (settingId == 'tv-companion') return CompanionPage(onBackRequested: () => _returnToProfile(context));
     return ProfileSettingPlaceholderPage(
       settingId: settingId,
       onBackRequested: () => _returnToProfile(context),
+      onSettingRequested: (id) {
+        switch (id) {
+          case 'source-management':
+            const PluginCenterRoute().push(context);
+          case 'downloads-cache':
+            const PluginCacheRoute().push(context);
+          case 'import-export':
+            const ImportExportRoute().push(context);
+          case 'diagnostics':
+            const DiagnosticsRoute().push(context);
+          default:
+            ProfileSettingPlaceholderRoute(settingId: id).push(context);
+        }
+      },
       onDestinationRequested: (AppNavigationDestination destination) {
         _goToDestination(context, destination);
       },
@@ -838,16 +697,61 @@ class _UnknownRoutePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('页面不存在')),
-      body: const SafeArea(
+    return MotionScaffold(
+      appBar: MotionAppBarSurface(child: AppBar(title: const Text('页面不存在'))),
+      body: SafeArea(
         child: Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Text('请求的页面无法打开，请返回书架后重试。', textAlign: TextAlign.center),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('请求的页面无法打开，请返回书架后重试。', textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                if (TvModeScope.isEnabled(context))
+                  TvFocusable(autofocus: true, onPressed: () => _returnToLibrary(context), child: Text(context.canPop() ? '返回上一页' : '返回书架'))
+                else
+                  FilledButton(onPressed: () => _returnToLibrary(context), child: Text(context.canPop() ? '返回上一页' : '返回书架')),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Owns a temporary source session without replacing the user's main destinations.
+Future<void> _openSourcePreview(BuildContext context, String pluginId, {required bool search}) {
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      builder: (_) => SourcePreviewPage(
+        sourceId: pluginId,
+        initiallySearch: search,
+        discoveryBuilder: (previewContext, openSearch) =>
+            const DiscoveryRoute().buildContent(previewContext, onSearchRequested: (_) => openSearch()),
+        searchBuilder: (previewContext) => SearchRoute(sourceId: pluginId).buildContent(previewContext),
+      ),
+    ),
+  );
+}
+
+@TypedGoRoute<LocalImportRoute>(path: '/local-import')
+class LocalImportRoute extends GoRouteData with $LocalImportRoute {
+  const LocalImportRoute();
+  @override
+  Widget build(BuildContext context, GoRouterState state) =>
+      LocalImportPage(onReaderRequested: (id) => ReaderRoute(bookId: id).push(context));
+}
+
+@TypedGoRoute<LocalDocumentDetailRoute>(path: '/local-document/:itemId')
+class LocalDocumentDetailRoute extends GoRouteData with $LocalDocumentDetailRoute {
+  const LocalDocumentDetailRoute({required this.itemId});
+  final String itemId;
+  @override
+  Widget build(BuildContext context, GoRouterState state) => LocalDocumentDetailPage(
+    itemId: itemId,
+    onBackRequested: () => _returnToLibrary(context),
+    onReaderRequested: (id) => ReaderRoute(bookId: id).push(context),
+  );
 }

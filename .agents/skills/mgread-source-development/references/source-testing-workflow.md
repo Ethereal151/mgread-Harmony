@@ -41,19 +41,26 @@ mock 或单独 build 替代主程序 EXE CLI。两层都可访问真站，“快
 packages\mg_read_node_runtime\tools\node-v26.10.0-win-x64\node.exe --use-env-proxy packages\mg_read_source_testkit\bin\mgread-source-test.mjs --source aisishuwu --report artifacts\source-tests\quick-aisishuwu.json
 ```
 
+直接开发的单文件可通过 `--source-file` 指定。示例的发现页只有输入框，可用已知的公开链接或者关键词作为搜索后备。
+
+```text
+packages\mg_read_node_runtime\tools\node-v26.10.0-win-x64\node.exe --use-env-proxy packages\mg_read_source_testkit\bin\mgread-source-test.mjs --source-file plugins\examples\bilibili-audio.mgplugin.js --search-query 关键词 --report artifacts\source-tests\quick-single-file.json
+```
+
 全源：
 
 ```text
 packages\mg_read_node_runtime\tools\node-v26.10.0-win-x64\node.exe --use-env-proxy packages\mg_read_source_testkit\bin\mgread-source-test.mjs --all --report artifacts\source-tests\quick-all.json
 ```
 
-`--source` 接受来源目录、package 名或 pluginId。默认先执行来源声明的 build，然后从 `dist` 装载。
+`--source` 接受来源目录、package 名或 pluginId。工程来源默认先执行声明的 build，然后从 `dist` 装载。
+`--all` 同时枚举 `plugins/sources` 下的工程和直接开发的 `.mgplugin.js` 文件，单文件沿用原代码加载。
 `--skip-build` 只用于已证明 dist 与源码一致的重复诊断。`test/acceptance.json.searchQuery` 只是无法从当前发现/建议
 派生查询时的后备，不得固定 `contentId` 绕过发现与搜索。
 
 CLI 退出码：`0` 所有来源严格通过、`1` 已完成但存在 `failed/partial`、`2` 参数或启动失败。全源必须
 遇错继续到最后一个来源。源码项目缺 `node_modules` 导致的 build `127` 先按 lock 恢复开发依赖，
-不记为来源代码失败。安装或同步发布产物时不得恢复依赖；两种 artifact 都运行单个已打包 JS。
+不记为来源代码失败。安装或同步时不得恢复依赖，执行入口始终是自包含的单文件 JS。
 
 testkit 自身变化时运行固定 Node 的离线直接测试：
 
@@ -111,8 +118,10 @@ MediaKit 静音打开样本；只有取得首帧、进入 playing 且 position �
 - Node 临时宿主无法执行任意脚本、CDP、动态等待或可见交互时，来源结果记为 `partial`，并在
   `limitation.kind=testkitWebViewCapability` 下保留能力、阶段和稳定错误码；不得记为普通来源代码失败。
   EXE 的 `plugin_damaged/source_not_found/source_list_empty` 仍分别记录为安装/启用状态，不能与 Node 能力边界合并。
-- WebView/人工交互受限：记录 `source_webview_interaction_required`，不归为普通解析缺陷；浏览器页面可访问也不能
-  替代 App 可见 WebView 交互。
+- WebView 受限时保留实际错误码和所在层级。区分来源公开的 `interaction_required`、临时宿主的
+  `source_webview_interaction_required` 和真实平台的导航、脚本、焦点、输入错误。
+  按 [WebView 场景验收](webview-recipes.md) 验证所用能力。浏览器访问不能替代 App 内交互，
+  Windows 测试管道也不能替代主程序 EXE CLI 或 Android 设备证据。
 - 单次 live 失败：保留首次报告，只有界复跑一次，不无限重试到绿。
 
 全源必须遇错继续、保留每源首错和中间报告。最终将快速检查、实际检查、各封面表面、正文、漫画页图、

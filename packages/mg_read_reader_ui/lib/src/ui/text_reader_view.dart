@@ -1,4 +1,5 @@
 /// 文本阅读器主视图。
+/// 章节等待有上限；失败保留原阅读锚点并允许重试原跳转目标。
 ///
 /// 职责：
 /// - 组合正文排版、章节分页、阅读工具栏与设置入口。
@@ -15,6 +16,7 @@
 /// - 目录打开后分批补齐全部章节，并将当前章节定位到可视区域中部。
 /// - 将章节状态查询合并进阅读器会话缓存，目录重开只补查尚未覆盖的章节。
 /// - 显式跳章操作收起阅读 chrome，未就绪的章节统一在正文层显示加载态。
+/// - 首章和跳章失败均展示可复制的原始错误链；重试仍由会话持有。
 /// - 隔离工具栏和目录动作 Tooltip 的 OverlayPortal 语义，保持 Windows AXTree 稳定。
 ///
 /// 注意：
@@ -23,6 +25,7 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
@@ -31,12 +34,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 
+import '../core/content_limits.dart';
 import '../api/contracts.dart';
 import '../api/controller.dart';
 import '../api/models.dart';
 import '../core/auto_reading_coordinator.dart';
 import '../core/chapter_access_coordinator.dart';
 import '../pagination/text_paginator.dart';
+import '../pagination/reader_text_layout.dart';
 import '../pagination/layout_cache.dart';
 import '../platform/reader_platform.dart';
 import '../platform/screen_awake_coordinator.dart';
@@ -46,6 +51,9 @@ import 'chapter/reader_chapter_state_badge.dart';
 import 'effects/reader_page_effect.dart';
 import 'fonts/reader_font_controller.dart';
 import 'reader_accessible_tooltip.dart';
+import 'reader_body_text.dart';
+import 'reader_control_ink.dart';
+import 'reader_failure_details.dart';
 import 'reader_source_strip.dart';
 import 'reader_strings.dart';
 import 'reader_theme.dart';
@@ -53,7 +61,9 @@ import 'settings/reader_settings_sheet.dart';
 import 'settings/reader_settings_tokens.dart';
 
 part 'text_reader_session.dart';
+part 'text_reader_chapter_recovery.dart';
 part 'text_reader_pagination.dart';
+part 'text_reader_logical_navigation.dart';
 part 'text_reader_progress_navigation.dart';
 part 'text_reader_adjacent_pagination.dart';
 part 'text_reader_chapter_prefetch.dart';
@@ -185,8 +195,7 @@ class _TextReaderViewState extends State<TextReaderView>
   final ValueNotifier<int> _catalogRevision = ValueNotifier<int>(0);
   final LinkedHashMap<String, TextChapterContent> _chapterCache =
       LinkedHashMap<String, TextChapterContent>();
-  final Map<String, Future<TextChapterContent>> _chapterLoads =
-      <String, Future<TextChapterContent>>{};
+  final Map<String, _ChapterLoad> _chapterLoads = <String, _ChapterLoad>{};
   final Set<int> _slowPreloadAttemptedIndexes = <int>{};
   final Random _slowPreloadRandom = Random();
   final Map<String, GlobalKey> _paragraphKeys = <String, GlobalKey>{};
@@ -195,6 +204,7 @@ class _TextReaderViewState extends State<TextReaderView>
   List<double?> _verticalItemExtents = const <double?>[];
   TextChapterContent? _verticalExtentContent;
   TextReaderPreferences? _verticalExtentPreferences;
+  _ReaderTextOverrides? _verticalTextOverrides;
   TextScaler? _verticalExtentTextScaler;
   TextDirection? _verticalExtentTextDirection;
   double _verticalExtentWidth = 0;
@@ -253,6 +263,8 @@ class _TextReaderViewState extends State<TextReaderView>
   TextReaderPreferences _preferences = TextReaderPreferences.defaults;
   ReaderProgress? _progress;
   ReaderFailure? _failure;
+  Future<void> Function()? _retryChapterLoad;
+  final Set<VoidCallback> _chapterRequestCancellations = <VoidCallback>{};
   ReaderLayoutFingerprint? _layoutFingerprint;
   int _chapterIndex = -1;
   int _pageIndex = 0;
@@ -368,7 +380,6 @@ class _TextReaderViewState extends State<TextReaderView>
   TextScaler get _textScaler => MediaQuery.textScalerOf(
     context,
   ).clamp(minScaleFactor: .85, maxScaleFactor: 1.3);
-  String _indented(String text) => '${'　' * _preferences.firstLineIndent}$text';
 
   @override
   void initState() {
@@ -596,6 +607,8 @@ class _TextReaderViewState extends State<TextReaderView>
   @override
   void dispose() {
     _disposed = true;
+    _cancelChapterRequests();
+    _retryChapterLoad = null;
     _cancelSlowChapterPreload(clearAttempts: true);
     _completeChapterTransition(ReaderChapterPerformanceOutcome.cancelled);
     _cancelAdjacentPreparation();
@@ -669,6 +682,7 @@ class _TextReaderViewState extends State<TextReaderView>
       _layoutCache.clear();
       _cancelAdjacentPreparation();
       _cancelSlowChapterPreload();
+      _releaseChapterLoads(backgroundOnly: true);
     }
   }
 

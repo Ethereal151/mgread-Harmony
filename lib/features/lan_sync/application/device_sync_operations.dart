@@ -68,6 +68,7 @@ abstract base class _DeviceSyncOperationsBase extends _DeviceSyncPairingBase {
     final awake = LanSyncScreenAwake();
     try {
       final secret = await ref.read(deviceIdentityStoreProvider).readPeerSecret(device.deviceId);
+      if (!_syncEnabled) return;
       if (secret == null) throw StateError('paired_secret_missing');
       diagnostics.stage('wake_send');
       _setSyncProgress(device, operation, 'wake_send');
@@ -113,6 +114,20 @@ abstract base class _DeviceSyncOperationsBase extends _DeviceSyncPairingBase {
   }
 
   Future<void> _handleWakeRequest(PairedSyncWakeRequest request) async {
+    if (!_syncEnabled) return;
+    if (!_foregroundDesired || !await ref.read(lanSyncNetworkEnvironmentProvider).isLocalNetworkAvailable()) {
+      await _reportWakeFailure(
+        request,
+        PairedSyncFailure.fromException(
+          stage: 'request',
+          error: StateError('lan_sync_peer_busy'),
+          stackTrace: StackTrace.current,
+          code: 'lan_sync_peer_busy',
+        ),
+      );
+      return;
+    }
+    if (!_foregroundDesired) return;
     final device = _device(request.endpoint.deviceId);
     if (device == null) {
       await _reportWakeFailure(
@@ -149,7 +164,7 @@ abstract base class _DeviceSyncOperationsBase extends _DeviceSyncPairingBase {
     try {
       final identity = _identity ?? await ref.read(deviceIdentityStoreProvider).loadOrCreateIdentity();
       final secret = await ref.read(deviceIdentityStoreProvider).readPeerSecret(request.endpoint.deviceId);
-      if (secret == null) return;
+      if (secret == null || !_syncEnabled) return;
       await sendPairedSyncWakeFailure(
         identity: identity,
         endpoint: request.endpoint,
@@ -213,6 +228,7 @@ abstract base class _DeviceSyncOperationsBase extends _DeviceSyncPairingBase {
       _setSyncProgress(device, operation, 'identity');
       final secret = await ref.read(deviceIdentityStoreProvider).readPeerSecret(device.deviceId);
       final identity = _identity ?? await ref.read(deviceIdentityStoreProvider).loadOrCreateIdentity();
+      if (!_syncEnabled) throw const LanSyncTransportException('lan_sync_disabled');
       if (secret == null) throw StateError('paired_secret_missing');
       diagnostics.stage('connect');
       _setSyncProgress(device, operation, 'connect');
@@ -222,6 +238,10 @@ abstract base class _DeviceSyncOperationsBase extends _DeviceSyncPairingBase {
         peer: device,
         sharedSecret: secret,
       );
+      if (!_syncEnabled) {
+        await session.close();
+        throw const LanSyncTransportException('lan_sync_disabled');
+      }
       authenticatedDevice = session.peer;
       final summary = await session.run(
         gateway: ownership.gateway,
@@ -253,6 +273,7 @@ abstract base class _DeviceSyncOperationsBase extends _DeviceSyncPairingBase {
       final partial = error is PairedSyncPartialException;
       terminalFailure = PairedSyncFailure.fromException(stage: diagnostics.stageName, error: error, stackTrace: stackTrace);
       diagnostics.fail(terminalFailure, partial: partial);
+      if (!_syncEnabled && terminalFailure.code == 'lan_sync_disabled') return null;
       await _recordResultSafely(authenticatedDevice, partial ? PairedSyncResultState.partial : PairedSyncResultState.failed);
       _showFailure(authenticatedDevice, terminalFailure, automatic: automatic);
       if (automatic && terminalFailure.allowsAutomaticRetry) {
@@ -268,6 +289,11 @@ abstract base class _DeviceSyncOperationsBase extends _DeviceSyncPairingBase {
   }
 
   Future<void> _handleIncoming(PairedSyncServerSession session) async {
+    final networkAvailable = _foregroundDesired && await ref.read(lanSyncNetworkEnvironmentProvider).isLocalNetworkAvailable();
+    if (!networkAvailable || !_foregroundDesired) {
+      await session.rejectBusy();
+      return;
+    }
     var device = _device(session.peer.deviceId) ?? session.peer;
     final pending = _pendingWakeForDevice(device.deviceId);
     final busyDeviceId = state.busyDeviceId;

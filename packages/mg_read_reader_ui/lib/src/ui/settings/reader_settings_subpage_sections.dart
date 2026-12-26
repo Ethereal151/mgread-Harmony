@@ -94,6 +94,7 @@ extension _ReaderSettingsSubpageSections on _ReaderSettingsSheetState {
         palette: palette,
       ),
       children: <Widget>[
+        _buildLayoutPreview(palette),
         _labeledChoice<double>(
           ReaderStrings.lineHeight,
           const <double>[1.5, 1.8, 2.1],
@@ -277,7 +278,7 @@ extension _ReaderSettingsSubpageSections on _ReaderSettingsSheetState {
   }
 
   Widget _subpage({required Widget header, required List<Widget> children}) {
-    return Scrollbar(
+    return MotionScrollbar(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
         child: Align(
@@ -386,11 +387,11 @@ extension _ReaderSettingsSubpageSections on _ReaderSettingsSheetState {
     required ValueChanged<bool> onChanged,
   }) {
     final ReaderPalette palette = widget.palette;
-    return Material(
+    return MotionMaterial(
       type: MaterialType.transparency,
       borderRadius: BorderRadius.circular(ReaderSettingsTokens.smallRadius),
       clipBehavior: Clip.antiAlias,
-      child: SwitchListTile(
+      child: MotionSwitchListTile(
         // Keep the switch rows on the same 48dp rhythm as the segmented
         // controls above. The previous dense tile compressed the rows while the
         // control itself kept its full size, which made the right edge feel
@@ -410,7 +411,7 @@ extension _ReaderSettingsSubpageSections on _ReaderSettingsSheetState {
         onChanged: onChanged,
         activeThumbColor: palette.panel,
         activeTrackColor: palette.accent,
-        inactiveThumbColor: palette.panel,
+        inactiveThumbColor: Color.lerp(palette.panel, palette.text, .65),
         inactiveTrackColor: ReaderSettingsTokens.mutedControl(palette),
         trackOutlineColor: WidgetStatePropertyAll<Color?>(palette.divider),
         shape: RoundedRectangleBorder(

@@ -5,30 +5,48 @@
 /// lifetimes. It retains no media URL, request header, cookie or Runtime state.
 /// Shelf launches discard their placeholder catalog before player setup.
 /// Playback failures also dismiss the entry cover so retry remains reachable.
+/// Native hardware policy, sampled once per setup, selects compatible Android
+/// video output independently of the TV layout setting.
+/// User decoder/output overrides are also sampled once; rebuilds never replace
+/// the live player's native configuration.
+/// Covered routes cannot reclaim the companion binding from a newer player.
+/// Download tasks outlive this route. Offline playback keeps a file lease until
+/// its route has been removed.
 library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mg_read_video_player/mg_read_video_player.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 import 'package:mg_read/app/app_startup.dart';
+import 'package:mg_read/app/app_navigation_activity.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/core/diagnostics/diagnostics.dart';
+import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
 import 'package:mg_read/features/media/application/source_audio_playback_service.dart';
+import 'package:mg_read/features/media/application/source_video_cache.dart';
 import 'package:mg_read/features/media/application/source_video_data_source.dart';
 import 'package:mg_read/features/media/application/source_video_audio_session_controller.dart';
 import 'package:mg_read/features/media/application/source_video_fullscreen_controller.dart';
 import 'package:mg_read/features/media/application/source_video_playback_platform_controller.dart';
+import 'package:mg_read/features/media/application/source_video_preferences.dart';
 import 'package:mg_read/features/media/application/transient_source_video_playback_state_store.dart';
 import 'package:mg_read/features/media/presentation/media_entry_cover.dart';
+import 'package:mg_read/features/media/presentation/source_video_downloads_page.dart';
 import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
 import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/platform/platform_capabilities.dart';
+import 'package:mg_read/features/lan_sync/application/device_identity_store.dart';
+import 'package:mg_read/features/tv_companion/application/companion_media_host.dart';
+import 'package:mg_read/features/tv_companion/domain/companion_models.dart';
+import 'package:mg_read/features/tv_companion/presentation/video_play_on_tv_action.dart';
 
 /// Opens one selected neutral video group/episode in the video player.
 Future<void> openTransientSourceVideoPlayer(
@@ -38,6 +56,10 @@ Future<void> openTransientSourceVideoPlayer(
   required PluginChaptersResult firstCatalogPage,
   required PluginChapterSummary chapter,
   String? libraryItemId,
+  String? initialGroupId,
+  Duration? initialPosition,
+  String? playbackSessionId,
+  String? controllerDeviceId,
 }) async {
   if (!platformCapabilities.supportsVideoPlayback) {
     if (context.mounted) {
@@ -45,10 +67,21 @@ Future<void> openTransientSourceVideoPlayer(
     }
     return;
   }
-  final group = firstCatalogPage.groups.cast<PluginMediaGroup?>().firstWhere(
-    (candidate) => candidate?.episodes.any((episode) => episode.id == chapter.id) ?? false,
-    orElse: () => null,
-  );
+  if (!context.mounted || !navigator.mounted) return;
+  final groups = firstCatalogPage.groups;
+  final explicitlySelected = initialGroupId == null
+      ? null
+      : groups.where((group) => group.id == initialGroupId && group.episodes.any((episode) => episode.id == chapter.id)).firstOrNull;
+  final identicalMatches = groups.where((group) => group.episodes.any((episode) => identical(episode, chapter))).toList();
+  final idMatches = groups.where((group) => group.episodes.any((episode) => episode.id == chapter.id)).toList();
+  final group =
+      explicitlySelected ??
+      (identicalMatches.length == 1
+          ? identicalMatches.single
+          : idMatches.length == 1
+          ? idMatches.single
+          : null);
+  if (group == null && idMatches.length > 1) throw StateError('ambiguous_video_group');
   final container = ProviderScope.containerOf(context, listen: false);
   final diagnostics = container.read(diagnosticsManagerProvider);
   final startupSession = VideoStartupSession(diagnostics.idGenerator.nextId('video_startup'));
@@ -60,14 +93,18 @@ Future<void> openTransientSourceVideoPlayer(
   }
   return navigator.push<void>(
     MaterialPageRoute<void>(
-      builder: (_) => _SourceVideoPlayerDestination(
+      settings: const RouteSettings(name: appContentSessionRouteName),
+      builder: (_) => SourceVideoPlayerDestination(
         container: container,
         navigator: navigator,
         detail: detail,
         initialCatalog: firstCatalogPage,
-        initialGroupId: group?.id ?? 'default',
+        initialGroupId: group?.id ?? initialGroupId ?? 'default',
         initialEpisodeId: chapter.id,
         libraryItemId: libraryItemId,
+        initialPosition: initialPosition,
+        playbackSessionId: playbackSessionId ?? diagnostics.idGenerator.nextId('video_session'),
+        controllerDeviceId: controllerDeviceId,
         playbackGate: audioStop,
         startupSession: startupSession,
         diagnostics: diagnostics,
@@ -76,8 +113,9 @@ Future<void> openTransientSourceVideoPlayer(
   );
 }
 
-final class _SourceVideoPlayerDestination extends StatefulWidget {
-  const _SourceVideoPlayerDestination({
+final class SourceVideoPlayerDestination extends StatefulWidget {
+  const SourceVideoPlayerDestination({
+    super.key,
     required this.container,
     required this.navigator,
     required this.detail,
@@ -85,9 +123,20 @@ final class _SourceVideoPlayerDestination extends StatefulWidget {
     required this.initialGroupId,
     required this.initialEpisodeId,
     required this.libraryItemId,
+    required this.initialPosition,
+    required this.playbackSessionId,
+    required this.controllerDeviceId,
     required this.playbackGate,
     required this.startupSession,
     required this.diagnostics,
+    this.initialSetup,
+    this.preparedSession,
+    this.activeCompleter,
+    this.autoPlay = true,
+    this.deferPlatformActivation = false,
+    this.beforePlaybackActivation,
+    this.ensurePlaybackActivationCurrent,
+    this.stateCompleter,
   });
 
   final ProviderContainer container;
@@ -97,43 +146,78 @@ final class _SourceVideoPlayerDestination extends StatefulWidget {
   final String initialGroupId;
   final String initialEpisodeId;
   final String? libraryItemId;
+  final Duration? initialPosition;
+  final String playbackSessionId;
+  final String? controllerDeviceId;
+  final SourceVideoPlayerSetup? initialSetup;
+  final VideoPreparedSession? preparedSession;
+  final Completer<void>? activeCompleter;
+  final bool autoPlay;
+  final bool deferPlatformActivation;
+  final Future<void> Function()? beforePlaybackActivation;
+  final VoidCallback? ensurePlaybackActivationCurrent;
+  final Completer<SourceVideoPlayerDestinationState>? stateCompleter;
   final Future<void> playbackGate;
   final VideoStartupSession startupSession;
   final DiagnosticsManager diagnostics;
 
   @override
-  State<_SourceVideoPlayerDestination> createState() => _SourceVideoPlayerDestinationState();
+  State<SourceVideoPlayerDestination> createState() => SourceVideoPlayerDestinationState();
 }
 
-final class _SourceVideoPlayerDestinationState extends State<_SourceVideoPlayerDestination> {
-  late final SourceVideoFullscreenController _fullscreenController;
-  late final SourceVideoPlaybackPlatformController _playbackPlatformController;
-  late final SourceVideoAudioSessionController _audioSessionController;
+final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDestination> {
+  late SourceVideoFullscreenController _fullscreenController;
+  late SourceVideoPlaybackPlatformController _playbackPlatformController;
+  late SourceVideoAudioSessionController _audioSessionController;
   late final VideoPlayerController _playerController;
   late final Future<void> _windowModeReady;
-  _VideoPlayerSetup? _setup;
+  SourceVideoPlayerSetup? _setup;
   Object? _setupFailure;
   bool _firstFramePresented = false;
+  bool _registeredWithCompanion = false;
+  bool _preparedPlaybackStarted = false;
+  final Completer<void> _closedCompleter = Completer<void>();
   int _generation = 0;
+
+  Future<Uri?> _findCachedEpisode(String contentId, String groupId, String episodeId) => widget.container
+      .read(sourceVideoCacheProvider)
+      .findPlaybackUri((pluginId: widget.detail.pluginId, contentId: contentId, groupId: groupId, episodeId: episodeId));
 
   @override
   void initState() {
     super.initState();
-    _fullscreenController = SourceVideoFullscreenController();
+    _fullscreenController = SourceVideoFullscreenController(tvMode: widget.container.read(appSettingsProvider).get(AppSettingKeys.tvMode));
     _playbackPlatformController = SourceVideoPlaybackPlatformController();
     _playerController = VideoPlayerController();
     _audioSessionController = SourceVideoAudioSessionController(onPauseRequested: _pauseForSystemInterruption);
+    if (widget.stateCompleter case final completer?) {
+      if (!completer.isCompleted) completer.complete(this);
+    }
     // OHOS may recreate the Flutter window surface while applying the
     // portrait video window mode. Do not create/register an AVPlayer texture
     // until that transition has completed; otherwise the texture can be bound
     // to the old producer surface and the engine keeps failing SurfaceFrame
     // submission for the rest of the route lifetime.
-    _windowModeReady = _fullscreenController.activate();
+    _windowModeReady = widget.deferPlatformActivation ? Future<void>.value() : _fullscreenController.activate();
     _recordStartupEvent(
       widget.diagnostics,
       widget.startupSession.mark(VideoStartupPhase.routePresented, state: VideoStartupState.completed),
     );
-    unawaited(_prepare());
+    _playerController.addListener(_completeActivationIfReady);
+    final initialSetup = widget.initialSetup;
+    if (initialSetup != null) {
+      _setup = initialSetup;
+      _completeActivationIfReady();
+    } else {
+      unawaited(_prepare());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final setup = _setup;
+    if (setup != null) _registerCompanionMedia(setup);
   }
 
   Future<void> _prepare() async {
@@ -145,36 +229,175 @@ final class _SourceVideoPlayerDestinationState extends State<_SourceVideoPlayerD
     });
     try {
       await _windowModeReady;
-      final libraryFuture = widget.libraryItemId == null ? null : widget.container.read(appStartupControllerProvider).contentLibrary;
+      if (!mounted || generation != _generation) return;
+      final libraryFuture = widget.container.read(appStartupControllerProvider).contentLibrary;
       final itemId = widget.libraryItemId == null ? null : LibraryItemId(widget.libraryItemId!);
       final proxyUri = widget.container.read(configuredFlutterNetworkProxyManagerProvider).playerProxyUriFor(NetworkProxyTraffic.video);
+      final preferAndroidSurface = await readSourceVideoDirectSurfacePreference();
+      final videoPreferences = SourceVideoPreferences.fromSettings(widget.container.read(appSettingsProvider));
       if (!mounted || generation != _generation) return;
-      setState(
-        () => _setup = _VideoPlayerSetup(
-          dataSource: SourceVideoDataSource(
-            gateway: widget.container.read(sourceContentGatewayProvider),
-            pluginId: widget.detail.pluginId,
-            decodeSourceResource: (url) =>
-                widget.container.read(pluginRuntimeFacadeProvider).invoke(SourceResourceDecodeInvocation(url: url)),
-            initialDetail: widget.detail,
-            // Shelf entry data may contain only the stable launch placeholder.
-            // Force the player to resolve the real source catalog in that case.
-            initialCatalog: widget.libraryItemId == null ? widget.initialCatalog : null,
-            playbackGate: widget.playbackGate,
-          ),
-          stateStore: TransientSourceVideoPlaybackStateStore(
-            contentId: widget.detail.summary.id,
-            initialGroupId: widget.initialGroupId,
-            initialEpisodeId: widget.initialEpisodeId,
-            libraryFuture: libraryFuture,
-            libraryItemId: itemId,
-          ),
-          proxyUri: proxyUri,
+      final sources = await widget.container.read(sourceContentGatewayProvider).listSources();
+      final pluginVersion = sources.where((source) => source.id == widget.detail.pluginId).firstOrNull?.pluginVersion ?? 'unknown';
+      final identityFuture = widget.container
+          .read(deviceIdentityStoreProvider)
+          .loadOrCreateIdentity()
+          .then((identity) => identity.deviceId);
+      final library = await libraryFuture;
+      final privateContent = itemId == null ? false : (await library.getLibraryItem(itemId))?.visibility == LibraryVisibility.private;
+      if (!mounted || generation != _generation) return;
+      final setup = SourceVideoPlayerSetup(
+        dataSource: SourceVideoDataSource(
+          gateway: widget.container.read(sourceContentGatewayProvider),
+          pluginId: widget.detail.pluginId,
+          decodeSourceResource: (url) =>
+              widget.container.read(pluginRuntimeFacadeProvider).invoke(SourceResourceDecodeInvocation(url: url)),
+          initialDetail: widget.detail,
+          // Shelf entry data may contain only the stable launch placeholder.
+          // Force the player to resolve the real source catalog in that case.
+          initialCatalog: widget.libraryItemId == null ? widget.initialCatalog : null,
+          playbackGate: widget.playbackGate,
+          findCachedEpisode: privateContent ? null : _findCachedEpisode,
+          adFilterEnabled: videoPreferences.adFilterEnabled,
         ),
+        stateStore: TransientSourceVideoPlaybackStateStore(
+          contentId: widget.detail.summary.id,
+          initialGroupId: widget.initialGroupId,
+          initialEpisodeId: widget.initialEpisodeId,
+          libraryFuture: libraryFuture,
+          libraryItemId: itemId,
+          initialPosition: widget.initialPosition,
+          pluginId: widget.detail.pluginId,
+          pluginVersion: pluginVersion,
+          title: widget.detail.summary.title,
+          originDeviceIdFuture: identityFuture,
+          playbackSessionId: widget.playbackSessionId,
+          controllerDeviceId: widget.controllerDeviceId,
+          privateContent: privateContent,
+        ),
+        proxyUri: proxyUri,
+        preferAndroidSurface: preferAndroidSurface,
+        preferences: videoPreferences,
+        pluginVersion: pluginVersion,
+        privateContent: privateContent,
+        canSystemVolume: await _canControlSystemVolume(),
       );
+      setState(() => _setup = setup);
+      _registerCompanionMedia(setup);
+      _completeActivationIfReady();
     } on Object catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() => _setupFailure = error);
+    }
+  }
+
+  void _registerCompanionMedia(SourceVideoPlayerSetup setup) {
+    if (!mounted) return;
+    final host = widget.container.read(companionMediaHostProvider);
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    if (_registeredWithCompanion && host.active?.owner == this && host.active?.route == route) return;
+    _registeredWithCompanion = true;
+    host.register(
+      CompanionMediaBinding(
+        owner: this,
+        controller: _playerController,
+        content: CompanionContentRef(
+          pluginId: setup.dataSource.pluginId,
+          pluginVersion: setup.pluginVersion,
+          contentId: widget.detail.summary.id,
+          title: widget.detail.summary.title,
+          groupId: widget.initialGroupId,
+          episodeId: widget.initialEpisodeId,
+        ),
+        sessionId: widget.playbackSessionId,
+        systemVolumeRead: _playbackPlatformController.readSystemVolume,
+        systemVolumeWrite: _playbackPlatformController.setSystemVolume,
+        canSystemVolume: setup.canSystemVolume,
+        privateContent: setup.privateContent,
+        onSaveFailure: () => setup.stateStore.saveFailure,
+        route: route,
+      ),
+    );
+  }
+
+  void _completeActivationIfReady() {
+    final snapshot = _playerController.snapshot;
+    if (widget.preparedSession != null && widget.deferPlatformActivation && snapshot.firstFrameReady && !_preparedPlaybackStarted) {
+      _preparedPlaybackStarted = true;
+      unawaited(_activatePreparedPlayback());
+    }
+    final completer = widget.activeCompleter;
+    if (completer == null || completer.isCompleted) return;
+    if (snapshot.failure != null) {
+      _presentPlayer();
+      completer.completeError(StateError(snapshot.failure?.code ?? 'player_failed'));
+      return;
+    }
+    if (snapshot.firstFrameReady && snapshot.playing) {
+      _presentPlayer();
+      completer.complete();
+    }
+  }
+
+  Future<void> _activatePreparedPlayback() async {
+    try {
+      widget.ensurePlaybackActivationCurrent?.call();
+      await widget.beforePlaybackActivation?.call();
+      widget.ensurePlaybackActivationCurrent?.call();
+      if (!mounted) return;
+      await _fullscreenController.activate();
+      widget.ensurePlaybackActivationCurrent?.call();
+      if (!mounted) return;
+      await _playbackPlatformController.setPlaybackActive(true);
+      widget.ensurePlaybackActivationCurrent?.call();
+      if (!mounted) return;
+      await _audioSessionController.setPlaybackActive(true);
+      widget.ensurePlaybackActivationCurrent?.call();
+      if (!mounted) return;
+      await _playerController.play();
+      try {
+        widget.ensurePlaybackActivationCurrent?.call();
+      } on Object {
+        await _playerController.pause();
+        rethrow;
+      }
+    } on Object catch (error) {
+      final completer = widget.activeCompleter;
+      if (completer != null && !completer.isCompleted) completer.completeError(error);
+    }
+  }
+
+  bool get isCurrentRoute => ModalRoute.of(context)?.isCurrent == true;
+  Route<dynamic>? get modalRoute => ModalRoute.of(context);
+  Future<void> get closedFuture => _closedCompleter.future;
+
+  Future<void> relinquishPlatformSession() async {
+    await Future.wait<void>(<Future<void>>[
+      _fullscreenController.restoreAndClose(),
+      _playbackPlatformController.restoreAndClose(),
+      _audioSessionController.restoreAndClose(),
+    ], eagerError: false);
+  }
+
+  Future<void> reclaimPlatformSession() async {
+    if (!mounted) return;
+    _fullscreenController = SourceVideoFullscreenController(tvMode: widget.container.read(appSettingsProvider).get(AppSettingKeys.tvMode));
+    _playbackPlatformController = SourceVideoPlaybackPlatformController();
+    _audioSessionController = SourceVideoAudioSessionController(onPauseRequested: _pauseForSystemInterruption);
+    await _fullscreenController.activate();
+    await _playbackPlatformController.setPlaybackActive(_playerController.snapshot.playing);
+    await _audioSessionController.setPlaybackActive(_playerController.snapshot.playing);
+  }
+
+  Future<bool> _canControlSystemVolume() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      final fixed = await const MethodChannel(
+        'mgread/media_system_volume',
+      ).invokeMethod<bool>('isSystemVolumeFixed').timeout(const Duration(seconds: 2));
+      return fixed == false;
+    } on Object {
+      return false;
     }
   }
 
@@ -189,6 +412,45 @@ final class _SourceVideoPlayerDestinationState extends State<_SourceVideoPlayerD
   Future<void> _pauseForSystemInterruption() async {
     if (!mounted || !_playerController.snapshot.playing) return;
     await _playerController.pause();
+  }
+
+  Future<void> _showDownloadActions(SourceVideoPlayerSetup setup) async {
+    final snapshot = _playerController.snapshot;
+    final groupId = snapshot.activeGroupId;
+    final episodeId = snapshot.activeEpisodeId;
+    if (groupId == null || episodeId == null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('请先选择要下载的集数。')));
+      return;
+    }
+    final episode = snapshot.groups
+        .where((group) => group.id == groupId)
+        .firstOrNull
+        ?.episodes
+        .where((item) => item.id == episodeId)
+        .firstOrNull;
+    final detail = widget.detail;
+    final contentId = snapshot.contentId;
+    final source = SourceVideoDataSource(
+      gateway: setup.dataSource.gateway,
+      pluginId: detail.pluginId,
+      initialDetail: setup.dataSource.initialDetail,
+      initialCatalog: setup.dataSource.initialCatalog,
+      adFilterEnabled: setup.preferences.adFilterEnabled,
+    );
+    await showSourceVideoDownloadActions(
+      context,
+      cache: widget.container.read(sourceVideoCacheProvider),
+      key: (pluginId: detail.pluginId, contentId: contentId, groupId: groupId, episodeId: episodeId),
+      title: snapshot.title,
+      episodeTitle: episode?.title ?? episodeId,
+      coverBytes: detail.summary.coverBytes,
+      resolve: () => source.resolveDownloadEpisode(contentId, groupId: groupId, episodeId: episodeId),
+      onPlay: (downloadContext, entry) async {
+        if (!mounted) return;
+        await _playerController.pause();
+        if (downloadContext.mounted) await openCachedSourceVideoPlayer(downloadContext, entry);
+      },
+    );
   }
 
   @override
@@ -217,11 +479,29 @@ final class _SourceVideoPlayerDestinationState extends State<_SourceVideoPlayerD
       presented: _firstFramePresented,
       onExit: _exit,
       child: VideoPlayerView(
+        tvMode: widget.container.read(appSettingsProvider).get(AppSettingKeys.tvMode),
         key: const Key('source-video-player'),
         contentId: widget.detail.summary.id,
         dataSource: setup.dataSource,
         stateStore: setup.stateStore,
         controller: _playerController,
+        topRightAction: setup.privateContent
+            ? null
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  IconButton(
+                    key: const Key('source-video-download'),
+                    tooltip: '下载缓存',
+                    icon: const Icon(Icons.download_rounded, color: Colors.white),
+                    onPressed: () => unawaited(_showDownloadActions(setup)),
+                  ),
+                  const VideoPlayOnTvAction(),
+                ],
+              ),
+        tvAction: setup.privateContent ? null : (label: '下载缓存', icon: Icons.download_rounded, onPressed: () => _showDownloadActions(setup)),
+        preparedSession: widget.preparedSession,
+        autoPlay: widget.autoPlay,
         observer: _VideoEntryObserver(
           delegate: _DismissVideoPlayerObserver(
             widget.navigator,
@@ -230,6 +510,14 @@ final class _SourceVideoPlayerDestinationState extends State<_SourceVideoPlayerD
             _audioSessionController,
           ),
           onPresented: _presentPlayer,
+          onActivationFailure: (failure) {
+            final pending = widget.activeCompleter;
+            if (pending != null && !pending.isCompleted) {
+              pending.completeError(
+                VideoPlayerLoadException(message: failure.message, code: failure.code ?? 'video_activation_failed', location: '激活候选视频'),
+              );
+            }
+          },
           diagnostics: widget.diagnostics,
         ),
         startupSession: widget.startupSession,
@@ -239,8 +527,16 @@ final class _SourceVideoPlayerDestinationState extends State<_SourceVideoPlayerD
         // still preparing instead of pausing it at 25 seconds.
         firstFrameTimeout: platformCapabilities.isOhos ? const Duration(seconds: 90) : const Duration(seconds: 25),
         controlsAutoHideDelay: platformCapabilities.isOhos ? const Duration(seconds: 8) : const Duration(seconds: 3),
-        backendFactory: () =>
-            platformCapabilities.isOhos ? createOhosVideoPlaybackBackend() : createMediaKitVideoPlaybackBackend(proxyUri: setup.proxyUri),
+        backendFactory:
+            setup.backendFactory ??
+            () => platformCapabilities.isOhos
+                ? createOhosVideoPlaybackBackend()
+                : createMediaKitVideoPlaybackBackend(
+                    proxyUri: setup.proxyUri,
+                    preferAndroidSurface: setup.preferAndroidSurface,
+                    decoderMode: setup.preferences.decoderMode,
+                    androidOutputMode: setup.preferences.androidOutputMode,
+                  ),
         supportsBufferedPosition: !platformCapabilities.isOhos || platformCapabilities.supportsOhosVideoBufferedPosition,
         supportsEnhancement: !platformCapabilities.isOhos || platformCapabilities.supportsOhosVideoEnhancement,
         supportsSystemVolume: !platformCapabilities.isOhos || platformCapabilities.supportsOhosSystemVolume,
@@ -251,28 +547,145 @@ final class _SourceVideoPlayerDestinationState extends State<_SourceVideoPlayerD
   @override
   void dispose() {
     _generation++;
-    unawaited(_fullscreenController.restoreAndClose());
-    unawaited(_playbackPlatformController.restoreAndClose());
-    unawaited(_audioSessionController.restoreAndClose());
+    widget.container.read(companionMediaHostProvider).unregister(this);
+    _playerController.removeListener(_completeActivationIfReady);
+    widget.preparedSession?.dispose();
+    unawaited(
+      relinquishPlatformSession().whenComplete(() {
+        if (!_closedCompleter.isCompleted) _closedCompleter.complete();
+      }),
+    );
     _playerController.dispose();
     super.dispose();
   }
 }
 
-final class _VideoPlayerSetup {
-  const _VideoPlayerSetup({required this.dataSource, required this.stateStore, required this.proxyUri});
+/// Opens a completed download without resolving a source catalog or URL.
+Future<void> openCachedSourceVideoPlayer(BuildContext context, SourceVideoCacheEntry entry) async {
+  final container = ProviderScope.containerOf(context, listen: false);
+  final navigator = Navigator.of(context);
+  final settings = container.read(appSettingsProvider);
+  final tvMode = settings.get(AppSettingKeys.tvMode);
+  final preferences = SourceVideoPreferences.fromSettings(settings);
+  final controller = VideoPlayerController();
+  final fullscreen = SourceVideoFullscreenController(tvMode: tvMode);
+  final platform = SourceVideoPlaybackPlatformController();
+  final audio = SourceVideoAudioSessionController(
+    onPauseRequested: () async {
+      if (controller.snapshot.playing) await controller.pause();
+    },
+  );
+  try {
+    await container.read(sourceVideoCacheProvider).withExportFile<void>(entry.key, (file, _, _) async {
+      final preferAndroidSurface = await readSourceVideoDirectSurfacePreference();
+      if (!context.mounted || !navigator.mounted) return;
+      await container.read(sourceAudioPlaybackServiceProvider.notifier).stop();
+      if (!context.mounted || !navigator.mounted) return;
+      await fullscreen.activate();
+      if (!context.mounted || !navigator.mounted) return;
+
+      final source = _CachedVideoDataSource(entry, file.uri);
+      final stateStore = _CachedVideoStateStore();
+      final route = MaterialPageRoute<void>(
+        settings: const RouteSettings(name: appContentSessionRouteName),
+        builder: (_) => VideoPlayerView(
+          contentId: entry.key.contentId,
+          dataSource: source,
+          stateStore: stateStore,
+          controller: controller,
+          observer: _DismissVideoPlayerObserver(navigator, fullscreen, platform, audio),
+          tvMode: tvMode,
+          supportsBufferedPosition: !platformCapabilities.isOhos || platformCapabilities.supportsOhosVideoBufferedPosition,
+          supportsEnhancement: !platformCapabilities.isOhos || platformCapabilities.supportsOhosVideoEnhancement,
+          supportsSystemVolume: !platformCapabilities.isOhos || platformCapabilities.supportsOhosSystemVolume,
+          backendFactory: () => platformCapabilities.isOhos
+              ? createOhosVideoPlaybackBackend()
+              : createMediaKitVideoPlaybackBackend(
+                  preferAndroidSurface: preferAndroidSurface,
+                  decoderMode: preferences.decoderMode,
+                  androidOutputMode: preferences.androidOutputMode,
+                ),
+        ),
+      );
+      await navigator.push(route);
+      await route.completed;
+    });
+  } finally {
+    controller.dispose();
+    await Future.wait<void>([fullscreen.restoreAndClose(), platform.restoreAndClose(), audio.restoreAndClose()]);
+  }
+}
+
+final class _CachedVideoDataSource implements VideoDataSource {
+  const _CachedVideoDataSource(this.entry, this.uri);
+
+  final SourceVideoCacheEntry entry;
+  final Uri uri;
+
+  @override
+  Future<VideoContent> load(String contentId) async => VideoContent(
+    id: contentId,
+    title: entry.title,
+    groups: [
+      VideoEpisodeGroup(
+        id: entry.key.groupId,
+        title: '已缓存',
+        episodes: [
+          VideoEpisode(
+            id: entry.key.episodeId,
+            title: entry.episodeTitle,
+            uri: uri.toString(),
+            resourceType: VideoEpisodeResourceType.cachedFile,
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+final class _CachedVideoStateStore implements VideoPlaybackStateStore {
+  VideoPlaybackProgress? _progress;
+
+  @override
+  Future<VideoPlaybackProgress?> load(String contentId) async => _progress;
+
+  @override
+  Future<void> save(VideoPlaybackProgress progress) async {
+    _progress = progress;
+  }
+}
+
+final class SourceVideoPlayerSetup {
+  const SourceVideoPlayerSetup({
+    required this.dataSource,
+    required this.stateStore,
+    required this.proxyUri,
+    required this.preferAndroidSurface,
+    required this.preferences,
+    required this.pluginVersion,
+    required this.privateContent,
+    required this.canSystemVolume,
+    this.backendFactory,
+  });
 
   final SourceVideoDataSource dataSource;
   final TransientSourceVideoPlaybackStateStore stateStore;
   final Uri? proxyUri;
+  final bool preferAndroidSurface;
+  final SourceVideoPreferences preferences;
+  final String pluginVersion;
+  final bool privateContent;
+  final bool canSystemVolume;
+  final VideoPlaybackBackendFactory? backendFactory;
 }
 
 final class _VideoEntryObserver extends VideoPlayerObserver {
-  const _VideoEntryObserver({required this.delegate, required this.onPresented, required this.diagnostics});
+  const _VideoEntryObserver({required this.delegate, required this.onPresented, required this.diagnostics, this.onActivationFailure});
 
   final VideoPlayerObserver delegate;
   final VoidCallback onPresented;
   final DiagnosticsManager diagnostics;
+  final ValueChanged<VideoPlayerFailure>? onActivationFailure;
 
   @override
   FutureOr<void> onStartupEvent(VideoStartupEvent event) {
@@ -288,6 +701,7 @@ final class _VideoEntryObserver extends VideoPlayerObserver {
 
   @override
   FutureOr<void> onFailure(VideoPlayerFailure failure) {
+    onActivationFailure?.call(failure);
     if (failure.kind == VideoPlayerFailureKind.data || failure.kind == VideoPlayerFailureKind.playback) onPresented();
     return delegate.onFailure(failure);
   }

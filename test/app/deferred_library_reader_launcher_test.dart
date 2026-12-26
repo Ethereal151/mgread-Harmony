@@ -83,6 +83,10 @@ void main() {
     expect((mangaRequest as ComicReaderLaunchRequest).chapterPreloadCount, 4);
     expect(mangaRequest.entryCoverBytes, mangaCoverBytes);
     expect(await launcher.warmLocal(novel.id.value), isA<NovelReaderLaunchRequest>());
+    // Launch only resolves the manifest. The visible tile owns the first network image request.
+    expect(await launcher.warmLocal(manga.id.value), isNull);
+    final page = await mangaRequest.dataSource.loadImageBytes(mangaRequest.bookId, 'chapter-1', 'image-1');
+    expect(page, <int>[9, 8, 7]);
     expect(await launcher.warmLocal(manga.id.value), isA<ComicReaderLaunchRequest>());
   });
 }

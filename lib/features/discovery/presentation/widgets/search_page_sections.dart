@@ -1,4 +1,12 @@
+/// 搜索建议、状态与结果展示；来源和请求生命周期由页面控制器持有。
+/// 搜索过程中保持已展示结果顺序，完成或用户改排序后再统一排序。
+/// 历史关键词由本组件持有横向滚动控制器，保留滑动但不显示滚动条。
+library;
+
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
+import 'package:mg_read/shared/presentation/widgets/horizontal_edge_fade.dart';
+import 'package:mg_read/shared/presentation/motion/app_content_transition.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 import 'package:mg_read/app/app_theme.dart';
@@ -8,6 +16,12 @@ import 'package:mg_read/features/discovery/application/search_page_state.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_view_data.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_content_list_item.dart';
 import 'package:mg_read/shared/presentation/widgets/async_book_cover_loader.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
+import '../widgets/discovery_book_cover.dart';
+import 'tv_discovery_workspace.dart';
+
+part 'search_results_tv.dart';
 
 /// The local interaction-only content above a source search result list.
 class SearchSuggestionSections extends StatelessWidget {
@@ -105,40 +119,43 @@ class _SearchHistoryRowState extends State<_SearchHistoryRow> {
           Text('历史', style: textTheme.titleSmall),
           const SizedBox(width: AppSpacing.compact),
           Expanded(
-            child: Scrollbar(
-              controller: _scrollController,
-              thumbVisibility: true,
-              child: SingleChildScrollView(
-                key: const Key('search-history-scroll'),
-                controller: _scrollController,
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.only(bottom: AppSpacing.unit),
-                child: Row(
-                  children: widget.history.isEmpty
-                      ? <Widget>[Text('暂无历史关键词', style: textTheme.bodySmall?.copyWith(color: tokens.mutedText))]
-                      : widget.history
-                            .map(
-                              (value) => Padding(
-                                padding: const EdgeInsets.only(right: AppSpacing.compact),
-                                child: _SearchHistoryChip(label: value, onPressed: () => widget.onHistorySelected(value)),
-                              ),
-                            )
-                            .toList(growable: false),
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+              child: HorizontalEdgeFade(
+                child: SingleChildScrollView(
+                  key: const Key('search-history-scroll'),
+                  controller: _scrollController,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsetsDirectional.only(bottom: AppSpacing.unit, end: HorizontalEdgeFade.inset),
+                  child: Row(
+                    children: widget.history.isEmpty
+                        ? <Widget>[Text('暂无历史关键词', style: textTheme.bodySmall?.copyWith(color: tokens.mutedText))]
+                        : widget.history
+                              .map(
+                                (value) => Padding(
+                                  padding: const EdgeInsets.only(right: AppSpacing.compact),
+                                  child: _SearchHistoryChip(label: value, onPressed: () => widget.onHistorySelected(value)),
+                                ),
+                              )
+                              .toList(growable: false),
+                  ),
                 ),
               ),
             ),
           ),
-          const SizedBox(width: AppSpacing.unit),
-          IconButton(
-            key: const Key('search-history-clear'),
-            tooltip: '清空搜索历史',
-            onPressed: widget.history.isEmpty ? null : widget.onHistoryCleared,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(
-              width: AppSpacing.searchHistoryChipHeight,
-              height: AppSpacing.searchHistoryChipHeight,
+          const SizedBox(width: AppSpacing.compact),
+          MotionIconButtonSurface(
+            child: IconButton(
+              key: const Key('search-history-clear'),
+              tooltip: '清空搜索历史',
+              onPressed: widget.history.isEmpty ? null : widget.onHistoryCleared,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(
+                width: AppSpacing.searchHistoryChipHeight,
+                height: AppSpacing.searchHistoryChipHeight,
+              ),
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
             ),
-            icon: const Icon(Icons.delete_outline_rounded, size: 20),
           ),
         ],
       ),
@@ -146,7 +163,7 @@ class _SearchHistoryRowState extends State<_SearchHistoryRow> {
   }
 }
 
-class SearchResultsSection extends StatelessWidget {
+class SearchResultsSection extends StatefulWidget {
   const SearchResultsSection({
     required this.result,
     required this.status,
@@ -158,6 +175,8 @@ class SearchResultsSection extends StatelessWidget {
     required this.onContentPressed,
     required this.onRetry,
     required this.onLoadMore,
+    this.hasSources = true,
+    this.onManageSources,
     super.key,
   });
 
@@ -171,13 +190,48 @@ class SearchResultsSection extends StatelessWidget {
   final ValueChanged<AggregatedSearchItem> onContentPressed;
   final VoidCallback onRetry;
   final VoidCallback onLoadMore;
+  final bool hasSources;
+  final VoidCallback? onManageSources;
+
+  @override
+  State<SearchResultsSection> createState() => _SearchResultsSectionState();
+}
+
+class _SearchResultsSectionState extends State<SearchResultsSection> {
+  final List<String> _visibleKeys = <String>[];
+  String? _resultQuery;
+  SearchResultSortOrder? _order;
 
   @override
   Widget build(BuildContext context) {
+    final result = widget.result;
+    return AppContentTransition(
+      child: KeyedSubtree(
+        key: ValueKey(result == null ? 'search-feedback-${widget.status}-${widget.error?.code}' : 'search-results'),
+        child: _buildContent(context),
+      ),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
+    final SearchResultsSection(
+      :result,
+      :status,
+      :query,
+      :error,
+      :sortOrder,
+      :onSortOrderChanged,
+      :isInBookshelf,
+      :onContentPressed,
+      :onRetry,
+      :onLoadMore,
+      :hasSources,
+      :onManageSources,
+    ) = widget;
     final isSearching = status == SearchPageStatus.searching;
     if (result == null) {
       return AnimatedSwitcher(
-        duration: AppMotion.navigationSelection,
+        duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
         switchInCurve: AppMotion.navigationCurve,
         switchOutCurve: AppMotion.navigationReverseCurve,
         transitionBuilder: (child, animation) => FadeTransition(
@@ -196,37 +250,44 @@ class SearchResultsSection extends StatelessWidget {
                 title: status == SearchPageStatus.loadingSources
                     ? '正在准备搜索'
                     : error == null
-                    ? '输入关键词开始搜索'
-                    : _sourceErrorTitle(error!),
+                    ? (hasSources ? '输入关键词开始搜索' : '先添加一个数据源')
+                    : _sourceErrorTitle(error),
                 message: status == SearchPageStatus.loadingSources
                     ? '正在读取可用数据源。'
                     : error == null
-                    ? '数据源接入后，结果会显示在这里。'
-                    : '稳定错误码：${error!.code.wireValue}',
+                    ? (hasSources ? (TvModeScope.isEnabled(context) ? '输入关键词，或选择左侧搜索记录。' : '输入书名、作者，或点选上方关键词。') : '添加并启用数据源后，即可搜索喜欢的内容。')
+                    : '稳定错误码：${error.code.wireValue}',
                 loading: status == SearchPageStatus.loadingSources,
                 onRetry: error == null ? null : onRetry,
+                onManageSources: !hasSources && error == null ? onManageSources : null,
               ),
       );
     }
-    final searchResult = result!;
-    final sortedItems = searchResult.sortedItems(sortOrder);
+    final searchResult = result;
+    final ordered = searchResult.sortedItems(sortOrder);
+    if (_resultQuery != searchResult.query || _order != sortOrder || !isSearching) {
+      _visibleKeys.clear();
+    }
+    _resultQuery = searchResult.query;
+    _order = sortOrder;
+    final byKey = {for (final item in ordered) item.key: item};
+    _visibleKeys.removeWhere((key) => !byKey.containsKey(key));
+    final known = _visibleKeys.toSet();
+    _visibleKeys.addAll(ordered.where((item) => known.add(item.key)).map((item) => item.key));
+    final sortedItems = _visibleKeys.map((key) => byKey[key]!).toList(growable: false);
+    if (TvModeScope.isEnabled(context)) return _TvSearchResults(owner: widget, items: sortedItems);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         const Divider(),
         const SizedBox(height: AppSpacing.comfortable),
-        _ResultHeader(result: searchResult, sortOrder: sortOrder, onSortOrderChanged: onSortOrderChanged),
-        AnimatedSize(
-          duration: AppMotion.navigationSelection,
-          curve: AppMotion.navigationCurve,
-          child: isSearching && searchResult.items.isNotEmpty
-              ? Padding(
-                  padding: const EdgeInsets.only(top: AppSpacing.compact),
-                  child: _RetainedResultsSearchProgress(query: query),
-                )
-              : const SizedBox.shrink(),
+        _ResultHeader(
+          result: searchResult,
+          sortOrder: sortOrder,
+          onSortOrderChanged: onSortOrderChanged,
+          isSearching: isSearching && searchResult.items.isNotEmpty,
         ),
-        if (error != null) ...<Widget>[const SizedBox(height: AppSpacing.compact), _InlineSearchFailure(error: error!, onRetry: onRetry)],
+        if (error != null) ...<Widget>[const SizedBox(height: AppSpacing.compact), _InlineSearchFailure(error: error, onRetry: onRetry)],
         if (searchResult.failedSources.isNotEmpty) ...<Widget>[
           const SizedBox(height: AppSpacing.compact),
           _PartialSearchFailure(result: searchResult, onRetry: onRetry),
@@ -254,6 +315,7 @@ class SearchResultsSection extends StatelessWidget {
             children: <Widget>[
               for (var index = 0; index < sortedItems.length; index++) ...<Widget>[
                 SearchResultTile(
+                  key: ValueKey(sortedItems[index].key),
                   item: sortedItems[index],
                   variant: _coverVariantFor(sortedItems[index].content, index),
                   isInBookshelf: isInBookshelf(sortedItems[index]),
@@ -294,7 +356,11 @@ class _SearchInProgressState extends StatelessWidget {
           child: Center(
             child: Column(
               children: <Widget>[
-                const SizedBox(width: AppSpacing.section, height: AppSpacing.section, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(
+                  width: AppSpacing.section,
+                  height: AppSpacing.section,
+                  child: MotionCircularProgressIndicator(strokeWidth: 2),
+                ),
                 const SizedBox(height: AppSpacing.regular),
                 Text('正在搜索“$query”', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: AppSpacing.unit),
@@ -302,41 +368,6 @@ class _SearchInProgressState extends StatelessWidget {
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RetainedResultsSearchProgress extends StatelessWidget {
-  const _RetainedResultsSearchProgress({required this.query});
-
-  final String query;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = AppThemeTokens.of(context);
-    return Semantics(
-      label: '正在搜索“$query”',
-      liveRegion: true,
-      child: ExcludeSemantics(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                const SizedBox(
-                  width: AppSpacing.comfortable,
-                  height: AppSpacing.comfortable,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: AppSpacing.compact),
-                Text('正在搜索“$query”', style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.unit),
-            const LinearProgressIndicator(),
-          ],
         ),
       ),
     );
@@ -431,7 +462,7 @@ class _SearchHistoryChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
-    return Material(
+    return MotionMaterial(
       color: tokens.mutedSurface,
       borderRadius: AppRadii.control,
       child: InkWell(
@@ -492,10 +523,11 @@ class _HotSearchItem extends StatelessWidget {
 }
 
 class _ResultHeader extends StatelessWidget {
-  const _ResultHeader({required this.result, required this.sortOrder, required this.onSortOrderChanged});
+  const _ResultHeader({required this.result, required this.sortOrder, required this.onSortOrderChanged, required this.isSearching});
   final AggregatedSearchResult result;
   final SearchResultSortOrder sortOrder;
   final ValueChanged<SearchResultSortOrder> onSortOrderChanged;
+  final bool isSearching;
   @override
   Widget build(BuildContext context) {
     final count = result.items.length;
@@ -507,30 +539,39 @@ class _ResultHeader extends StatelessWidget {
           children: <Widget>[
             Text('搜索结果', style: Theme.of(context).textTheme.titleMedium),
             const Spacer(),
-            PopupMenuButton<SearchResultSortOrder>(
-              key: const Key('search-result-sort'),
-              tooltip: '选择搜索结果排序',
-              onSelected: onSortOrderChanged,
-              itemBuilder: (context) => <PopupMenuEntry<SearchResultSortOrder>>[
-                for (final order in SearchResultSortOrder.values)
-                  PopupMenuItem<SearchResultSortOrder>(
-                    value: order,
-                    child: Row(
-                      children: <Widget>[
-                        SizedBox(width: 24, child: order == sortOrder ? const Icon(Icons.check_rounded, size: 18) : null),
-                        Text(order.label),
-                      ],
+            if (isSearching)
+              Text(
+                '搜索中',
+                semanticsLabel: '搜索中，新结果追加在下方',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+              ),
+            MotionPopupMenuSurface(
+              child: PopupMenuButton<SearchResultSortOrder>(
+                popUpAnimationStyle: motionDisabled(context) ? AnimationStyle.noAnimation : null,
+                key: const Key('search-result-sort'),
+                tooltip: '选择搜索结果排序',
+                onSelected: onSortOrderChanged,
+                itemBuilder: (context) => <PopupMenuEntry<SearchResultSortOrder>>[
+                  for (final order in SearchResultSortOrder.values)
+                    PopupMenuItem<SearchResultSortOrder>(
+                      value: order,
+                      child: Row(
+                        children: <Widget>[
+                          SizedBox(width: 24, child: order == sortOrder ? const Icon(Icons.check_rounded, size: 18) : null),
+                          Text(order.label),
+                        ],
+                      ),
                     ),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit, vertical: AppSpacing.unit),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(sortOrder.label, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
+                      Icon(Icons.arrow_drop_down_rounded, color: tokens.mutedText),
+                    ],
                   ),
-              ],
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit, vertical: AppSpacing.unit),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(sortOrder.label, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
-                    Icon(Icons.arrow_drop_down_rounded, color: tokens.mutedText),
-                  ],
                 ),
               ),
             ),
@@ -560,8 +601,8 @@ class _PartialSearchFailure extends StatelessWidget {
   final VoidCallback onRetry;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: Theme.of(context).colorScheme.errorContainer.withValues(alpha: .72),
+  Widget build(BuildContext context) => MotionMaterial(
+    color: AppThemeTokens.of(context).mutedSurface,
     borderRadius: AppRadii.control,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.regular, vertical: AppSpacing.compact),
@@ -580,7 +621,7 @@ class _InlineSearchFailure extends StatelessWidget {
   final AppError error;
   final VoidCallback onRetry;
   @override
-  Widget build(BuildContext context) => Material(
+  Widget build(BuildContext context) => MotionMaterial(
     color: Theme.of(context).colorScheme.errorContainer,
     borderRadius: AppRadii.control,
     child: Padding(
@@ -602,6 +643,7 @@ class _SearchResultMessage extends StatelessWidget {
     required this.message,
     this.loading = false,
     this.onRetry,
+    this.onManageSources,
     super.key,
   });
   final IconData icon;
@@ -609,6 +651,7 @@ class _SearchResultMessage extends StatelessWidget {
   final String message;
   final bool loading;
   final VoidCallback? onRetry;
+  final VoidCallback? onManageSources;
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
@@ -618,7 +661,7 @@ class _SearchResultMessage extends StatelessWidget {
         child: Column(
           children: <Widget>[
             if (loading)
-              const SizedBox(width: AppSpacing.section, height: AppSpacing.section, child: CircularProgressIndicator(strokeWidth: 2))
+              const SizedBox(width: AppSpacing.section, height: AppSpacing.section, child: MotionCircularProgressIndicator(strokeWidth: 2))
             else
               Icon(icon, size: AppSpacing.section, color: tokens.mutedText),
             const SizedBox(height: AppSpacing.regular),
@@ -629,7 +672,14 @@ class _SearchResultMessage extends StatelessWidget {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: tokens.mutedText),
             ),
-            if (onRetry != null) TextButton(onPressed: onRetry, child: const Text('重试')),
+            if (onRetry != null)
+              TvModeScope.isEnabled(context)
+                  ? TvFocusable(onPressed: onRetry, child: const Text('重试'))
+                  : TextButton(onPressed: onRetry, child: const Text('重试')),
+            if (onManageSources != null)
+              TvModeScope.isEnabled(context)
+                  ? TvFocusable(onPressed: onManageSources, child: const Text('添加数据源'))
+                  : TextButton(onPressed: onManageSources, child: const Text('添加数据源')),
           ],
         ),
       ),

@@ -1,6 +1,6 @@
 ---
 name: mgread-source-development
-description: Develop, migrate, repair, retire, audit, or batch-test MgRead real data-source plugins, or evolve their public Source API, discovery, resource, and WebView contracts. Do not use for bookshelf, reader, player UI, or generic plugin management unless a public Source boundary also changes.
+description: Build, migrate, repair, retire, audit or test MgRead 数据源插件 and public Source API, discovery and resource contracts. Use for ctx.webview, browser sessions, 动态正文, 原生点击和输入, hidden/headless WebView, concurrent downloads and prefetch, or Windows WebView2 and Android provider work. Exclude unrelated reader UI, bookshelf, player and plugin management.
 ---
 
 # MgRead 数据源开发
@@ -21,11 +21,15 @@ description: Develop, migrate, repair, retire, audit, or batch-test MgRead real 
 | 设计或执行快速检查、主程序 CLI 实际检查、全链路验收 | [source-testing-workflow.md](references/source-testing-workflow.md) |
 | 修改通用 Source API、资源契约、安装/开发加载或 Runtime 来源生命周期 | [source-plugin-contract.md](references/source-plugin-contract.md) |
 | 修改发现公开类型、Runtime/Facade 解码或 Flutter 宿主渲染 | [discovery-contract.md](references/discovery-contract.md) |
-| 修改 `ctx.webview` 公开 API | [webview-api.md](references/webview-api.md) |
+| 插件要用网页会话、脚本、动态正文、原生点击/输入、无头页面，或修改 `ctx.webview` 公开 API | [webview-api.md](references/webview-api.md) |
+| 设计网页读取流程，排查偶发失败、重入、预存与下载争用，或验证 WebView 插件 | [webview-recipes.md](references/webview-recipes.md) |
 | 修改 Windows/Android WebView provider 或平台状态机 | [webview-host-development.md](references/webview-host-development.md) |
 
 ## 只在命中条件时增加一个参考
 
+- 新建、迁移、修复来源时发现官网要求浏览器会话、页面渲染或用户操作，先按
+  [WebView 选型与实战](references/webview-recipes.md) 区分 HTTP、隐藏读取、原生输入和人工处理。
+  实现时查 [公开接口和可编译示例](references/webview-api.md)。已有可用的静态接口无需引入页面。
 - 需要确认当前网页路由、DOM、选择器、脚本渲染或验证页：
   [real-page-browser-probing.md](references/real-page-browser-probing.md)
 - 需要验证封面、小说正文、漫画页图、音频、视频或 HLS：
@@ -40,8 +44,9 @@ description: Develop, migrate, repair, retire, audit, or batch-test MgRead real 
 
 ## 共同边界
 
-- Node 数据源开发可用 npm，但发布和开发加载的执行代码必须是单个打包 JS；压缩包也只承载该 JS、元数据与图标。
-  所有使用的第三方包在构建时内联，仅 Node.js 内置模块可外置。不得恢复 Runtime npm 依赖管理，
+- 按来源复杂度选择开发方式。简单来源直接写一个可导入的 `.mgplugin.js`，编辑后即可检查和分享；
+  需要拆模块或管理依赖的来源使用完整 JS 项目，发布时将全部第三方依赖打成单个 JS，仅 Node.js 内置模块可外置。
+  压缩包也只承载单个 JS 入口、元数据与图标。不得恢复 Runtime npm 依赖管理，
   不得新增依赖引用扫描、动态导入检查或模块拦截器；完整规则见项目契约参考。
 - 独立原生模式用 `mgread-native-abi`、Rust Runtime 和按平台编译的 DLL/SO；参考 `aisishuwu-native`。
   它与 Node 来源分别验收，原生代码不得通过 JS 或 Node 执行 I/O。
@@ -51,8 +56,9 @@ description: Develop, migrate, repair, retire, audit, or batch-test MgRead real 
   主题、尺寸、导航和交互。不得伪造缺失字段、热门词、简介或线上证据。
 - 普通封面、漫画页图和音视频登记经来源校验的资源描述，由 Runtime 数据面处理。来源专用的图片解码与拼接
   使用代理 URL 和可选 `getResource`；Flutter 请求时 Runtime 再转给来源，具体边界见图片代理参考。音视频仍不进入来源字节回调。
-- 浏览器会话不得让来源读取、记录、导出或手写 Cookie、验证令牌和伪造 UA；需要同 Profile HTTP 时使用
-  当前公开 session API，页面必须执行脚本时才保留最小 WebView 操作。
+- 浏览器会话不得让来源读取、记录、导出或手写 Cookie、验证令牌和伪造 UA。需要同一页面的多步操作使用一次
+  `ctx.webview.withPage`，回调内只用传入的页面执行页面命令，避免排队等待自己。脚本可用于定位、滚动和读取，
+  点击、编辑、按键使用公开原生操作。前台验证交给用户，后台不弹窗、不抢占可见页面。
 - 本技能中“快速检查”仅指仓库固定 Node 直接调用 `mgread-source-test.mjs`；“实际检查”仅指当前真实
   MgRead 主程序 EXE 的 `--source-check` / `--source-check-all` CLI。不得用 Node、`flutter test`、mock、Runtime 私有端口
   或单独构建成功冒充实际检查。视频来源的实际检查还必须出现 `playback.video`，由生产 MediaKit 表面取得首帧并

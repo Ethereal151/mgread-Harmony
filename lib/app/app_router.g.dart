@@ -14,6 +14,8 @@ List<RouteBase> get $appRoutes => [
   $discoveryRoute,
   $profileRoute,
   $readerRoute,
+  $localImportRoute,
+  $localDocumentDetailRoute,
 ];
 
 RouteBase get $libraryRoute => GoRouteData.$route(path: '/', hasOverriddenOnExit: false, factory: $LibraryRoute._fromState);
@@ -138,7 +140,6 @@ RouteBase get $profileRoute => GoRouteData.$route(
       routes: [GoRouteData.$route(path: ':itemId', hasOverriddenOnExit: false, factory: $AboutItemRoute._fromState)],
     ),
     GoRouteData.$route(path: 'feedback', hasOverriddenOnExit: false, factory: $FeedbackRoute._fromState),
-    GoRouteData.$route(path: 'notifications', hasOverriddenOnExit: false, factory: $NotificationsRoute._fromState),
     GoRouteData.$route(path: 'plugins', hasOverriddenOnExit: false, factory: $PluginCenterRoute._fromState),
     GoRouteData.$route(path: 'plugins/status', hasOverriddenOnExit: false, factory: $PluginRuntimeHealthRoute._fromState),
     GoRouteData.$route(path: 'plugins/verify', hasOverriddenOnExit: false, factory: $PluginSourceVerificationRoute._fromState),
@@ -233,25 +234,6 @@ mixin $FeedbackRoute on GoRouteData {
 
   @override
   String get location => GoRouteData.$location('/profile/feedback');
-
-  @override
-  void go(BuildContext context) => context.go(location);
-
-  @override
-  Future<T?> push<T>(BuildContext context) => context.push<T>(location);
-
-  @override
-  void pushReplacement(BuildContext context) => context.pushReplacement(location);
-
-  @override
-  void replace(BuildContext context) => context.replace(location);
-}
-
-mixin $NotificationsRoute on GoRouteData {
-  static NotificationsRoute _fromState(GoRouterState state) => const NotificationsRoute();
-
-  @override
-  String get location => GoRouteData.$location('/profile/notifications');
 
   @override
   void go(BuildContext context) => context.go(location);
@@ -436,6 +418,52 @@ mixin $ReaderRoute on GoRouteData {
 
   @override
   String get location => GoRouteData.$location('/reader/${Uri.encodeComponent(_self.bookId)}');
+
+  @override
+  void go(BuildContext context) => context.go(location);
+
+  @override
+  Future<T?> push<T>(BuildContext context) => context.push<T>(location);
+
+  @override
+  void pushReplacement(BuildContext context) => context.pushReplacement(location);
+
+  @override
+  void replace(BuildContext context) => context.replace(location);
+}
+
+RouteBase get $localImportRoute =>
+    GoRouteData.$route(path: '/local-import', hasOverriddenOnExit: false, factory: $LocalImportRoute._fromState);
+
+mixin $LocalImportRoute on GoRouteData {
+  static LocalImportRoute _fromState(GoRouterState state) => const LocalImportRoute();
+
+  @override
+  String get location => GoRouteData.$location('/local-import');
+
+  @override
+  void go(BuildContext context) => context.go(location);
+
+  @override
+  Future<T?> push<T>(BuildContext context) => context.push<T>(location);
+
+  @override
+  void pushReplacement(BuildContext context) => context.pushReplacement(location);
+
+  @override
+  void replace(BuildContext context) => context.replace(location);
+}
+
+RouteBase get $localDocumentDetailRoute =>
+    GoRouteData.$route(path: '/local-document/:itemId', hasOverriddenOnExit: false, factory: $LocalDocumentDetailRoute._fromState);
+
+mixin $LocalDocumentDetailRoute on GoRouteData {
+  static LocalDocumentDetailRoute _fromState(GoRouterState state) => LocalDocumentDetailRoute(itemId: state.pathParameters['itemId']!);
+
+  LocalDocumentDetailRoute get _self => this as LocalDocumentDetailRoute;
+
+  @override
+  String get location => GoRouteData.$location('/local-document/${Uri.encodeComponent(_self.itemId)}');
 
   @override
   void go(BuildContext context) => context.go(location);

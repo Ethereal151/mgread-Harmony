@@ -85,7 +85,7 @@ class _VerificationOverview extends StatelessWidget {
           ),
           if (running) ...[
             const SizedBox(height: AppSpacing.comfortable),
-            LinearProgressIndicator(value: total == 0 || stopping ? null : completed / total),
+            MotionLinearProgressIndicator(value: total == 0 || stopping ? null : completed / total),
           ],
           if (results.isNotEmpty) ...[
             const SizedBox(height: AppSpacing.comfortable),
@@ -141,7 +141,7 @@ class _SourceResultCard extends StatelessWidget {
         borderRadius: AppRadii.detailCard,
         border: Border.all(color: tokens.divider),
       ),
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: ExpansionTile(
           key: ValueKey('${source.pluginId}-$active'),
@@ -194,7 +194,7 @@ class _SourceResultCard extends StatelessWidget {
                 padding: const EdgeInsets.only(top: AppSpacing.regular),
                 child: Row(
                   children: [
-                    const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    const SizedBox(width: 16, height: 16, child: MotionCircularProgressIndicator(strokeWidth: 2)),
                     const SizedBox(width: AppSpacing.regular),
                     Expanded(child: Text(activeStage == 'next' ? '准备下一阶段…' : '${_stageLabel(activeStage!)}…')),
                   ],
@@ -221,6 +221,7 @@ String _stageCodeLabel(String code) => switch (code) {
   'resource_unreachable' => '资源无法访问',
   'chapters_truncated' => '返回的目录数量不足',
   'discovery_empty' => '发现页未返回可检测内容',
+  'source_input_required' => '该来源需要先输入作品链接或搜索词',
   'search_empty' => '搜索未返回内容',
   'content_interaction_required' || 'interaction_required' => '需要登录、验证或其他人工操作',
   _ => code,

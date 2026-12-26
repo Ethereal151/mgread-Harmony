@@ -167,7 +167,9 @@ extension _TextReaderComments on _TextReaderViewState {
     required bool hasParagraphComments,
     required bool hasChapterComments,
   }) {
+    final overrides = _textOverrides;
     if (identical(_verticalExtentContent, _content) &&
+        _verticalTextOverrides == overrides &&
         _verticalExtentPreferences == _preferences &&
         _verticalExtentTextScaler == _textScaler &&
         _verticalExtentTextDirection == textDirection &&
@@ -178,6 +180,7 @@ extension _TextReaderComments on _TextReaderViewState {
       return;
     }
     _verticalExtentContent = _content;
+    _verticalTextOverrides = overrides;
     _verticalExtentPreferences = _preferences;
     _verticalExtentTextScaler = _textScaler;
     _verticalExtentTextDirection = textDirection;
@@ -192,14 +195,25 @@ extension _TextReaderComments on _TextReaderViewState {
     if (cached != null) return cached;
     final TextChapterContent content = _verticalExtentContent!;
     late final double extent;
+    final layout = ReaderTextLayout(
+      width: _verticalExtentWidth,
+      style: index == 0 ? _titleTextStyle : _bodyTextStyle,
+      direction: _verticalExtentTextDirection!,
+      scaler: _verticalExtentTextScaler!,
+    );
     if (index == 0) {
-      extent = _measureVerticalText(content.title, _titleTextStyle) + 28;
+      extent = layout.height(content.title) + 28;
     } else if (index <= content.paragraphs.length) {
-      final String text = _indented(content.paragraphs[index - 1].text);
+      final comment = _verticalExtentHasParagraphComments
+          ? _paragraphCommentExtent
+          : 0.0;
       extent =
-          (_verticalExtentHasParagraphComments
-              ? _measureVerticalTextWithTrailing(text, _bodyTextStyle)
-              : _measureVerticalText(text, _bodyTextStyle)) +
+          layout.height(
+            content.paragraphs[index - 1].text,
+            firstLineIndent: _preferences.firstLineIndent,
+            trailingWidth: comment,
+            trailingHeight: comment,
+          ) +
           _preferences.paragraphSpacing;
     } else if (_verticalExtentHasChapterComments &&
         index == content.paragraphs.length + 1) {
@@ -209,42 +223,6 @@ extension _TextReaderComments on _TextReaderViewState {
     }
     _verticalItemExtents[index] = extent;
     return extent;
-  }
-
-  double _measureVerticalText(String text, TextStyle style) {
-    final TextPainter painter = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: _verticalExtentTextDirection,
-      textScaler: _verticalExtentTextScaler ?? TextScaler.noScaling,
-    )..layout(maxWidth: _verticalExtentWidth);
-    return painter.height;
-  }
-
-  double _measureVerticalTextWithTrailing(String text, TextStyle style) {
-    final TextPainter painter =
-        TextPainter(
-          text: TextSpan(
-            style: style,
-            children: <InlineSpan>[
-              TextSpan(text: text),
-              const WidgetSpan(
-                alignment: PlaceholderAlignment.middle,
-                child: SizedBox.square(
-                  dimension: _TextReaderViewState._inlineCommentHitSize,
-                ),
-              ),
-            ],
-          ),
-          textDirection: _verticalExtentTextDirection,
-          textScaler: _verticalExtentTextScaler ?? TextScaler.noScaling,
-        )..setPlaceholderDimensions(const <PlaceholderDimensions>[
-          PlaceholderDimensions(
-            size: Size.square(_TextReaderViewState._inlineCommentHitSize),
-            alignment: PlaceholderAlignment.middle,
-          ),
-        ]);
-    painter.layout(maxWidth: _verticalExtentWidth);
-    return painter.height;
   }
 
   GlobalKey _paragraphKey(String paragraphId) {
@@ -448,7 +426,7 @@ extension _TextReaderComments on _TextReaderViewState {
     final VoidCallback action = failed
         ? () => unawaited(_refreshCommentSummaries())
         : onPressed;
-    return Tooltip(
+    return MotionTooltip(
       message: semanticsLabel,
       excludeFromSemantics: true,
       child: Semantics(
@@ -458,61 +436,63 @@ extension _TextReaderComments on _TextReaderViewState {
         onTap: loading ? null : action,
         child: SizedBox.square(
           dimension: _TextReaderViewState._inlineCommentHitSize,
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: loading ? null : action,
-              child: Center(
-                child: Container(
-                  width: _TextReaderViewState._inlineCommentVisualSize,
-                  height: _TextReaderViewState._inlineCommentVisualSize,
-                  decoration: BoxDecoration(
-                    color: _palette.accent.withValues(alpha: .1),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Center(
-                    child: loading
-                        ? SizedBox.square(
-                            dimension: 12,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.5,
+          child: ReaderControlInk(
+            visualWidth: _TextReaderViewState._inlineCommentVisualSize,
+            visualHeight: _TextReaderViewState._inlineCommentVisualSize,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(10)),
+            ),
+            onTap: loading ? null : action,
+            background: DecoratedBox(
+              decoration: BoxDecoration(
+                color: _palette.accent.withValues(alpha: .1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: Center(
+              child: SizedBox.square(
+                dimension: _TextReaderViewState._inlineCommentVisualSize,
+                child: Center(
+                  child: loading
+                      ? SizedBox.square(
+                          dimension: 12,
+                          child: MotionCircularProgressIndicator(
+                            strokeWidth: 1.5,
+                            color: _palette.accent,
+                          ),
+                        )
+                      : failed
+                      ? Icon(
+                          Icons.refresh_rounded,
+                          size: 15,
+                          color: _palette.accent,
+                        )
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.chat_bubble_outline_rounded,
+                              size: 11,
                               color: _palette.accent,
                             ),
-                          )
-                        : failed
-                        ? Icon(
-                            Icons.refresh_rounded,
-                            size: 15,
-                            color: _palette.accent,
-                          )
-                        : Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(
-                                Icons.chat_bubble_outline_rounded,
-                                size: 11,
-                                color: _palette.accent,
-                              ),
-                              const SizedBox(width: 2),
-                              Flexible(
-                                child: Text(
-                                  ReaderCommentStrings.compactCount(
-                                    summary.total,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.clip,
-                                  style: TextStyle(
-                                    color: _palette.accent,
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1,
-                                  ),
+                            const SizedBox(width: 2),
+                            Flexible(
+                              child: Text(
+                                ReaderCommentStrings.compactCount(
+                                  summary.total,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.clip,
+                                style: TextStyle(
+                                  color: _palette.accent,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1,
                                 ),
                               ),
-                            ],
-                          ),
-                  ),
+                            ),
+                          ],
+                        ),
                 ),
               ),
             ),
@@ -529,7 +509,7 @@ extension _TextReaderComments on _TextReaderViewState {
     final ReaderCommentSummary summary = _commentSummary(target);
     return SizedBox(
       height: 168,
-      child: Material(
+      child: MotionMaterial(
         color: _palette.panel.withValues(alpha: .82),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),

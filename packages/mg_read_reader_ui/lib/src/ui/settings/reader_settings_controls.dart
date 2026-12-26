@@ -1,7 +1,9 @@
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../api/models.dart';
+import '../reader_control_ink.dart';
 import '../reader_strings.dart';
 import '../reader_theme.dart';
 import 'reader_settings_tokens.dart';
@@ -148,53 +150,34 @@ class ReaderSettingsCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(
+        Radius.circular(ReaderSettingsTokens.controlRadius),
+      ),
+    );
     final Widget result = SizedBox(
       height: ReaderSettingsTokens.touchTarget,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(
-          ReaderSettingsTokens.controlRadius + 4,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(
-            ReaderSettingsTokens.controlRadius + 4,
+      child: ReaderControlInk(
+        visualHeight: ReaderSettingsTokens.controlHeight,
+        shape: shape,
+        onTap: onTap,
+        background: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: selected
+                ? ReaderSettingsTokens.selectedControl(palette)
+                : ReaderSettingsTokens.mutedControl(palette),
+            shape: shape,
           ),
-          onTap: onTap,
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              Positioned(
-                left: 0,
-                right: 0,
-                top:
-                    (ReaderSettingsTokens.touchTarget -
-                        ReaderSettingsTokens.controlHeight) /
-                    2,
-                height: ReaderSettingsTokens.controlHeight,
-                child: Ink(
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? ReaderSettingsTokens.selectedControl(palette)
-                        : ReaderSettingsTokens.mutedControl(palette),
-                    borderRadius: BorderRadius.circular(
-                      ReaderSettingsTokens.controlRadius,
-                    ),
-                  ),
-                ),
+        ),
+        child: Padding(
+          padding: padding,
+          child: Center(
+            child: DefaultTextStyle.merge(
+              style: const TextStyle(
+                fontSize: ReaderSettingsTokens.controlTextSize,
               ),
-              Padding(
-                padding: padding,
-                child: Center(
-                  child: DefaultTextStyle.merge(
-                    style: const TextStyle(
-                      fontSize: ReaderSettingsTokens.controlTextSize,
-                    ),
-                    child: child,
-                  ),
-                ),
-              ),
-            ],
+              child: child,
+            ),
           ),
         ),
       ),
@@ -230,6 +213,11 @@ class ReaderSettingsSegmentedControl<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const segmentShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(
+        Radius.circular(ReaderSettingsTokens.controlRadius - 2),
+      ),
+    );
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final double itemWidth = ((constraints.maxWidth - 6) / values.length)
@@ -276,50 +264,36 @@ class ReaderSettingsSegmentedControl<T> extends StatelessWidget {
                                   label: labelFor(value),
                                   onTap: () => onSelected(value),
                                   excludeSemantics: true,
-                                  child: Material(
-                                    color: Colors.transparent,
-                                    borderRadius: BorderRadius.circular(
-                                      ReaderSettingsTokens.controlRadius,
-                                    ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(
-                                        ReaderSettingsTokens.controlRadius,
+                                  child: ReaderControlInk(
+                                    visualHeight:
+                                        ReaderSettingsTokens.controlHeight - 4,
+                                    shape: segmentShape,
+                                    onTap: () => onSelected(value),
+                                    background: AnimatedContainer(
+                                      duration:
+                                          ReaderSettingsTokens.effectiveDuration(
+                                            context,
+                                          ),
+                                      decoration: ShapeDecoration(
+                                        color: isSelected
+                                            ? palette.panel
+                                            : Colors.transparent,
+                                        shape: segmentShape,
                                       ),
-                                      onTap: () => onSelected(value),
-                                      child: Center(
-                                        child: AnimatedContainer(
-                                          duration: ReaderSettingsTokens
-                                              .transitionDuration,
-                                          height:
-                                              ReaderSettingsTokens
-                                                  .controlHeight -
-                                              4,
-                                          alignment: Alignment.center,
-                                          decoration: BoxDecoration(
-                                            color: isSelected
-                                                ? palette.panel
-                                                : Colors.transparent,
-                                            borderRadius: BorderRadius.circular(
-                                              ReaderSettingsTokens
-                                                      .controlRadius -
-                                                  2,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            labelFor(value),
-                                            maxLines: 1,
-                                            style: TextStyle(
-                                              fontSize: ReaderSettingsTokens
-                                                  .controlTextSize,
-                                              fontWeight: isSelected
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                              color: isSelected
-                                                  ? palette.text
-                                                  : palette.secondaryText,
-                                            ),
-                                          ),
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        labelFor(value),
+                                        maxLines: 1,
+                                        style: TextStyle(
+                                          fontSize: ReaderSettingsTokens
+                                              .controlTextSize,
+                                          fontWeight: isSelected
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: isSelected
+                                              ? palette.text
+                                              : palette.secondaryText,
                                         ),
                                       ),
                                     ),
@@ -364,43 +338,35 @@ class ReaderThemeSwatch extends StatelessWidget {
       label: label,
       onTap: onTap,
       excludeSemantics: true,
-      child: Material(
-        type: MaterialType.transparency,
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkResponse(
+      child: SizedBox.square(
+        dimension: ReaderSettingsTokens.touchTarget,
+        child: ReaderControlInk(
+          visualWidth: ReaderSettingsTokens.swatchSize,
+          visualHeight: ReaderSettingsTokens.swatchSize,
+          shape: const CircleBorder(),
           onTap: onTap,
-          radius: ReaderSettingsTokens.swatchSize / 2,
-          highlightShape: BoxShape.circle,
-          child: SizedBox.square(
-            dimension: ReaderSettingsTokens.touchTarget,
-            child: Center(
-              child: AnimatedContainer(
-                duration: ReaderSettingsTokens.transitionDuration,
-                width: ReaderSettingsTokens.swatchSize,
-                height: ReaderSettingsTokens.swatchSize,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: palette.background,
-                  border: Border.all(
-                    width: selected
-                        ? ReaderSettingsTokens.selectedBorderWidth
-                        : 1,
-                    color: selected ? palette.text : palette.divider,
-                  ),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: .06),
-                      blurRadius: 3,
-                      offset: const Offset(0, 1),
-                    ),
-                  ],
-                ),
-                child: selected
-                    ? Icon(Icons.check_rounded, size: 17, color: palette.text)
-                    : null,
+          background: AnimatedContainer(
+            duration: ReaderSettingsTokens.effectiveDuration(context),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: palette.background,
+              border: Border.all(
+                width: selected ? ReaderSettingsTokens.selectedBorderWidth : 1,
+                color: selected ? palette.text : palette.divider,
               ),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: .06),
+                  blurRadius: 3,
+                  offset: const Offset(0, 1),
+                ),
+              ],
             ),
+          ),
+          child: Center(
+            child: selected
+                ? Icon(Icons.check_rounded, size: 17, color: palette.text)
+                : null,
           ),
         ),
       ),
@@ -432,62 +398,58 @@ class ReaderBackgroundChoice extends StatelessWidget {
       label: label,
       onTap: onTap,
       excludeSemantics: true,
-      child: Material(
-        type: MaterialType.transparency,
-        borderRadius: BorderRadius.circular(ReaderSettingsTokens.smallRadius),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(ReaderSettingsTokens.smallRadius),
+      child: SizedBox(
+        width: ReaderSettingsTokens.backgroundPreviewWidth + 4,
+        height: ReaderSettingsTokens.touchTarget,
+        child: ReaderControlInk(
+          visualWidth: ReaderSettingsTokens.backgroundPreviewWidth,
+          visualHeight: ReaderSettingsTokens.backgroundPreviewHeight,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(
+              Radius.circular(ReaderSettingsTokens.smallRadius),
+            ),
+          ),
           onTap: onTap,
-          child: SizedBox(
-            width: ReaderSettingsTokens.backgroundPreviewWidth + 4,
-            height: ReaderSettingsTokens.touchTarget,
-            child: Center(
-              child: AnimatedContainer(
-                duration: ReaderSettingsTokens.transitionDuration,
-                width: ReaderSettingsTokens.backgroundPreviewWidth,
-                height: ReaderSettingsTokens.backgroundPreviewHeight,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(
-                    ReaderSettingsTokens.smallRadius,
-                  ),
-                  border: Border.all(
-                    width: selected
-                        ? ReaderSettingsTokens.selectedBorderWidth
-                        : 1,
-                    color: selected ? palette.text : palette.divider,
-                  ),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(
-                    ReaderSettingsTokens.smallRadius - 1,
-                  ),
-                  child: ReaderBackgroundSurface(
-                    preset: preset,
-                    palette: palette,
-                    child: selected
-                        ? Align(
-                            alignment: Alignment.topRight,
-                            child: Container(
-                              margin: const EdgeInsets.all(3),
-                              decoration: BoxDecoration(
-                                color: palette.panel.withValues(alpha: .9),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                Icons.check_rounded,
-                                size: 14,
-                                color: palette.text,
-                              ),
-                            ),
-                          )
-                        : null,
-                  ),
-                ),
+          background: AnimatedContainer(
+            duration: ReaderSettingsTokens.effectiveDuration(context),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(
+                ReaderSettingsTokens.smallRadius,
+              ),
+              border: Border.all(
+                width: selected ? ReaderSettingsTokens.selectedBorderWidth : 1,
+                color: selected ? palette.text : palette.divider,
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(
+                ReaderSettingsTokens.smallRadius - 1,
+              ),
+              child: ReaderBackgroundSurface(
+                preset: preset,
+                palette: palette,
+                child: selected
+                    ? Align(
+                        alignment: Alignment.topRight,
+                        child: Container(
+                          margin: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: palette.panel.withValues(alpha: .9),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.check_rounded,
+                            size: 14,
+                            color: palette.text,
+                          ),
+                        ),
+                      )
+                    : null,
               ),
             ),
           ),
+          child: const SizedBox.expand(),
         ),
       ),
     );
@@ -512,11 +474,13 @@ class ReaderSettingsSubpageHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: <Widget>[
-        IconButton(
-          tooltip: ReaderStrings.back,
-          onPressed: onBack,
-          iconSize: 18,
-          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+        MotionIconButtonSurface(
+          child: IconButton(
+            tooltip: ReaderStrings.back,
+            onPressed: onBack,
+            iconSize: 18,
+            icon: const Icon(Icons.arrow_back_ios_new_rounded),
+          ),
         ),
         const SizedBox(width: 2),
         Expanded(

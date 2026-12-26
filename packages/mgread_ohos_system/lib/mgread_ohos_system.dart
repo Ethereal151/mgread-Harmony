@@ -11,6 +11,18 @@ final class OhosSystemClient {
   static const MethodChannel _channel = MethodChannel('mgread/ohos_system');
   static const EventChannel _networkEvents = EventChannel('mgread/network_environment/events');
 
+  /// Returns the original display name and a private, short-lived cache copy.
+  static Future<({String name, File file})?> pickLocalFile({required bool image, required int maxBytes}) async {
+    final result = await _channel.invokeMapMethod<String, Object?>('pickLocalFile', <String, Object>{'image': image, 'maxBytes': maxBytes});
+    if (result == null) return null;
+    final path = result['path'];
+    final name = result['name'];
+    if (path is! String || path.isEmpty || name is! String || name.isEmpty) {
+      throw const FormatException('Invalid HarmonyOS picker response.');
+    }
+    return (name: name, file: File(path));
+  }
+
   static Future<String?> pickImportFile() => _channel.invokeMethod<String>('pickImportFile');
 
   /// Picks a Node data-source collection and copies it into the app cache so

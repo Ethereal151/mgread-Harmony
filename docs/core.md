@@ -35,28 +35,49 @@ plugins/sources/                    真实数据源及其他能力参考实现
   `catalog_chapters`、`reading_progress`、`bookmarks` 五张持久表，schema 和生命周期只由 core persistence 管理。
 - `ContentLibrary` 拥有书架、目录、正文、受控文件、小说/漫画/音频/视频进度和书签；Runtime 不打开
   主应用数据库，也不取得内容路径。
-- 书架上限由 `bookshelfMaxItemCount` 统一管理；新增在 metadata 事务内校验，更新不占新名额。
+- 书架上限由 `bookshelfMaxItemCount` 统一管理（共享容量策略默认 10000 本）；新增在 metadata 事务内校验，更新不占新名额。
 - 受控对象先写入并校验，再通过 metadata revision CAS 切换引用；已提交 metadata 是恢复权威，无引用对象
   由有界 maintenance/GC 清理。
-- 每本书只有按远程章节身份去重的追加目录；同步只追加未见身份，不修订或删除旧章。阅读会话固定打开时的
+- 远程书籍只有按远程章节身份去重的追加目录；同步只追加未见身份，不修订或删除旧章。阅读会话固定打开时的
   `catalog_count` 上界，目录通过内部连续位置和 keyset cursor 分页，不把页码或全量内存载入作为持久权威。
 - 书架首屏只读取列化热字段并联查统一进度；完整详情 JSON 延迟读取。正文与文件存储由可重试共享 Future
   后台预热，不阻塞 metadata 和设置就绪后的书架首屏。
 - Runtime 结果只有经公开 Facade 和强类型 adapter 校验后才能入库；没有公开协议时保持 `unsupported`。
 - 宿主详情快照必须有界且 JSON 兼容。
+- 临时漫画图片按数据源和作品身份复用可清理的正文缓存，加入书架后可继续读取同版本的缓存。图片 URL 与临时进度只保留在阅读会话中。
+- 视频离线缓存由主应用媒体模块按数据源、内容、分组与选集管理。下载任务独立于播放器路由，
+  只在文件写完后发布可播放缓存。播放地址和请求头仅用于当前下载，不写入缓存索引或备份。
+- 本地 TXT/EPUB 由 `ContentLibrary` 受控导入，不使用虚构插件身份或 Runtime。导入先持久化任务、流式复制
+  与摘要校验，在可取消 isolate 内解析，确认后发布不可变 generation 并事务切换目录、进度及书签；失败不生成半本书。
+  原文件、解析资源、用户封面只由 core persistence 管理。阅读/导出持有 generation lease，GC 保留活动、上一版本及
+  已租用内容；旧 generation 不能覆写新进度。重解析保留条目身份，语义锚点无法精确迁移时明确提示并保留上一版本。
+  导入任务最多保留最近百条与七天终态，确认预览二十四小时后须重新选择文件。正文分段是内部读取边界，不是作者目录。
+- EPUB 当前仅支持纯文字与纯图片正文，独立封面视为元数据，不计入图文混排。正文同时含文字与图片时明确
+  拒绝导入，提示暂不支持图文混排；不得静默丢弃图片、文字或用另一套 EPUB UI 绕过支持边界。
+  标准语义标记的附加出版说明保留在书籍介绍并提示迁移，不与正文混排，也不得静默删除。
 
 ## Runtime 与平台宿主
 
+- Windows x64/macOS arm64 的 JS 数据源宿主同包交付固定 Node 与 Bun，默认 Node。选择由 Runtime-owned
+  启动偏好持久化，App 冷重启后生效；共享 JS 来源数据根，一次只启动所选宿主。开发构建仍用固定 Node/npm。
+  Bun 启动禁用 dotenv 与自动依赖安装，代理传输使用打包的 Undici；ready/HTTP/hello 校验实际 Bun 版本，
+  Node 兼容版本不得伪装成固定 Node 二进制版本。Windows 原生来源仍通过独立 Rust 宿主路由。
+
 - Windows/Android 默认 App 并存 Node 与原生数据源引擎，Facade 按安装来源的引擎归属路由调用、管理和传输；
   两端使用独立宿主、安装根和资源服务。Android 正常包同时包含 Javet 与私有 Service 中的 Node 后端，
+  ARMv7 进程仅启用 Node 私有进程后端；ARMv8 保留两种 Node 后端。选择按当前进程 ABI 校验，
   设置中保存选择并在 App 进程重启后启用；两者共享 Node 来源数据根，不在运行中替换 VM。
-  Node 侧一次只启动一个 Node Runtime/V8，禁止来源创建 Worker、子进程、第二 VM、native addon 或自定义 loader。
+  JS 侧一次只启动一个所选 Runtime/VM，禁止来源创建 Worker、子进程、第二 VM、native addon 或自定义 loader。
 - `MGREAD_NATIVE_RUNTIME=true` 保留为 Windows/Android 原生独立性验收构建；该构建不包含 Node/Javet/V8 和
-  Runtime JS 资产。默认并存构建中，Windows EXE 与 Android 私有 Service 的 Rust 宿主仅为已启用来源按需加载初始化 ABI v3
-  DLL/SO；宿主拥有安装和调用生命周期，插件拥有上游 HTTP、专属缓存及动态回环服务，初始化后内容和资源均走插件 HTTP。原生可信插件按目标 ABI 发布；动态库更新和卸载经
+  Runtime JS 资产。原生安装目录为空时，启动检查和全局管理查询不拉起 Windows EXE 或 Android 私有 Service，首次导入可以启动宿主。
+  Rust 宿主仅为已启用来源按需加载初始化 ABI v3 DLL/SO；宿主拥有安装和调用生命周期，插件拥有上游 HTTP、专属缓存及动态回环服务，
+  初始化后内容和资源均走插件 HTTP。原生可信插件按目标 ABI 发布；动态库更新和卸载经
   worker 冷重启完成。资源使用自包含描述，统一 Facade 在下载前按引擎与来源重建当前端口。macOS 当前只有 Node 引擎，不接收原生归档。
 - Runtime 独立拥有 Node Core、Android Javet/进程后端、desktop Node launcher、Supervisor、内部控制/数据面、Plugin
   API、安装、私有数据根、瞬时诊断和 Flutter Facade。
+- Windows Flutter Facade 通过子进程标准输入输出管道发送 Rust 宿主管理请求。Android 通过 Binder 引导
+  Rust 宿主并使用认证回环 HTTP 管理。Flutter Facade 的 HTTP 就绪探测、WebSocket 和插件包下载共用回环传输层。
+  该传输层使用独立客户端直连数字回环地址，隔离应用 HTTP 覆盖、环境代理和来源代理。
 - `packages/mg_read_source_api` 拥有共享内容语义及 JS 宿主 Context/WebView 声明；来源不得复制 Context 子集。
   原生 C ABI 由 `packages/mg_read_native_runtime/abi` 唯一定义，使用相同内容投影和强类型 Flutter Facade；
   不用虚构 Node 版本或 JS 对象模拟原生上下文，未实现的 WebView 能力明确返回 `unsupported`。
@@ -77,22 +98,39 @@ plugins/sources/                    真实数据源及其他能力参考实现
 - 视频和音频代理只控制 MediaKit 播放器到 Runtime 回环资源 URL 的本地一跳，并且只接受 HTTP 代理。
   Windows 可显式启用“强制代理本地 Runtime”：宿主临时从进程 `no_proxy` 删除 loopback 规则，同时更新 Win32
   环境和 Windows CRT，关闭后恢复原值；该开关不改变 Runtime 到外部媒体源的请求路由。
+- 视频广告过滤偏好由主应用设置持久化，播放会话通过 typed resource resolve 传入；Node/Bun 对 HLS 描述
+  保留有效来源策略或补充通用策略，显式关闭会清除该会话的过滤策略。仅过滤结构和 TS 时钟都支持删除的
+  点播插片；不支持的资源、复杂状态及证据不足的区间保留，不在解码器或 Flutter 中另建媒体代理。
 - Runtime 控制信息由 Runtime 内部管理；控制帧有界，大资源走 HTTP 数据面。页面请求世代失效时，Facade
   必须把调用方取消传到 desktop wire 或 Android embedded `AbortSignal`，使排队、来源 HTTP 与 WebView 等待
   尽快释放；只丢弃 Flutter 旧结果不算取消。
 - macOS arm64 从 App bundle 启动固定 Node/npm，用父进程看门狗绑定子进程生命周期；已安装数据源的导入、启停、发现、搜索、详情、目录、内容、传输、缓存以及工作区开发目录构建属于 desktop 共同能力。
-- `ctx.webview` 每个数据源只有一个宿主页；普通操作串行，
-  显隐/关闭走控制旁路；超时与取消必须清理结果但保留可复用页面。
+- 书架小说的阅读、下载和预存共享同章在途请求。读者加入可提升优先级，最后一个订阅者离开才取消底层请求。
+  调度信息由 Facade 传给 JS Runtime，不进入插件业务参数或原生来源 ABI。
+- `ctx.webview` 每个数据源只有一个页面调度队列。多步页面操作使用 `withPage` 独占整个回调，禁止回调重入和跨回调复用句柄。
+  兼容入口 `open` 和会导航的 `sessionV1` 共用同源调度。显隐有独立控制通道，关闭会撤销在途和排队任务。
+  截止时间包含排队和执行。后台任务不能抢占可见页面。`ctx.browser.session.fetch` 复用宿主会话，不导航或切换显隐。
+- 匿名公开内容可显式选择 `withPage({network:'source'}, fn)`。仅 Android 配置来源 HTTP 代理时使用私有阅读进程，
+  不复用主进程登录资料，不更改其他 WebView 路由。未配置代理或在桌面运行时沿用普通隐藏页网络。
+  宿主拥有端点，插件不能传入端点。网络变更撤销旧任务。此模式不提供显隐、输入或 CDP。
+- `click/inputText/key` 默认只操作可见的目标 WebView。Windows 和 Android 可通过 `withPage({input:'headless'}, fn)`
+  显式申请本次隐藏页面的浏览器输入。宿主确认后才运行回调，用户接管即失效。Android 只在回调期间挂载私有虚拟显示。
+  输入由目标浏览器或原生控件派发，不使用 DOM 脚本模拟或系统全局输入。
 - `ctx.webview` 提供 Windows WebView2 专用的原始 `page.cdp(method, params)` 通道，Android 返回
   `unsupported`。
 
 ## 标准插件项目、artifact 与安装
 
-- Node 数据源是可信 ESM 项目；各后端精确 Node 版本见 Runtime 版本矩阵，`package.json.mgread` 是其唯一元数据。
+- Node 数据源执行可信 ESM，各后端精确 Node 版本见 Runtime 版本矩阵。简单来源可直接开发 `.mgplugin.js`，
+  首行 `/* @mgread-source-v1` 声明 JSON 元数据，文件末尾可选 `@mgread-source-icon` 图标注释。
+  同一文件可直接导入和分享，Runtime 在读取时计算代码及图标摘要。完整项目用 `package.json.mgread` 和包版本声明元数据。
 - 仓库不维护空白官方模板；新数据源默认参考 `plugins/sources/aisishuwu/`，漫画、WebView、音频或视频
   按能力参考现有同类真实数据源。公共契约仍以 Runtime 类型和直接测试为准，不以某个来源副本为权威。
-- Node 数据源执行代码必须是一个已打包的兼容全部固定后端版本的 ESM JS 文件。`single-file` 发布 `.mgplugin.js`；
+- Node 数据源执行代码必须是一个自包含的兼容全部固定后端版本的 ESM JS 文件。`single-file` 发布 `.mgplugin.js`；
   `archive` 发布 `.mgplugin` 压缩容器，内部同样只有单个 JS 入口及元数据、图标，不是 npm 安装包。
+- 工程打出的 `.mgplugin.js` 使用 `/* @mgread-plugin-v2` 文件头，注释内为可读的 UTF-8 JSON。正文是一个 ESM，图标可选，
+  Base64 图标字节放在末尾的 `@mgread-plugin-icon` 注释。Runtime 按文件头识别格式，继续读取已有 v1，
+  校验代码和图标的大小、SHA-256，并在安装时生成内部执行入口。发布格式版本独立于插件更新版本和 Source API 版本。
 - 独立原生来源参考 `plugins/sources/aisishuwu-native/`；`.mgplugin` 归档的 `manifest.json` 使用
   `format=mgread-native`、`engine=native` 和 ABI/目标/SHA-256 元数据，承载预编译 DLL/SO。该格式与 Node
   archive 独立识别，不含 JS 外壳、源码或设备端编译，不能把 Node 验证记录当作原生引擎证据。
@@ -103,13 +141,38 @@ plugins/sources/                    真实数据源及其他能力参考实现
 - artifact 必须确定性、有界，并携带可复核的 descriptor、大小和 SHA-256；传输和安装两端都复核。
 - 导入、安装、导出和局域网同步共用自包含 artifact 契约；安装写入不可变版本并原子切换，失败保留当前版本。
   安装不执行构建或任意脚本；删除和占用统计不再维护 npm 缓存、依赖图或共享依赖对象。
+- Node 批量导入在各平台共用同一协调器并串行执行完整事务；Core 在修改安装状态前复核整批 artifact 的
+  声明、大小、CRC 和包内身份。宿主一次发布完整批次目录，冷启动只消费已发布目录，不消费未完成的暂存。
 - 自动发布的 Node 数据源合集使用独立的 `.mgplugins` ZIP 容器，不占用单来源 `.mgplugin` 格式。根目录
-  `manifest.json` 的 `format=mgread-source-collection`、`schemaVersion=1`，`plugins` 数组逐项声明
-  `id/name/version/format/path/bytes/sha256`；每项仍是原始自包含的单来源 artifact。App 在安装前校验清单、
+  `manifest.json` 的 `format=mgread-source-collection`、`schemaVersion=2`（仍兼容读取 1），`plugins` 数组逐项声明
+  `id/name/version/format/path/bytes/sha256/contentKinds/r18`；每项仍是原始自包含的单来源 artifact。App 在安装前校验清单、
   条目、大小和 SHA-256，让用户选择新增及覆盖项，再交给 Runtime 批量安装。合集暂不包含原生来源。
+  `plugins/sources` 根目录的直接开发 `.mgplugin.js` 使用文件头元数据加入清单，并按原始字节发布。
+- 在线 Node 插件仓库直接托管在 GitHub Release。发布流程上传各自独立的 `.mgplugin.js` 和
+  `catalog-v2.json`（`schemaVersion=2`），同时生成 `catalog.json`（`schemaVersion=1`，不含新增分类字段）。
+  清单版本描述清单结构，v2 插件仍要求支持 v2 artifact 的 Runtime。清单固定声明版本、下载 URL、大小、CRC32
+  与 SHA-256，以及 `contentKinds/r18`。在线列表默认隐藏 R18 和旧清单未分级项，用户每次明确开启后才显示；
+  类型筛选和全选仅作用于可见项。App 只下载用户选择的插件，校验后沿用合集计划、覆盖确认和 Runtime 批量安装流程；
+  `source-catalog` Release 是当前仓库目录。
+- 在线数据源自动更新只为已安装的 Node 来源下载更高版本，主页面空闲时静默校验并由 Facade 暂存；
+  暂存包不进入本次进程的 Core 重启，下次 App 启动才发布到安装收件箱。启动时复核 current/pending 与卸载标记，
+  不降级、不恢复已卸载来源；激活失败仍保留旧版。手动检查/导入保留确认及立即生效流程。
 - 插件缓存使用来源声明的展示投影策略；stale 可离线读取，刷新异步单飞，缓存失败按 miss 处理。
 
 ## 插件内容 API
+
+- Node/Bun/Javet 共用 10 MiB 通用内容响应预算（发现、搜索、详情等）；小说正文允许 10 MiB UTF-8 字节，
+  小说 JSON 独立容纳最坏六倍转义及 1 MiB 元数据，控制帧另留 64 KiB RPC 信封空间。
+  Flutter Facade 与 Runtime 的握手限制必须一致。目录和漫画清单各允许 10 MiB JSON；搜索每页和发现单集合各允许 1000 项。
+  Windows/Android 浏览器会话响应允许 10 MiB UTF-8；独立原生 SDK 小说正文同为 10 MiB UTF-8。
+  大小预算不取代组件数量、目录章数、漫画页数和字段长度校验；媒体与图片主体仍走资源数据面。
+  容量的唯一配置是 `tools/content_limits.json`；`tools/generate_content_limits.mjs` 生成 Dart、TS/JS、Rust 和 Kotlin 常量，
+  Runtime 构建和 Flutter 检查必须执行 `--check` 防止副本漂移。完整目录和漫画清单另允许 100000 项；
+  标题 4096 字符、身份和游标 65536 字符、资源 token 262144 字符；生成、路由、解码、字段校验与 HTTP listener 必须同时支持。
+  漫画单图/封面 50 MiB，下载、阅读、持久化、本地封面与同步入口使用同一预算；HLS 清单 10 MiB。
+  来源私有缓存单条 64 MiB、总量 1 GiB，满时淘汰旧缓存。
+  本地导入允许 2 GiB 文件、16 GiB 展开量和 200000 条目，EPUB 支持 ZIP64；单篇 XHTML 128 MiB、资源 100 MiB。
+  插件 artifact 单文件 256 MiB、批次 2 GiB；正文单次尝试 90 秒、内容调用 300 秒、阅读器等待 330 秒，外层不得提前截断内层。
 
 - 统一称“数据源”；只有项目、artifact、安装、启停和 Runtime 生命周期使用“数据源插件”。
 - 调用链为 `discover/search -> contentId -> getDetail/getChapters -> chapterId -> getContent`。ID、cursor 和
@@ -118,12 +181,23 @@ plugins/sources/                    真实数据源及其他能力参考实现
 - 数据源只可通过 `ctx.errors.raise` 抛出白名单稳定错误码；Runtime 负责统一处理其他异常。外部媒体解析失败
   使用 `source_media_resolution_failed`；来源明确返回访问异常页时使用 `source_access_blocked`，并可传入有界的
   `message + annotation`，由 Runtime 原样组合为 App 可见的原文和注释。数据源不得通过此错误接口绕过站点限制。
+- Node 数据源的 `package.json.mgread.sourceUrl` 和原生数据源 `manifest.json.sourceUrl` 用于展示来源主页。
+  缺省时局域网传输、导入、索引、执行与 Facade 解码均须兼容，UI 显示“缺少”并禁用打开网址，不影响内容能力；
+  仓库维护的新来源仍应提供主页。Runtime 只接收绝对 HTTP(S) URL，移除非根路径末尾斜线并规范化主机及默认端口；拒绝凭据、查询、
+  片段和本机主机名。Flutter 展示完整 URL 并在用户点击时交给系统浏览器打开；来源不得使用内容 URL 或资源 CDN 冒充主页。
+- 数据源元数据 `sourceState=available|disabled|invalid`（缺省 `available`）与可选 `sourceStateReason` 声明维护状态，独立于安装启停。
+  `disabled/invalid` 禁止发现、搜索及搜索建议，并从发现和搜索来源列表排除；状态随 artifact 和安装索引保存，
+  更新为 `available` 后恢复。标记不会删除主应用的详情、目录、正文或受控文件缓存，已缓存内容仍可查看。
+- 发现 `filters` 表达来源拥有的筛选状态：最多 8 组、每组最多 64 个选项，选中 ID 必须属于该组；组合条件与
+  重置使用来源提供的不透明 target。TV 将首组作为二级分类，其余组放入确认式筛选面板，不展开组合条件的笛卡尔积预加载。
 - 数据源只返回允许的语义组件、布局和图标名。`contentKind` 表达小说、漫画、音频、视频等媒介能力；
   `coverOrientation=portrait|square|landscape` 独立表达真实封面的竖版、方形或横版构图，二者不得互相推断。Flutter 宿主按封面构图
   选择通用组件，并拥有主题、尺寸、断点、可访问性、导航和交互实现；横向组件不等同于视频播放器入口，
   不附加播放图标或视频标识。旧 Plugin API v1 输出缺少该键时只在 Runtime 边界执行兼容归一化，新来源必须声明。
 - 账号资料以 `profileCard` 的真实名称、可选简介/头像和有界详情项表达，由宿主统一渲染；来源不得填造缺失的个人资料。
 - 热门词必须来自来源；默认进入搜索页不触发搜索，只有用户提交或点击建议才执行。
+- 发现输入组件 `searchInput` 声明 `label/placeholder/submitLabel`，只在用户提交时调用当前来源搜索；
+  宿主就地展示结果并复用详情/阅读入口。链接解析属于来源，不添加站点专用的全局导航操作。
 - 搜索页默认可在 Flutter 应用层并行调用全部启用来源，并按规范化标题与兼容作者聚合；每个聚合条目必须保留来源
   ID、内容 ID 和封面身份，详情、目录、阅读和书架操作始终回到被选中的单一来源。Runtime 与来源插件仍只处理单来源搜索。
 - 默认目录完整、有序且 ID 唯一。视频源可显式声明 `deferredGroups = true`：Runtime 协商后允许非默认分组
@@ -135,6 +209,7 @@ plugins/sources/                    真实数据源及其他能力参考实现
   音视频主体不进入插件返回值或控制面。若上游图片响应头与有效字节签名不符，
   来源可显式登记 `sniff-image-content-type-v1`，Runtime 必须复用同一次响应的首块流式纠正 MIME，不得重新请求或
   整体缓冲图片。
+- 来源可为 HLS proxy 描述提供可选 `hlsAdFilter` 声明式差异分析策略。Runtime 学习主分片族，通过差异投影直方图、闭合异类区间和有界 TS 时间戳复核后才过滤；普通切换、加密/复杂状态或证据不足的清单保留。策略只继承到子清单；媒体主体仍不进入来源或控制面，通用代理不包含站点黑名单。
 - 封面或漫画页图需要来源专用解码、重排或拼接时，来源登记携带 `handler + params` 的图片代理描述。
   Flutter 仍只请求 Runtime loopback URL；Runtime 在当前来源租约和取消范围内调用可选 `getResource`，由来源
   再次校验描述、获取单张图片、完成有界处理并返回图片字节和 MIME。代理参数可逆，不能放入会话秘密；
@@ -148,6 +223,9 @@ plugins/sources/                    真实数据源及其他能力参考实现
 ## 阅读器
 
 - 小说/漫画阅读器、音频播放器和视频播放器互相独立，不共享媒体模型、Controller 或 UI。
+- 本地纯文字 EPUB 通过既有小说契约进入 `TextReaderView`，纯图片 EPUB 通过既有漫画契约进入
+  `ComicReaderView`；复用各自的正文交互、工具栏、目录、设置、进度与书签，不新增独立 EPUB 阅读 UI。
+  图文混排暂不支持；漫画进度必须使用图片 ID 与图片内比例，不能伪装为文本段落和字符偏移。
 - package 只拥有会话、交互和生命周期；宿主拥有数据、路由和授权资源。package 不接触账号、支付、DRM、
   主应用数据库或下载权威。
 - 音频后台会话由主应用根层持有：返回时按持久化偏好询问、继续或停止，继续后以应用内播放条恢复，Android
@@ -157,6 +235,8 @@ plugins/sources/                    真实数据源及其他能力参考实现
   页面销毁、最小化和重建不得创建、关闭或替换播放器。
 - 文本锚点为 `chapterId + paragraphId + characterOffset`，漫画为
   `chapterId + imageId + imageFraction`；视频分组使用中性的 `groupId + episodeId`。
+- 漫画入架预取和书架启动以有效章节清单为打开条件，阅读页逐张加载网络图片，并优先请求续读位置的图片。
+- 同一内容库的漫画进度按书排队写入，书架预热和阅读会话在读取续读位置前等候在途写入。
 - 视频目录只保留安全的分组与选集元数据；签名或会话型播放资源由 `VideoEpisodeDataSource` 仅为当前选中集
   按需解析。宿主展示状态重建必须复用同一 DataSource 与进度 Store，不得触发整场播放器 reload。
 - Observer 只请求宿主动作；未注册 capability 隐藏。异步域必须有世代/取消，资源成对释放。
@@ -168,8 +248,39 @@ plugins/sources/                    真实数据源及其他能力参考实现
   进入 shared。
 - 全局视觉通过 `AppTheme`、`AppThemeTokens`、`TextTheme`、`AppSpacing`、`AppRadii` 和既有组件扩展，
   页面不建立平行 token 系统。
+- 动效统一使用 `AppMotion`；无动画偏好与系统减少动态效果合并到 `MediaQuery`，独立阅读器/播放器只消费
+  该公开策略，不反向依赖宿主。
 - 组件接收不可变数据和显式回调。异步刷新保留稳定可见数据，过期或 dispose 后结果不得覆盖当前状态。
+- 封面统一由 `AppCoverImage` / `AppCoverFeedback` 区分取图、解码等待、成功、缺图和失败；缺图不持续加载，
+  无动画模式保留静态等待反馈。封面不能阻塞父页面或绕过既有请求缓存，失败与重试仍由调用方负责。
+- 发现页的空文档和空列表必须显示明确状态；空结果不能伪装为加载，筛选、返回和分页入口保持可用。
 - 来源字段缺失时显示 `--` 或隐藏，不伪造数据、热门词或能力。
+
+### 动画与过渡治理
+
+- `shared/presentation/motion/app_motion.dart` 是宿主唯一动效 token 入口；业务超时、长按、网络等待与
+  播放进度不属于动效，不为视觉效果推迟业务完成。
+- 点击反馈 120ms，选中反馈 140ms，局部内容 220ms；顶层导航 180/140ms，二级页面和底部面板 260/200ms，
+  主题变化 240ms。只支持单时长的框架对话框沿用 260ms。入场用 `navigationCurve`，离场用
+  `navigationReverseCurve`，往返用 `standardCurve`。
+  专用动效保留命名 token；iOS 常规二级页面保留原生交互式返回。
+- 二级页面经 `AppPageTransitionsBuilder`；弹窗、底部面板与菜单显式传入 `AppMotion.overlayStyle(context)`。
+  局部内容通过 `AppContentTransition` 与稳定 key 淡入，位移不超过 12px；同一内容刷新不重复入场，
+  不给滚动列表逐行添加入场或长期控制器。
+- 无动画入口为“我的 → 主题与外观 → 显示模式”；`AppSettingKeys.noAnimations` 默认关闭、持久化并即时生效。
+  `AppMotionScope` 合并应用与系统偏好，应用不能覆盖系统减少动态效果。隐式过渡和程序滚动解析
+  `effectiveDuration`；自有控制器在策略变化时同步落到目标值，Hero 随策略关闭。
+- 不以整树 `TickerMode(false)` 实现无动画，避免动画冻结和状态丢失。播放、下载、加载与真实进度继续工作。
+  package 只读取 `MediaQuery.disableAnimations`，弹层解析 `AnimationStyle.noAnimation`，不导入宿主类型。
+- 宿主与阅读/播放 package 可复用 `mg_read_motion` 的加载、刷新、开关、复选、滑杆、下拉、提示条与悬停/滚动组件。
+  未知进度使用静态等待反馈；真实进度即时更新，纵向翻页使用 `jumpTo`，标签页禁用滑动并即时切换。
+  无动画不保留墨水、筛选标签、滚动条渐隐或松手惯性；通过行为回归验证，不限制具体控件或实现写法。
+- Material/Scaffold/卡片/对话框表面、列表项及输入框同样经过共享适配，避免主题内置颜色/文字插值和光标闪烁；静态输入保留
+  同一 EditableText、控制器、选择与焦点。无动画底部面板关闭拖动，内置悬停提示不启动淡入淡出。
+- 退出内容不可点击、不可取焦点或产生重复语义播报；快速往返不残留遮罩。控制器、曲线、Timer 和监听
+  成对释放；装饰循环同时遵守动效策略、TickerMode、路由可见性和前后台生命周期。
+- 验证入口为 `test/app/app_no_animation_regression_test.dart`、`app_motion_policy_test.dart`、`app_top_level_navigation_test.dart`
+  及设置、阅读器和播放器的直接 widget/golden 测试；不把 Flutter 测试当作设备帧率与物理遥控器验收。
 
 ## 诊断
 
@@ -196,7 +307,12 @@ plugins/sources/                    真实数据源及其他能力参考实现
   `localhost`/通用占位标签。连接或传输失败按服务启动、发现、唤醒、连接、认证、清单、计划、接收、发送、
   结果保存和书架刷新分阶段报告；UI 展示阶段、稳定错误码和有界技术原因，原始失败设备的 Debug 控制台保留完整
   异常与堆栈。反向连接失败须用已配对密钥签名回报阶段、错误码与有界技术原因，不能只让发起端等待超时。
-- Android 只有系统确认已连接 Wi-Fi 时才允许同步、唤醒和在线广播；无 Wi-Fi 时保持低频状态探测，不发送 UDP。
+- Android 原有书架/进度/插件同步及唤醒只有系统确认已连接 Wi-Fi 时才允许；无 Wi-Fi 时保持低频状态探测。
+  手机辅助 TV 可使用 Wi-Fi 或有私网 IPv4 的以太网，并可复用同一宿主与发现广播；没有同步设备且辅助服务未启用时不广播。
+  TV 模式首帧后即可开始广播，无需等待 Runtime 或打开接收页。Android 通过 connectedDevice 前台服务保留后台接收。
+  TV 在后台仅提供辅助服务，已配对同步及其唤醒仍限前台。
+- 局域网同步总开关是本机持久设置，默认开启。关闭后停掉同步发现、广播、网络轮询和重试，拒绝新同步会话和唤醒，
+  暂停配对及扫码数据传输，保留配对记录。已经建立的配对会话可以完成。独立辅助服务需要发现时使用专用广播。
   Windows/macOS 可使用 Wi-Fi 或带私有 IPv4 的有线局域网；macOS 还必须获得系统本地网络权限。桌面端在线广播间隔三秒，Android 六秒；Android
   开发书源变化合并四十五秒后再单向强制推送，桌面端开发变化可立即推动。显式拉取同样只允许发送端到接收端，
   已有书架、阅读进度或插件均由发送端覆盖；对端会话内部失败必须在关闭加密连接前回报
@@ -209,11 +325,19 @@ plugins/sources/                    真实数据源及其他能力参考实现
   `build/app/outputs/flutter-apk/app-release.apk`，其版本必须读取对应 Android 构建 metadata，不能伪装成当前版本。
 - App 包沿局域网直连 HTTP 传输并校验大小与 SHA-256。Android 交给系统安装器继续做用户确认、来源授权和签名
   校验；Windows 由独立更新进程在主进程退出后替换已声明的应用文件，禁止删除用户文件或 manifest 外的未知文件。
-- 同步只包含书架身份/展示元信息、阅读进度和插件；书架任务不得包含目录、正文、封面字节、缓存、设置、书签、
+- 远程书籍同步只包含书架身份/展示元信息、阅读进度和插件；书架任务不得包含目录、正文、封面字节、缓存、设置、书签、
   删除操作或内部路径，接收端后续使用对应数据源插件自行拉取内容。书架元信息与阅读进度是两个独立控制任务，
   每个选中的插件制品是一个独立传输任务；插件制品准备、上传和下载最多三个任务并发。Android Runtime 每次最多
   校验并激活三十二个插件，更多插件按有界子批次依次完成并汇总为一次同步结果；失败时必须取消当前未完成子批次。
   推送/拉取是单向操作，接收端已有对应数据时按发送端内容覆盖，不做双端合并。
+- 本地书籍是独立选择项：备份与局域网传输原 TXT/EPUB、受控用户封面、语义进度和书签，接收端校验大小、
+  SHA-256 后调用同一导入事务重新解析，不传数据库、内部路径或解析缓存。QR 接收按用户选择保留本机或使用发送端；
+  已配对自动同步遇同摘要或同 documentId 冲突默认保留本机，不静默替换正文。旧版备份仍可读取。
+- 手机辅助 TV 在 TV 模式下自动提供私有局域网接收；同局域网手机选择 TV 后可直接播放和遥控，不要求配对、
+  确认码或逐设备授权。此入口不授予书架、插件或本地文件同步权限，也不能远端确认安装、导入或删除。
+  每次连接使用临时密钥协商建立双向 AES-GCM 会话，不持久化控制信任；TV 是播放状态权威。
+  手机正常本机播放后，通过播放器右上角“在电视上播放”选择接收端；候选首帧准备和实际起播后才确认交接。
+  视频历史的 CAS 分支冲突不能盲目覆盖本机，私密内容不出现在此入口。
 - 活动开发书源以成功激活内容的 SHA-256 指纹和本机单调修订号判新旧；相同指纹不重复传输。强制推送/拉取时，
   发送端插件可覆盖接收端的普通安装、旧开发副本或不同的开发构建；构建失败继续保留旧代。成功激活开发代时从该
   不可变 generation 准备并持久复用一个同步制品；App 冷启动时比较源码输入指纹，只重建关闭期间实际修改的项目。
@@ -230,8 +354,9 @@ plugins/sources/                    真实数据源及其他能力参考实现
 
 ## 验证与平台证据
 
-- 根 Flutter 编辑循环只检查拥有文件和直接测试，任务收尾执行一次仓库 analyze；全量格式和测试仅用于
-  明确回归或发布。子项目使用最近 `AGENTS.md` 的验证入口。
+- 日常只检查拥有文件，并按风险运行直接相关测试；不要求收尾全仓分析或重复跑整套测试。
+  全仓分析、全量测试和跨平台矩阵仅按明确的回归或发布范围执行；子项目同样按受影响边界选择验证。
+- 测试覆盖可观察行为、真实故障和数据契约；不通过全仓源码字符串扫描或固定实现断言限制普通重构。
 - 页面、路由和跨层真实流程只用 Android `integration_test`，通过 Finder、语义和稳定 `Key` 交互；禁止
   坐标、桌面输入、`adb input` 和系统截图替代。
 - 只有用户对当前任务明确授权后才使用已连接且 ready 的允许设备；Agent 不启动、唤醒、关闭或重置设备。
@@ -241,9 +366,8 @@ plugins/sources/                    真实数据源及其他能力参考实现
 
 ## 文件、文档与版本治理
 
-- 文件职责、IO、状态所有权、生命周期和真实 TODO 写在文件头；package 增量写最近 `AGENTS.md`；只有稳定
-  跨模块规则进入本文件。禁止为单页面、阶段交付或测试快照新增文档。
-- 手写源码达到 700 非空行且本次修改时开始按职责拆分，1000 行为硬上限；遗留基线只能下降。
+- 生命周期、IO、状态所有权等不明显的约定就近说明；package 增量写最近 `AGENTS.md`，稳定的跨模块规则
+  写入本文件。文件按职责和可读性拆分，不设行数硬限制，不维护历史行数基线。
 - 根应用版本只在根 Flutter 生产代码、用户可见资源或发布配置变化后更新；文档、测试、工具、package、
   模板和独立数据源插件不升级根版本。
-- `docs/` 只允许本核心规范、最小路由和入口；历史、实现快照、规划和重复说明由 Git 保存。
+- 文档按需维护，不限制目录或文件数量；避免重复描述代码已清晰表达的实现细节。

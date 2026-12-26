@@ -2,7 +2,25 @@ part of 'comic_reader_view.dart';
 
 // ignore_for_file: invalid_use_of_protected_member
 
-enum _ComicOverflowAction { refreshBook }
+enum _ComicOverflowAction { reloadChapter, refreshBook }
+
+class _ComicListDelegate extends SliverChildBuilderDelegate {
+  const _ComicListDelegate(
+    super.builder, {
+    required super.childCount,
+    required this.contentExtent,
+  });
+
+  final double contentExtent;
+
+  @override
+  double estimateMaxScrollOffset(
+    int firstIndex,
+    int lastIndex,
+    double leadingScrollOffset,
+    double trailingScrollOffset,
+  ) => contentExtent;
+}
 
 extension _ComicReaderChrome on _ComicReaderViewState {
   void _handleVolumeKey(ReaderVolumeKey key) {
@@ -22,9 +40,18 @@ extension _ComicReaderChrome on _ComicReaderViewState {
   Widget _buildReadingSurface(ReaderPalette palette) {
     if (!_loading && _failure == null && _window.isEmpty) {
       return Center(
-        child: Text(
-          ComicReaderStrings.noChapters,
-          style: TextStyle(color: palette.secondaryText),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              ComicReaderStrings.noChapters,
+              style: TextStyle(color: palette.secondaryText),
+            ),
+            TextButton(
+              onPressed: () => unawaited(_requestExit()),
+              child: const Text(ComicReaderStrings.back),
+            ),
+          ],
         ),
       );
     }
@@ -46,12 +73,10 @@ extension _ComicReaderChrome on _ComicReaderViewState {
           ),
           child: _isPageMode
               ? _buildPageSurface(palette)
-              : ListView.builder(
+              : ListView.custom(
                   key: _readingSurfaceKey,
                   controller: _scrollController,
-                  physics: ComicScrollPhysics(
-                    takeCorrection: _takeLayoutCorrection,
-                  ),
+                  physics: const ComicScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(
                     _horizontalInset,
                     _topPadding,
@@ -59,16 +84,29 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                     MediaQuery.paddingOf(context).bottom + 48,
                   ),
                   scrollCacheExtent: const ScrollCacheExtent.viewport(.7),
-                  itemCount: entries.length,
-                  itemExtentBuilder: (int index, _) => entries[index].extent,
-                  itemBuilder: (BuildContext context, int index) {
-                    final _ComicListEntry entry = entries[index];
-                    return switch (entry) {
-                      _ComicHeaderEntry() => _buildChapterHeader(entry),
-                      _ComicImageEntry() => _buildImageTile(entry, palette),
-                      _ComicBoundaryEntry() => _buildBoundary(entry, palette),
-                    };
-                  },
+                  semanticChildCount: entries.length,
+                  itemExtentBuilder: (int index, _) =>
+                      index < entries.length ? entries[index].extent : null,
+                  childrenDelegate: _ComicListDelegate(
+                    (BuildContext context, int index) {
+                      final _ComicListEntry entry = entries[index];
+                      return switch (entry) {
+                        _ComicHeaderEntry() => _buildChapterHeader(entry),
+                        _ComicImageEntry() => _buildImageTile(
+                          entry,
+                          palette,
+                          leadingScrollOffset:
+                              _topPadding + _entryStarts[index],
+                        ),
+                        _ComicBoundaryEntry() => _buildBoundary(entry, palette),
+                      };
+                    },
+                    childCount: entries.length,
+                    // All row heights are known for this layout, including placeholders.
+                    contentExtent: entries.isEmpty
+                        ? 0
+                        : _entryStarts.last + entries.last.extent,
+                  ),
                 ),
         ),
       ),
@@ -100,6 +138,7 @@ extension _ComicReaderChrome on _ComicReaderViewState {
   Widget _buildImageTile(
     _ComicImageEntry entry,
     ReaderPalette palette, {
+    double? leadingScrollOffset,
     bool pageMode = false,
   }) {
     final String retryKey = '${entry.chapter.info.id}\u0000${entry.image.id}';
@@ -111,8 +150,10 @@ extension _ComicReaderChrome on _ComicReaderViewState {
       width: _viewportWidth,
       placeholderHeight: pageMode ? _viewportHeight : entry.placeholderExtent,
       pageMode: pageMode,
+      leadingScrollOffset: leadingScrollOffset,
       palette: palette,
       decodeBudget: _decodeBudget,
+      predecodedImages: _predecodedImages,
       onPresented: (bool cacheHit) {
         _imageRetryCoordinator.markResolved(retryKey);
         _notifyFirstContentPresented(cacheHit);
@@ -190,7 +231,7 @@ extension _ComicReaderChrome on _ComicReaderViewState {
             ? const SizedBox(
                 width: 24,
                 height: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
+                child: MotionCircularProgressIndicator(strokeWidth: 2),
               )
             : TextButton(
                 onPressed: () => unawaited(_loadNextAdjacent(entry.index)),
@@ -264,45 +305,79 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                                 label: ComicReaderStrings.addBookmark,
                                 onPressed: () => unawaited(_addBookmark()),
                               ),
-                              if (widget.bookRefreshCapability != null)
-                                PopupMenuButton<_ComicOverflowAction>(
-                                  key: _comicOverflowMenuKey,
-                                  tooltip: ComicReaderStrings.more,
-                                  icon: const Icon(Icons.more_vert_rounded),
-                                  onSelected: (_ComicOverflowAction action) {
-                                    switch (action) {
-                                      case _ComicOverflowAction.refreshBook:
-                                        unawaited(_refreshBookFromHost());
-                                    }
-                                  },
-                                  itemBuilder: (BuildContext context) =>
-                                      <PopupMenuEntry<_ComicOverflowAction>>[
-                                        PopupMenuItem<_ComicOverflowAction>(
-                                          value:
-                                              _ComicOverflowAction.refreshBook,
-                                          enabled: !_bookRefreshLoading,
-                                          child: Row(
-                                            children: <Widget>[
-                                              _bookRefreshLoading
-                                                  ? const SizedBox.square(
-                                                      dimension: 20,
-                                                      child:
-                                                          CircularProgressIndicator(
-                                                            strokeWidth: 2,
-                                                          ),
-                                                    )
-                                                  : const Icon(
-                                                      Icons.sync_rounded,
-                                                      size: 20,
-                                                    ),
-                                              const SizedBox(width: 12),
-                                              const Text(
-                                                ComicReaderStrings.refreshBook,
+                              if (widget.bookRefreshCapability != null ||
+                                  widget.dataSource
+                                      is ComicReaderChapterReloadDataSource)
+                                MotionPopupMenuSurface(
+                                  child: PopupMenuButton<_ComicOverflowAction>(
+                                    popUpAnimationStyle: motionDisabled(context)
+                                        ? AnimationStyle.noAnimation
+                                        : null,
+                                    key: _comicOverflowMenuKey,
+                                    tooltip: ComicReaderStrings.more,
+                                    icon: const Icon(Icons.more_vert_rounded),
+                                    onSelected: (_ComicOverflowAction action) {
+                                      switch (action) {
+                                        case _ComicOverflowAction.reloadChapter:
+                                          unawaited(_reloadCurrentChapter());
+                                        case _ComicOverflowAction.refreshBook:
+                                          unawaited(_refreshBookFromHost());
+                                      }
+                                    },
+                                    itemBuilder: (BuildContext context) =>
+                                        <PopupMenuEntry<_ComicOverflowAction>>[
+                                          if (widget.dataSource
+                                              is ComicReaderChapterReloadDataSource)
+                                            PopupMenuItem<_ComicOverflowAction>(
+                                              value: _ComicOverflowAction
+                                                  .reloadChapter,
+                                              enabled:
+                                                  !_loading &&
+                                                  _currentChapter != null,
+                                              child: const Row(
+                                                children: <Widget>[
+                                                  Icon(
+                                                    Icons.refresh_rounded,
+                                                    size: 20,
+                                                  ),
+                                                  SizedBox(width: 12),
+                                                  Text(
+                                                    ComicReaderStrings
+                                                        .reloadChapter,
+                                                  ),
+                                                ],
                                               ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
+                                            ),
+                                          if (widget.bookRefreshCapability !=
+                                              null)
+                                            PopupMenuItem<_ComicOverflowAction>(
+                                              value: _ComicOverflowAction
+                                                  .refreshBook,
+                                              enabled: !_bookRefreshLoading,
+                                              child: Row(
+                                                children: <Widget>[
+                                                  _bookRefreshLoading
+                                                      ? const SizedBox.square(
+                                                          dimension: 20,
+                                                          child:
+                                                              MotionCircularProgressIndicator(
+                                                                strokeWidth: 2,
+                                                              ),
+                                                        )
+                                                      : const Icon(
+                                                          Icons.sync_rounded,
+                                                          size: 20,
+                                                        ),
+                                                  const SizedBox(width: 12),
+                                                  const Text(
+                                                    ComicReaderStrings
+                                                        .refreshBook,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                        ],
+                                  ),
                                 ),
                             ],
                           ),
@@ -404,12 +479,14 @@ extension _ComicReaderChrome on _ComicReaderViewState {
     required String label,
     required VoidCallback onPressed,
   }) {
-    return IconButton(
-      key: key,
-      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-      tooltip: label,
-      icon: Icon(icon),
-      onPressed: onPressed,
+    return MotionIconButtonSurface(
+      child: IconButton(
+        key: key,
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+        tooltip: label,
+        icon: Icon(icon),
+        onPressed: onPressed,
+      ),
     );
   }
 
@@ -461,7 +538,10 @@ extension _ComicReaderChrome on _ComicReaderViewState {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            CircularProgressIndicator(color: palette.accent, strokeWidth: 2),
+            MotionCircularProgressIndicator(
+              color: palette.accent,
+              strokeWidth: 2,
+            ),
             const SizedBox(height: 16),
             Text(
               ComicReaderStrings.loading,
@@ -582,7 +662,9 @@ extension _ComicReaderChrome on _ComicReaderViewState {
     if (!_preferences.pageTurnShortcuts ||
         _settingsVisible ||
         _controlsVisible ||
-        !_scrollController.hasClients) {
+        (_isPageMode
+            ? !_pageController.hasClients
+            : !_scrollController.hasClients)) {
       return;
     }
     final double delta = switch (event.logicalKey) {
@@ -601,7 +683,15 @@ extension _ComicReaderChrome on _ComicReaderViewState {
       _ => 0,
     };
     if (delta == 0) return;
-    _scrollBy(delta);
+    if (_isPageMode) {
+      final reverse =
+          _preferences.readingMode == ComicReadingMode.horizontalRightToLeft &&
+          (event.logicalKey == LogicalKeyboardKey.arrowRight ||
+              event.logicalKey == LogicalKeyboardKey.arrowLeft);
+      _turnPage((reverse ? -delta : delta).sign.toInt(), animate: false);
+    } else {
+      _scrollBy(delta);
+    }
   }
 
   Future<void> _addBookmark() async {

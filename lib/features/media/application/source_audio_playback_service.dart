@@ -10,6 +10,10 @@
 /// Notes:
 /// - Durable state contains only stable content/chapter IDs and position.
 /// - Media URLs, request headers and Runtime authorization remain memory-only.
+/// - The live remember-position preference gates shelf progress in the store;
+///   toggling it never replaces the engine or seeks the current audio.
+/// - Ordinary progress writes are throttled to 10 seconds; pause, selection,
+///   backgrounding and exit still flush. Abrupt termination may lose the tail.
 /// - The native Android foreground service remains provided by audio_service.
 library;
 
@@ -59,6 +63,7 @@ final class SourceAudioPlaybackState {
   const SourceAudioPlaybackState._({
     required this.presentation,
     required this.keepScreenOn,
+    required this.rememberPosition,
     this.sessionId,
     this.request,
     this.controller,
@@ -67,13 +72,15 @@ final class SourceAudioPlaybackState {
     this.exitDecisionRequested = false,
   });
 
-  const SourceAudioPlaybackState.inactive() : this._(presentation: SourceAudioPresentation.inactive, keepScreenOn: true);
+  const SourceAudioPlaybackState.inactive()
+    : this._(presentation: SourceAudioPresentation.inactive, keepScreenOn: true, rememberPosition: true);
 
   const SourceAudioPlaybackState.active({
     required int sessionId,
     required SourceAudioPlaybackRequest request,
     required SourceAudioPresentation presentation,
     required bool keepScreenOn,
+    bool rememberPosition = true,
     AudioPlayerController? controller,
     AudioPlayerFailure? setupFailure,
     bool playerPresented = false,
@@ -87,6 +94,7 @@ final class SourceAudioPlaybackState {
          playerPresented: playerPresented,
          exitDecisionRequested: exitDecisionRequested,
          keepScreenOn: keepScreenOn,
+         rememberPosition: rememberPosition,
        );
 
   final SourceAudioPresentation presentation;
@@ -97,6 +105,7 @@ final class SourceAudioPlaybackState {
   final bool playerPresented;
   final bool exitDecisionRequested;
   final bool keepScreenOn;
+  final bool rememberPosition;
 
   bool get isActive => presentation != SourceAudioPresentation.inactive && sessionId != null && request != null;
 
@@ -109,6 +118,7 @@ final class SourceAudioPlaybackState {
     bool? playerPresented,
     bool? exitDecisionRequested,
     bool? keepScreenOn,
+    bool? rememberPosition,
   }) {
     final currentSessionId = sessionId;
     final currentRequest = request;
@@ -124,6 +134,7 @@ final class SourceAudioPlaybackState {
       playerPresented: playerPresented ?? this.playerPresented,
       exitDecisionRequested: exitDecisionRequested ?? this.exitDecisionRequested,
       keepScreenOn: keepScreenOn ?? this.keepScreenOn,
+      rememberPosition: rememberPosition ?? this.rememberPosition,
     );
   }
 }
@@ -141,6 +152,9 @@ final sourceAudioPlaybackServiceProvider = NotifierProvider<SourceAudioPlaybackS
 final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState> with WidgetsBindingObserver {
   int _nextSessionId = 0;
   int _operationGeneration = 0;
+  int _openGeneration = 0;
+  String? _openingKey;
+  Future<void>? _opening;
   AudioPlayerEngine? _engine;
   AudioPlayerController? _controller;
   SourceAudioPlaylistDataSource? _dataSource;
@@ -157,8 +171,16 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
   @override
   SourceAudioPlaybackState build() {
     WidgetsBinding.instance.addObserver(this);
+    final settings = ref.read(appSettingsProvider);
+    final preferenceSubscription = settings.changes.listen((_) {
+      if (!_disposed && state.isActive) {
+        final enabled = _rememberPosition(settings);
+        if (enabled != state.rememberPosition) state = state.copyWith(rememberPosition: enabled);
+      }
+    });
     ref.onDispose(() {
       _disposed = true;
+      unawaited(preferenceSubscription.cancel());
       _operationGeneration++;
       WidgetsBinding.instance.removeObserver(this);
       unawaited(_disposeCurrentResources());
@@ -168,10 +190,26 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
   }
 
   /// Replaces any existing playback and expands the new global session.
-  Future<void> open(SourceAudioPlaybackRequest request) async {
+  Future<void> open(SourceAudioPlaybackRequest request) {
+    final key = '${request.detail.pluginId}:${request.detail.summary.id}:${request.chapter.id}';
+    if (_openingKey == key && _opening != null) return _opening!;
+    final generation = ++_openGeneration;
+    _openingKey = key;
+    final task = _open(request, generation);
+    _opening = task;
+    return task.whenComplete(() {
+      if (identical(_opening, task)) {
+        _opening = null;
+        _openingKey = null;
+      }
+    });
+  }
+
+  Future<void> _open(SourceAudioPlaybackRequest request, int generation) async {
     await (_stopFuture ?? Future<void>.value());
-    await stop();
-    if (_disposed) return;
+    if (_disposed || generation != _openGeneration) return;
+    await _stopCurrent();
+    if (_disposed || generation != _openGeneration) return;
     final settings = ref.read(appSettingsProvider);
     final keepScreenOn = settings.supports(AppSettingKeys.audioKeepScreenOn) ? settings.get(AppSettingKeys.audioKeepScreenOn) : true;
     final sessionId = ++_nextSessionId;
@@ -182,6 +220,7 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
       request: request,
       presentation: SourceAudioPresentation.expanded,
       keepScreenOn: keepScreenOn,
+      rememberPosition: _rememberPosition(settings),
     );
     unawaited(_prepare(sessionId, request));
     await completion.future;
@@ -231,6 +270,7 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
       }
       return;
     }
+    final settings = ref.read(appSettingsProvider);
     AudioPlayerController? localController;
     SourceAudioPlaylistDataSource? localDataSource;
     try {
@@ -256,6 +296,7 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
         initialTrackId: request.chapter.id,
         library: library,
         libraryItemId: itemId,
+        rememberPosition: () => _rememberPosition(settings),
       );
       localController = AudioPlayerController();
       final serviceObserver = _SourceAudioPlaybackServiceObserver(
@@ -285,6 +326,7 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
             (platformCapabilities.isOhos ? createOhosAudioPlaybackBackend() : null),
         proxyUri: proxyUri,
         observer: observer,
+        saveInterval: const Duration(seconds: 10),
         prefetchBatchSize: 1,
         prefetchLeadTime: const Duration(seconds: 30),
       );
@@ -364,6 +406,15 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
 
   /// Pauses, cancels and releases the matching session before returning.
   Future<void> stop({int? sessionId}) {
+    if (sessionId == null || state.sessionId == sessionId) {
+      _openGeneration++;
+      _openingKey = null;
+      _opening = null;
+    }
+    return _stopCurrent(sessionId: sessionId);
+  }
+
+  Future<void> _stopCurrent({int? sessionId}) {
     final activeSessionId = state.sessionId;
     if (activeSessionId == null || (sessionId != null && activeSessionId != sessionId)) {
       return _stopFuture ?? Future<void>.value();
@@ -415,6 +466,11 @@ final class SourceAudioPlaybackService extends Notifier<SourceAudioPlaybackState
   }
 
   Future<void> setKeepScreenOn(bool enabled) => _screenLifecycle?.setKeepScreenOn(enabled) ?? Future<void>.value();
+
+  static bool _rememberPosition(AppSettingsManager settings) =>
+      settings.supports(AppSettingKeys.audioRememberPosition) ? settings.get(AppSettingKeys.audioRememberPosition) : true;
+
+  Future<void> setRememberPosition(bool enabled) => ref.read(appSettingsProvider).set(AppSettingKeys.audioRememberPosition, enabled);
 
   void _completeCurrent() {
     final completion = _completion;

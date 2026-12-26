@@ -19,8 +19,16 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
+    if (!const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME') && !supportsNativeSourceImport) {
+      expect(find.byKey(const Key('data-source-add-native')), findsNothing);
+      expect(find.byKey(const Key('data-source-add-node')), findsOneWidget);
+      return;
+    }
     expect(find.byKey(const Key('data-source-add-native')), findsOneWidget);
-    expect(find.text('原生数据源'), findsOneWidget);
+    if (!supportsSourceCollectionImport) {
+      expect(find.text('本地安装包（原生）'), findsOneWidget);
+      expect(find.byKey(const Key('data-source-add-node')), findsNothing);
+    }
     await tester.tap(find.byKey(const Key('data-source-add-native')));
     await tester.pumpAndSettle();
     expect(result, DataSourceImportChoice.native);

@@ -3,15 +3,70 @@ library;
 
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_verification.dart';
 import 'package:mg_read/features/plugins/presentation/source_verification_page.dart';
 import 'package:mg_read/platform/platform_capabilities.dart';
 
 void main() {
+  setUpAll(() async {
+    await (FontLoader(
+      'packages/novel_reader_ui/MiSans',
+    )..addFont(rootBundle.load('packages/novel_reader_ui/assets/fonts/MiSansVF.ttf'))).load();
+    await (FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+  });
+
+  testWidgets('TV verification filters completed results and opens stage details after cancellation', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = _PendingGateway(firstFails: true);
+    await _mount(tester, gateway, tv: true);
+    await tester.tap(find.byKey(const Key('source-verification-cancel')));
+    await tester.pumpAndSettle();
+    expect(gateway.cancellation!.isCancelled, isTrue);
+    await tester.pump(const Duration(milliseconds: 400));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/tv_source_verification_dark.png'));
+    await tester.tap(find.byKey(const Key('tv-verification-filter-passed')));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无符合条件的结果'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('tv-verification-filter-issues')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-verification-result-source-0')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('失败'), findsWidgets);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('返回'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('short large-text TV exit confirmation initially continues the running session', (tester) async {
+    tester.view.physicalSize = const Size(640, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = _PendingGateway();
+    await _mount(tester, gateway, tv: true, largeText: true);
+    await tester.tap(find.byKey(const Key('source-verification-back')));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('中断检测并退出？'), findsNothing);
+    expect(gateway.cancellation!.isCancelled, isFalse);
+    await tester.tap(find.byKey(const Key('source-verification-cancel')));
+    await tester.pumpAndSettle();
+    expect(gateway.cancellation!.isCancelled, isTrue);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('back confirmation can continue or abort the running request', (tester) async {
     final gateway = _PendingGateway();
     var exits = 0;
@@ -51,7 +106,12 @@ void main() {
     );
     unawaited(
       navigatorKey.currentState!.push<void>(
-        MaterialPageRoute(builder: (_) => SourceVerificationPage(onBackRequested: () => navigatorKey.currentState!.pop())),
+        MaterialPageRoute(
+          builder: (_) => SourceVerificationPage(
+            capabilities: PlatformCapabilities.forOperatingSystem('ohos'),
+            onBackRequested: () => navigatorKey.currentState!.pop(),
+          ),
+        ),
       ),
     );
     await tester.pump();
@@ -137,18 +197,27 @@ Future<void> _mount(
   _PendingGateway gateway, {
   VoidCallback? onBack,
   bool largeText = false,
+  bool tv = false,
   PlatformCapabilities? capabilities,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [sourceContentGatewayProvider.overrideWithValue(gateway)],
+      overrides: [
+        sourceContentGatewayProvider.overrideWithValue(gateway),
+        if (tv)
+          sourceVerificationEngineProvider.overrideWithValue(SourceVerificationEngine(gateway, stopwatchFactory: _GoldenStopwatch.new)),
+      ],
       child: MaterialApp(
-        theme: AppTheme.light(),
+        debugShowCheckedModeBanner: false,
+        theme: tv ? appTvTheme(AppTheme.dark()) : AppTheme.light(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(largeText ? 1.5 : 1)),
-          child: child!,
+          child: TvModeScope(enabled: tv, onChanged: (_) {}, child: child!),
         ),
-        home: SourceVerificationPage(onBackRequested: onBack ?? () {}, capabilities: capabilities),
+        home: SourceVerificationPage(
+          onBackRequested: onBack ?? () {},
+          capabilities: capabilities ?? PlatformCapabilities.forOperatingSystem('windows'),
+        ),
       ),
     ),
   );
@@ -194,4 +263,27 @@ final class _PendingGateway implements SourceContentGateway, CancellableSourceCo
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw StateError('Unexpected request: ${invocation.memberName}');
+}
+
+/// Golden timing is deliberately constant; rendering speed must not change elapsed labels.
+class _GoldenStopwatch implements Stopwatch {
+  bool _running = false;
+  @override
+  bool get isRunning => _running;
+  @override
+  Duration get elapsed => Duration.zero;
+  @override
+  int get elapsedTicks => 0;
+  @override
+  int get elapsedMicroseconds => 0;
+  @override
+  int get elapsedMilliseconds => 0;
+  @override
+  int get frequency => 1000000;
+  @override
+  void start() => _running = true;
+  @override
+  void stop() => _running = false;
+  @override
+  void reset() {}
 }

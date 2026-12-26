@@ -9,15 +9,16 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'source_management_tv.dart';
 
 import 'package:mg_read/core/errors/app_error.dart';
 
 Future<void> showPluginImportErrorDialog(BuildContext context, Object error) {
   final appError = AppError.fromUnknown(error);
   final detail = appError.detail;
-  return showDialog<void>(
+  return showSourceManagementDialog<void>(
     context: context,
-    builder: (BuildContext dialogContext) => AlertDialog(
+    builder: (BuildContext dialogContext) => SourceManagementDialog(
       title: const Text('数据源导入失败'),
       content: SelectableText(
         '${pluginImportErrorMessage(appError.code)}\n\n'

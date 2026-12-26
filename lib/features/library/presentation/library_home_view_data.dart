@@ -7,6 +7,7 @@
 /// 注意：
 /// - 页面构建不得在此处触发封面、Runtime 或持久化读取。
 /// - 无来源身份的封面由组件使用本地降级插画。
+/// - 未读数量表示当前位置之后的章节；进度位置未知时不把整本书误报为未读。
 ///
 library;
 
@@ -32,7 +33,11 @@ final class LibraryHomeViewData {
 
   /// Maps the currently narrow local overview contract without inventing
   /// reading progress, chapter metadata, source availability, or timestamps.
-  factory LibraryHomeViewData.fromLocalOverview(LibraryOverview overview, {Iterable<String> blurredBookIds = const <String>[]}) {
+  factory LibraryHomeViewData.fromLocalOverview(
+    LibraryOverview overview, {
+    Iterable<String> blurredBookIds = const <String>[],
+    bool showUnreadBadges = true,
+  }) {
     final blurredIds = blurredBookIds.toSet();
     final current = overview.continueReading;
     final currentIndex = current == null ? -1 : overview.items.indexOf(current);
@@ -71,23 +76,32 @@ final class LibraryHomeViewData {
           id: entry.value.id,
           title: entry.value.title,
           contentKind: entry.value.contentKind,
+          readingProgress: entry.value.readingProgress,
           subtitle: _librarySubtitle(entry.value),
           coverUrl: entry.value.coverUrl,
           coverBytes: entry.value.coverBytes,
           coverRequest: _coverRequest(entry.value),
           coverVariant: LibraryCoverVariant.values[entry.key % LibraryCoverVariant.values.length],
           coverOrientation: entry.value.coverOrientation,
-          status: LibraryBookStatus.local,
+          status: entry.value.isLocalDocument ? LibraryBookStatus.local : LibraryBookStatus.ongoing,
+          unreadChapterCount: showUnreadBadges ? _unreadChapterCount(entry.value) : 0,
           isCoverBlurred: blurredIds.contains(entry.value.id),
         ),
       ),
     );
   }
 
-  /// Projects only items with a durable reading position for the history page.
+  /// Projects durable reader and media activity without requiring a book fraction.
   factory LibraryHomeViewData.fromReadingHistory(LibraryOverview overview) {
-    final items = overview.items.where((item) => item.readingProgress != null && item.lastReadAtUtc != null).toList()
-      ..sort((a, b) => b.lastReadAtUtc!.compareTo(a.lastReadAtUtc!));
+    final items =
+        overview.items
+            .where(
+              (item) =>
+                  item.lastReadAtUtc != null &&
+                  (item.readingProgress != null || item.contentKind == ContentKind.video || item.contentKind == ContentKind.audio),
+            )
+            .toList()
+          ..sort((a, b) => b.lastReadAtUtc!.compareTo(a.lastReadAtUtc!));
     return LibraryHomeViewData(
       isPresentationFixture: false,
       continueReading: null,
@@ -97,6 +111,7 @@ final class LibraryHomeViewData {
           id: item.id,
           title: item.title,
           contentKind: item.contentKind,
+          readingProgress: item.readingProgress,
           subtitle: _librarySubtitle(item),
           activityLabel: _readingHistoryLabel(item.lastReadAtUtc!),
           coverUrl: item.coverUrl,
@@ -104,7 +119,7 @@ final class LibraryHomeViewData {
           coverRequest: _coverRequest(item),
           coverVariant: LibraryCoverVariant.values[entry.key % LibraryCoverVariant.values.length],
           coverOrientation: item.coverOrientation,
-          status: LibraryBookStatus.local,
+          status: item.isLocalDocument ? LibraryBookStatus.local : LibraryBookStatus.ongoing,
         );
       }),
     );
@@ -128,7 +143,22 @@ final class LibraryHomeViewData {
   final int? availableSourceCount;
 }
 
+int _unreadChapterCount(LibraryItemSummary item) {
+  if (item.contentKind != ContentKind.novel && item.contentKind != ContentKind.manga) return 0;
+  final count = item.chapterCount;
+  if (count == null || count <= 0) return 0;
+  final position = item.readingChapterIndex;
+  if (position == null) {
+    return item.lastReadAtUtc == null && item.readingProgress == null ? count : 0;
+  }
+  if (position < 0) return 0;
+  return (count - (position + 1)).clamp(0, count);
+}
+
 BookCoverRequest? _coverRequest(LibraryItemSummary item) {
+  if (item.isLocalDocument && item.localGeneration != null) {
+    return BookCoverRequest.local(itemId: item.id, generation: item.localGeneration!);
+  }
   final pluginId = item.coverPluginId;
   final pluginVersion = item.coverPluginVersion;
   final remoteContentId = item.coverRemoteContentId;

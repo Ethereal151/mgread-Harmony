@@ -7,6 +7,7 @@
 /// - Sheets issue commands through the public controller and own no media state.
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -15,7 +16,7 @@ import 'package:flutter/material.dart';
 import '../api/audio_artwork.dart';
 import '../api/audio_controller.dart';
 import '../api/audio_models.dart';
-import 'audio_player_glass.dart';
+import 'audio_player_surface.dart';
 import 'audio_player_theme.dart';
 
 Future<void> showAudioQueueSheet(
@@ -24,14 +25,24 @@ Future<void> showAudioQueueSheet(
   required AudioPlayerController controller,
   AudioQueueArtworkBuilder? artworkBuilder,
 }) => showModalBottomSheet<void>(
+  enableDrag: !motionDisabled(context),
   context: context,
+  sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : null,
   isScrollControlled: true,
   backgroundColor: Colors.transparent,
-  barrierColor: const Color(0x24000000),
-  builder: (sheetContext) => _AudioQueueSheet(
-    snapshot: snapshot,
-    controller: controller,
-    artworkBuilder: artworkBuilder,
+  barrierColor: AudioPlayerColors.scrim,
+  builder: motionOverlayBuilder(
+    context,
+    (sheetContext) => MotionTheme(
+      data: Theme.of(sheetContext),
+      child: _AudioQueueSheet(
+        snapshot: snapshot,
+        controller: controller,
+        artworkBuilder: artworkBuilder,
+      ),
+    ),
   ),
 );
 
@@ -88,14 +99,15 @@ class _AudioQueueSheetState extends State<_AudioQueueSheet> {
     return SafeArea(
       top: false,
       child: FractionallySizedBox(
-        heightFactor: 0.92,
+        heightFactor: 0.84,
         alignment: Alignment.bottomCenter,
-        child: AudioGlassPanel(
+        child: AudioSurfacePanel(
           key: const Key('audio-queue-glass'),
-          borderRadius: BorderRadius.zero,
-          tone: AudioGlassTone.soft,
-          blur: 36,
-          child: Material(
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(AudioPlayerMetrics.sheetRadius),
+          ),
+          tone: AudioSurfaceTone.strong,
+          child: MotionMaterial(
             color: Colors.transparent,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -114,7 +126,7 @@ class _AudioQueueSheetState extends State<_AudioQueueSheet> {
                               style: Theme.of(context).textTheme.titleLarge
                                   ?.copyWith(
                                     color: AudioPlayerColors.ink,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w600,
                                   ),
                             ),
                             const SizedBox(height: 3),
@@ -126,11 +138,13 @@ class _AudioQueueSheetState extends State<_AudioQueueSheet> {
                           ],
                         ),
                       ),
-                      IconButton(
-                        key: const Key('audio-queue-close'),
-                        tooltip: '关闭章节列表',
-                        onPressed: () => Navigator.of(context).pop(),
-                        icon: const Icon(Icons.close_rounded),
+                      MotionIconButtonSurface(
+                        child: IconButton(
+                          key: const Key('audio-queue-close'),
+                          tooltip: '关闭章节列表',
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
                       ),
                     ],
                   ),
@@ -208,25 +222,16 @@ class _AudioQueueTile extends StatelessWidget {
               color: entry.isLocked
                   ? AudioPlayerColors.subtle
                   : AudioPlayerColors.ink,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Material(
-        color: selected
-            ? Colors.white.withValues(alpha: 0.13)
-            : Colors.white.withValues(alpha: 0.05),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(
-            color: selected
-                ? AudioPlayerColors.accentBorder
-                : AudioPlayerColors.divider,
-          ),
-        ),
+      child: MotionMaterial(
+        color: selected ? AudioPlayerColors.accentSoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(12),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
             child: Row(
@@ -260,7 +265,7 @@ class _AudioQueueTile extends StatelessWidget {
                         entry.isLocked
                             ? '需解锁后播放'
                             : selected
-                            ? '正在播放'
+                            ? (playing ? '正在播放' : '已暂停')
                             : entry.creator ?? '可播放',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,

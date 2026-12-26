@@ -1,4 +1,7 @@
 /// Playback commands, persistence and user interaction actions for the view.
+/// Playing chrome times out after the last interaction, including in TV mode;
+/// modal controls suspend the timer and restart it when they close.
+/// Explicit playback toggles reveal chrome, including keyboard pause after hiding.
 part of 'video_player_view.dart';
 
 extension _VideoPlayerViewActions on _VideoPlayerViewState {
@@ -83,6 +86,7 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
         (loadGeneration != null && !_isCurrentLoad(loadGeneration))) {
       return null;
     }
+    _tvSeekGesture.cancel();
     final int generation = ++_episodeGeneration;
     _cancelFirstFrameTimeout();
     _completionGeneration = 0;
@@ -91,8 +95,9 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
     _update(() {
       _status = VideoPlayerStatus.loading;
       _failure = null;
-      _controlsVisible = true;
+      _controlsVisible = !widget.tvMode;
     });
+    if (widget.tvMode) _focusNode.requestFocus();
     return generation;
   }
 
@@ -156,15 +161,23 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
     await _flushProgress(force: true);
   }
 
-  Future<void> _actionPlayOrPause() =>
-      _backendState.playing ? _actionPause() : _actionPlay();
+  Future<void> _actionPlayOrPause() async {
+    _showControls();
+    if (_backendState.playing) {
+      await _actionPause();
+    } else {
+      await _actionPlay();
+    }
+  }
 
   Future<void> _actionSeek(Duration position) async {
+    final generation = _episodeGeneration;
     final target = _clampPosition(position, _backendState.duration);
     await _runPlaybackCommand(
       (backend) => backend.seek(target),
       code: 'seek_failed',
     );
+    if (_disposed || generation != _episodeGeneration) return;
     _progressDirty = true;
     _scheduleProgressSave();
     _showControls();
@@ -191,10 +204,6 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
   }
 
   Future<void> _actionPlayPreviousEpisode() async {
-    if (_backendState.position >= const Duration(seconds: 5)) {
-      await _actionReplay();
-      return;
-    }
     await _selectAdjacentEpisode(-1);
   }
 
@@ -275,6 +284,14 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
   }
 
   Future<void> _actionToggleControls() async {
+    if (widget.tvMode) {
+      if (_controlsVisible) {
+        _tvHideControls();
+      } else {
+        _tvReveal();
+      }
+      return;
+    }
     // A tap on the hidden gesture layer can also deliver its pointer-up to
     // the chrome after the chrome is rebuilt. Cancel the timer before the
     // rebuild and start a fresh one after the frame, otherwise the timer
@@ -284,9 +301,11 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
     _controlsTimer = null;
     _update(() => _controlsVisible = !wasVisible);
     if (wasVisible) return;
-    await WidgetsBinding.instance.endOfFrame;
-    if (_disposed || !_controlsVisible) return;
-    _scheduleControlsHide();
+    // The host may await the action before it pumps the next frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !_controlsVisible) return;
+      _scheduleControlsHide();
+    });
   }
 
   Future<void> _actionRequestFullscreen(bool fullscreen) async {
@@ -304,12 +323,16 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
   }
 
   Future<void> _actionRequestExit() async {
+    _tvSeekGesture.cancel();
     if (_fullscreenRequested) {
       await _actionRequestFullscreen(false);
       return;
     }
     if (_exitRequested) return;
     _exitRequested = true;
+    // An exit invalidates pending resolution/open even before the route pops.
+    _loadGeneration++;
+    _episodeGeneration++;
     _playbackDesired = false;
     await _pauseBackend(code: 'exit_pause_failed', reportFailure: false);
     await _flushProgress(force: true);
@@ -411,7 +434,12 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
     final group = _group;
     final episode = _episode;
     final contentId = _activeContentId;
-    if (group == null || episode == null || contentId == null) return null;
+    if (!_episodeOpened ||
+        group == null ||
+        episode == null ||
+        contentId == null) {
+      return null;
+    }
     return VideoPlaybackProgress(
       contentId: contentId,
       groupId: group.id,
@@ -467,12 +495,21 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
     if (!_backendState.playing ||
         !_backendState.firstFrameReady ||
         !_controlsVisible ||
-        _disposed) {
+        _disposed ||
+        _pointerOverControls) {
       return;
     }
     _controlsTimer = Timer(widget.controlsAutoHideDelay, () {
-      if (_disposed || !_backendState.playing) return;
-      _update(() => _controlsVisible = false);
+      if (_disposed ||
+          !_backendState.playing ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      if (widget.tvMode) {
+        _tvHideControls();
+      } else {
+        _update(() => _controlsVisible = false);
+      }
     });
   }
 
@@ -484,6 +521,7 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
     }
     _controlsTimer?.cancel();
     final selected = await showVideoEpisodeSheet(
+      tvMode: widget.tvMode,
       context: context,
       groups: content.groups,
       activeGroupId: _group?.id,
@@ -512,7 +550,9 @@ extension _VideoPlayerViewActions on _VideoPlayerViewState {
             }
           : null,
     );
-    if (!mounted || selected == null) return;
+    if (!mounted) return;
+    _scheduleControlsHide();
+    if (selected == null) return;
     await _actionSelectEpisode(selected.groupId, selected.episodeId);
     _focusNode.requestFocus();
   }

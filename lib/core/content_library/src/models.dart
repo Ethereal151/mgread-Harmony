@@ -10,43 +10,14 @@
 /// - 可再生数据源详情只作为本地优先展示摘要，远端仍可在后台刷新。
 library;
 
+import 'package:mg_read/core/content_limits.dart';
+
 /// The single global capacity shared by shelf writes, statistics and sync.
-const int bookshelfMaxItemCount = 100;
+const int bookshelfMaxItemCount = ContentLimits.shelfItems;
 
 const String bookshelfCapacityExceededCode = 'bookshelf_capacity_exceeded';
 
-/// Maximum number of lightweight operation notifications retained locally.
-const int libraryNotificationMaxCount = 100;
-
-/// Stable notification kinds. Content updates are reserved for the future
-/// background-refresh producer while shelf mutations are live today.
-enum LibraryNotificationKind {
-  bookshelfAdded('bookshelf_added'),
-  bookshelfRemoved('bookshelf_removed'),
-  contentUpdated('content_updated');
-
-  const LibraryNotificationKind(this.code);
-  final String code;
-
-  static LibraryNotificationKind? fromCode(String code) => switch (code) {
-    'bookshelf_added' => bookshelfAdded,
-    'bookshelf_removed' => bookshelfRemoved,
-    'content_updated' => contentUpdated,
-    _ => null,
-  };
-}
-
-/// One bounded local notification projection.
-final class LibraryNotification {
-  const LibraryNotification({required this.id, required this.kind, required this.title, required this.occurredAt});
-
-  final String id;
-  final LibraryNotificationKind kind;
-  final String title;
-  final DateTime occurredAt;
-}
-
-/// Stable business failure raised when a write would create item 101.
+/// Stable business failure raised when a write exceeds the shared shelf capacity.
 final class BookshelfCapacityExceededException implements Exception {
   const BookshelfCapacityExceededException({required this.currentCount, required this.requestedNewItems});
 
@@ -207,7 +178,32 @@ final class LibraryItemSource {
   const LibraryItemSource({required this.pluginId, required this.pluginVersion, required this.remoteContentId})
     : assert(pluginId != ''),
       assert(pluginVersion != ''),
-      assert(remoteContentId != '');
+      assert(remoteContentId != ''),
+      documentId = null,
+      localFormat = null,
+      generation = null,
+      documentAliases = const [],
+      coverHash = null;
+
+  const LibraryItemSource.local({
+    required String documentId,
+    required String format,
+    this.generation,
+    this.coverHash,
+    this.documentAliases = const [],
+  }) : documentId = documentId,
+       localFormat = format,
+       pluginId = '',
+       pluginVersion = '',
+       remoteContentId = documentId;
+
+  final String? documentId;
+  final String? localFormat;
+  final String? generation;
+  final String? coverHash;
+  final List<String> documentAliases;
+  bool matchesLocalDocument(String id) => isLocal && (documentId == id || documentAliases.contains(id));
+  bool get isLocal => documentId != null;
 
   final String pluginId;
   final String pluginVersion;
@@ -217,6 +213,9 @@ final class LibraryItemSource {
 /// Bounded shelf-card projection returned by one metadata query.
 final class LibraryShelfProjection {
   const LibraryShelfProjection({
+    this.categories = const <String>[],
+    this.tags = const <String>[],
+    this.attributes = const <LibraryItemAttribute>[],
     required this.itemId,
     required this.kind,
     required this.title,
@@ -246,6 +245,9 @@ final class LibraryShelfProjection {
   final int? sourceChapterCount;
   final int catalogCount;
   final String? summaryExcerpt;
+  final List<String> categories;
+  final List<String> tags;
+  final List<LibraryItemAttribute> attributes;
   final ContentKind? progressKind;
   final int? chapterPosition;
   final double? bookFraction;

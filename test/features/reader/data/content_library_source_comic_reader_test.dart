@@ -117,6 +117,7 @@ void main() {
       pages: <PluginMangaPage>[_page(policy: PluginMangaPageResourcePolicy.sessionOnly)],
     );
     final adapter = ContentLibraryComicReaderDataSource(library: fixture.library, gateway: gateway, item: fixture.manga);
+    expect(adapter, isA<ComicReaderPreciseProgressDataSource>());
     final book = await adapter.loadBookInfo(fixture.manga.id.value);
     expect(book.sourceName, 'fixture');
     expect(book.sourceUrl, Uri.parse('https://fixture.example/comic'));
@@ -208,6 +209,98 @@ void main() {
     expect(offline.chapterCalls, 0);
     expect(offline.contentCalls, 0, reason: 'a valid durable manifest should open without probing the offline source');
   });
+
+  test('prepares the saved cached image when the first image is unavailable', () async {
+    final fixture = await _LibraryFixture.open();
+    addTearDown(fixture.close);
+    final bookId = fixture.manga.id.value;
+    final online = ContentLibraryComicReaderDataSource(
+      library: fixture.library,
+      gateway: _Gateway(
+        pages: <PluginMangaPage>[
+          _page(),
+          _page(id: 'image-2', index: 1),
+        ],
+      ),
+      item: fixture.manga,
+      fetcher: (_) async => Uint8List.fromList(<int>[7, 8, 9]),
+    );
+    addTearDown(online.dispose);
+    await online.loadImageBytes(bookId, 'chapter-1', 'image-2');
+    final store = ContentLibraryComicReaderStateStore(fixture.library, itemId: fixture.manga.id);
+    final releaseSave = Completer<void>();
+    final save = store.progressWriteQueue.enqueue(bookId, () async {
+      await releaseSave.future;
+      await store.saveProgress(bookId, const ComicReaderProgress(chapterId: 'chapter-1', imageId: 'image-2', imageFraction: .4));
+    });
+
+    final offline = _Gateway(failChapters: true, failContent: true);
+    var fetches = 0;
+    ContentLibraryComicReaderDataSource reopen() {
+      final source = ContentLibraryComicReaderDataSource(
+        library: fixture.library,
+        gateway: offline,
+        item: fixture.manga,
+        fetcher: (_) async {
+          fetches++;
+          throw StateError('network offline');
+        },
+      );
+      addTearDown(source.dispose);
+      return source;
+    }
+
+    final warmed = reopen();
+    final warming = warmed.warmLocalFirstContent();
+    try {
+      expect(await fixture.library.loadProgress(fixture.manga.id), isNull);
+    } finally {
+      releaseSave.complete();
+      await save;
+    }
+    expect(await warming, 3);
+    final normal = reopen();
+    expect((await normal.prepareFirstContent()).estimatedBytes, 3);
+    expect(await normal.loadImageBytes(bookId, 'chapter-1', 'image-2'), <int>[7, 8, 9]);
+    expect(fetches, 0);
+    expect(offline.contentCalls, 0);
+  });
+
+  for (final resume in [false, true]) {
+    test('prepares the ${resume ? 'resumed' : 'first'} chapter when its opening image is unavailable', () async {
+      final fixture = await _LibraryFixture.open();
+      addTearDown(fixture.close);
+      final bookId = fixture.manga.id.value;
+      final store = ContentLibraryComicReaderStateStore(fixture.library, itemId: fixture.manga.id);
+      const saved = ComicReaderProgress(chapterId: 'chapter-1', imageId: 'image-2', imageFraction: .4);
+      if (resume) await store.saveProgress(bookId, saved);
+
+      final fetched = <String>[];
+      final unavailable = resume ? '/second.png' : '/first.png';
+      final source = ContentLibraryComicReaderDataSource(
+        library: fixture.library,
+        gateway: _Gateway(
+          pages: <PluginMangaPage>[
+            _page(url: Uri.parse('https://fixture/first.png')),
+            _page(id: 'image-2', index: 1, url: Uri.parse('https://fixture/second.png')),
+          ],
+        ),
+        item: fixture.manga,
+        fetcher: (uri) async {
+          fetched.add(uri.path);
+          if (uri.path == unavailable) throw StateError('Manga image unavailable');
+          return Uint8List.fromList(<int>[7, 8, 9]);
+        },
+      );
+      addTearDown(source.dispose);
+      expect((await source.prepareFirstContent()).estimatedBytes, 0);
+      expect(fetched, isEmpty);
+      await expectLater(source.loadImageBytes(bookId, 'chapter-1', resume ? 'image-2' : 'image-1'), throwsA(isA<ReaderFailure>()));
+      expect(await source.loadImageBytes(bookId, 'chapter-1', resume ? 'image-1' : 'image-2'), <int>[7, 8, 9]);
+      final reopened = ContentLibraryComicReaderStateStore(fixture.library, itemId: fixture.manga.id);
+      expect(await reopened.loadProgress(bookId), resume ? saved : null);
+    });
+  }
 
   test('reopens an evicted runtime manifest from persistent metadata', () async {
     final fixture = await _LibraryFixture.open();
@@ -357,7 +450,7 @@ void main() {
     expect(gateway.contentCalls, 1, reason: 'valid durable and refreshable URLs should not require a Runtime manifest refresh');
   });
 
-  test('single-flights concurrent requests for the same image', () async {
+  test('coalesces concurrent image loads and replaces bytes on retry', () async {
     final fixture = await _LibraryFixture.open();
     addTearDown(fixture.close);
     final gateway = _Gateway(pages: <PluginMangaPage>[_page()]);
@@ -365,20 +458,95 @@ void main() {
     final started = Completer<void>();
     var fetchCalls = 0;
     Future<Uint8List> fetch(Uri _) async {
-      fetchCalls++;
+      final attempt = ++fetchCalls;
       if (!started.isCompleted) started.complete();
       await release.future;
-      return Uint8List.fromList(<int>[9]);
+      return Uint8List.fromList(<int>[attempt == 1 ? 9 : 8]);
     }
 
     final adapter = ContentLibraryComicReaderDataSource(library: fixture.library, gateway: gateway, item: fixture.manga, fetcher: fetch);
+    addTearDown(adapter.dispose);
     final first = adapter.loadImageBytes(fixture.manga.id.value, 'chapter-1', 'image-1');
     final second = adapter.loadImageBytes(fixture.manga.id.value, 'chapter-1', 'image-1');
     await started.future.timeout(const Duration(seconds: 5));
+    final retry = adapter.reloadImageBytes(fixture.manga.id.value, 'chapter-1', 'image-1');
+    final sameRetry = adapter.reloadImageBytes(fixture.manga.id.value, 'chapter-1', 'image-1');
+    final loadDuringRetry = adapter.loadImageBytes(fixture.manga.id.value, 'chapter-1', 'image-1');
     expect(fetchCalls, 1);
     release.complete();
     expect(await Future.wait(<Future<Uint8List>>[first, second]), everyElement(<int>[9]));
+    expect(await Future.wait(<Future<Uint8List>>[retry, sameRetry, loadDuringRetry]), everyElement(<int>[8]));
+    expect(await adapter.loadImageBytes(fixture.manga.id.value, 'chapter-1', 'image-1'), <int>[8]);
+    expect(fetchCalls, 2);
     expect(gateway.contentCalls, 1);
+  });
+
+  test('chapter reload drains old writes, clears that chapter and refetches every page', () async {
+    final fixture = await _LibraryFixture.open();
+    addTearDown(fixture.close);
+    final gateway = _Gateway(
+      pages: [
+        _page(),
+        _page(id: 'image-2', index: 1),
+      ],
+    );
+    final oldDownloadStarted = Completer<void>();
+    final finishOldDownload = Completer<void>();
+    final finishFreshDownloads = Completer<void>();
+    var fetchCalls = 0;
+    final adapter = ContentLibraryComicReaderDataSource(
+      library: fixture.library,
+      gateway: gateway,
+      item: fixture.manga,
+      fetcher: (_) async {
+        final attempt = ++fetchCalls;
+        if (attempt == 1) {
+          oldDownloadStarted.complete();
+          await finishOldDownload.future;
+        } else {
+          await finishFreshDownloads.future;
+        }
+        return Uint8List.fromList([attempt]);
+      },
+    );
+    addTearDown(adapter.dispose);
+    final bookId = fixture.manga.id.value;
+    const version = 1700000000000;
+    Future<List<int>?> read(String chapter, String image) =>
+        fixture.library.readMangaImage(itemId: fixture.manga.id, chapterId: chapter, pageId: image, contentVersion: version);
+    for (final chapter in ['chapter-1', 'chapter-2']) {
+      await fixture.library.saveMangaImage(
+        itemId: fixture.manga.id,
+        chapterId: chapter,
+        pageId: 'image-2',
+        contentVersion: version,
+        bytes: [9],
+        mimeType: 'image/png',
+      );
+    }
+
+    final old = adapter.loadImageBytes(bookId, 'chapter-1', 'image-1');
+    await oldDownloadStarted.future;
+    final reload = adapter.reloadChapterContent(bookId, 'chapter-1');
+    final concurrent = adapter.loadImageBytes(bookId, 'chapter-1', 'image-1');
+    expect(adapter.reloadChapterContent(bookId, 'chapter-1'), same(reload));
+    expect(fetchCalls, 1);
+    finishOldDownload.complete();
+    expect(await old, [1]);
+
+    final manifest = await reload;
+    expect(manifest.images.map((page) => page.id), ['image-1', 'image-2']);
+    expect(await read('chapter-1', 'image-1'), isNull);
+    expect(await read('chapter-1', 'image-2'), isNull);
+    expect(await read('chapter-2', 'image-2'), [9]);
+
+    finishFreshDownloads.complete();
+    expect(await concurrent, [2]);
+    expect(await adapter.loadImageBytes(bookId, 'chapter-1', 'image-2'), [3]);
+    expect(await read('chapter-1', 'image-1'), [2]);
+    expect(await read('chapter-1', 'image-2'), [3]);
+    expect(fetchCalls, 3);
+    expect(gateway.contentCalls, 2);
   });
 
   test('reuses one owned HTTP client for multiple images and closes it on dispose', () async {
@@ -488,6 +656,7 @@ void main() {
       readingMode: ComicReadingMode.horizontalRightToLeft,
       singleHandMode: true,
       imageSpacing: 12,
+      contentWidthFraction: .65,
     );
     final bookmark = ComicReaderBookmark(
       id: 'bookmark-1',
@@ -499,6 +668,8 @@ void main() {
       createdAt: DateTime.utc(2026, 1, 2),
     );
 
+    await fixture.settings!.set(AppSettingKeys.comicReaderPreferences, <String, Object?>{'brightness': .8});
+    expect((await store.loadPreferences())!.contentWidthFraction, 1);
     await store.saveProgress(fixture.manga.id.value, progress);
     await store.savePreferences(preferences);
     await store.addBookmark(bookmark);
@@ -535,10 +706,10 @@ void main() {
     'empty': (response) async {
       response.headers.contentType = ContentType('image', 'png');
     },
-    'larger than 8 MiB': (response) async {
+    'larger than 50 MiB': (response) async {
       response.headers.contentType = ContentType('image', 'png');
       final chunk = Uint8List(1024 * 1024);
-      for (var index = 0; index < 9; index++) {
+      for (var index = 0; index < 51; index++) {
         response.add(chunk);
       }
     },
@@ -547,8 +718,12 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       server.listen((request) async {
-        await failure.value(request.response);
-        await request.response.close();
+        try {
+          await failure.value(request.response);
+          await request.response.close();
+        } on SocketException {
+          // An oversize response is intentionally canceled by the reader.
+        }
       });
       final fixture = await _LibraryFixture.open();
       addTearDown(fixture.close);

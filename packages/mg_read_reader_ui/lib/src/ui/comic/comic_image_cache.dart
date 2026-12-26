@@ -1,9 +1,13 @@
+// The public cache-size argument hides its mutable backing field.
+// ignore_for_file: prefer_initializing_formals
+
 import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
 import '../../api/comic_contracts.dart';
 import '../../api/comic_models.dart';
+import '../../core/content_limits.dart';
 import 'comic_image_dimensions.dart';
 
 /// Session-local, encoded-byte cache for progressively loaded comic images.
@@ -18,17 +22,26 @@ class ComicImageByteCache {
     required this.bookId,
     required this.dataSource,
     this.maxEntries = 1000,
-    this.maxBytes = 48 * 1024 * 1024,
-    this.maxSingleImageBytes = 8 * 1024 * 1024,
+    int maxBytes = 48 * 1024 * 1024,
+    this.maxSingleImageBytes = ReaderContentLimits.imageBytes,
     this.maxConcurrentLoads = 4,
     this.maxQueuedLoads = 32,
     this.onDimensionsChanged,
-  });
+  }) : _maxBytes = maxBytes;
 
   final String bookId;
   final ComicReaderDataSource dataSource;
   final int maxEntries;
-  final int maxBytes;
+  int _maxBytes;
+  int get maxBytes => _maxBytes;
+
+  /// Live policy changes only trim retained encoded bytes, never active cells.
+  void updateByteLimit(int maxBytes) {
+    if (maxBytes <= 0) throw ArgumentError.value(maxBytes, 'maxBytes');
+    _maxBytes = maxBytes;
+    _trim();
+  }
+
   final int maxSingleImageBytes;
   final int maxConcurrentLoads;
   final int maxQueuedLoads;
@@ -63,6 +76,10 @@ class ComicImageByteCache {
   /// Whether encoded bytes for [image] are already retained in this session.
   bool contains(String chapterId, ComicImageInfo image) =>
       _entries.containsKey(_key(chapterId, image));
+
+  // A forced reload can replace bytes without changing the image metadata.
+  int imageRevision(String chapterId, ComicImageInfo image) =>
+      _keyEpochs[_key(chapterId, image)] ?? 0;
 
   Future<Uint8List> load(
     String chapterId,
@@ -125,6 +142,7 @@ class ComicImageByteCache {
       generation: _generation,
       keyEpoch: _keyEpochs[key] ?? 0,
       visiblePriority: visiblePriority,
+      reload: forceRefresh,
     );
     _requests[key] = request;
     (visiblePriority ? _visibleQueue : _prefetchQueue).add(request);
@@ -221,16 +239,35 @@ class ComicImageByteCache {
 
   Future<void> _run(_ImageRequest request) async {
     try {
-      final Uint8List bytes = await dataSource.loadImageBytes(
+      final source = dataSource;
+      final load = request.reload && source is ComicReaderImageReloadDataSource
+          ? (source as ComicReaderImageReloadDataSource).reloadImageBytes
+          : source.loadImageBytes;
+      final Uint8List bytes = await load(
         bookId,
         request.chapterId,
         request.imageId,
       );
+      final bool current =
+          !_disposed &&
+          request.generation == _generation &&
+          request.keyEpoch == (_keyEpochs[request.key] ?? 0) &&
+          identical(_requests[request.key], request);
+      if (!current) {
+        if (!request.completer.isCompleted) {
+          request.completer.completeError(
+            StateError('The comic image request is no longer active.'),
+          );
+        }
+        return;
+      }
       if (bytes.isEmpty) {
         throw StateError('Comic image bytes must not be empty.');
       }
       if (bytes.lengthInBytes > maxSingleImageBytes) {
-        throw StateError('Comic image exceeds the safe encoded-byte limit.');
+        throw StateError(
+          'Comic image is ${bytes.lengthInBytes} bytes; the encoded-byte limit is $maxSingleImageBytes bytes.',
+        );
       }
       if (request.expectedByteLength != null &&
           request.expectedByteLength != bytes.lengthInBytes) {
@@ -239,28 +276,15 @@ class ComicImageByteCache {
       // The host owns its mutable buffer. Retain a reader-owned copy so later
       // host reuse cannot corrupt cached or in-flight decoding bytes.
       final Uint8List ownedBytes = Uint8List.fromList(bytes);
-      final bool current =
-          !_disposed &&
-          request.generation == _generation &&
-          request.keyEpoch == (_keyEpochs[request.key] ?? 0) &&
-          identical(_requests[request.key], request);
-      if (current) {
-        final double? ratio = comicEncodedAspectRatio(ownedBytes);
-        if (ratio != null && _aspectRatios[request.key] != ratio) {
-          _aspectRatios[request.key] = ratio;
-          dimensionsRevision++;
-          onDimensionsChanged?.call();
-        }
-        _insert(request.key, ownedBytes);
+      final double? ratio = comicEncodedAspectRatio(ownedBytes);
+      if (ratio != null && _aspectRatios[request.key] != ratio) {
+        _aspectRatios[request.key] = ratio;
+        dimensionsRevision++;
+        onDimensionsChanged?.call();
       }
+      _insert(request.key, ownedBytes);
       if (!request.completer.isCompleted) {
-        if (!current) {
-          request.completer.completeError(
-            StateError('The comic image request is no longer active.'),
-          );
-        } else {
-          request.completer.complete(ownedBytes);
-        }
+        request.completer.complete(ownedBytes);
       }
     } catch (error, stackTrace) {
       if (!request.completer.isCompleted) {
@@ -283,6 +307,10 @@ class ComicImageByteCache {
     if (bytes.lengthInBytes > maxBytes) return;
     _entries[key] = bytes;
     _bytes += bytes.lengthInBytes;
+    _trim();
+  }
+
+  void _trim() {
     while (_entries.length > maxEntries || _bytes > maxBytes) {
       final String oldest = _entries.keys.first;
       _bytes -= _entries.remove(oldest)!.lengthInBytes;
@@ -324,6 +352,7 @@ class _ImageRequest {
     required this.generation,
     required this.keyEpoch,
     required this.visiblePriority,
+    required this.reload,
   });
 
   final String key;
@@ -332,6 +361,7 @@ class _ImageRequest {
   final int? expectedByteLength;
   final int generation;
   final int keyEpoch;
+  final bool reload;
   final Completer<Uint8List> completer = Completer<Uint8List>();
   bool visiblePriority;
   bool started = false;
