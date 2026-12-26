@@ -2,6 +2,10 @@ abstract final class ReaderStrings {
   static const loading = '正在打开书籍…';
   static const loadingChapter = '正在加载章节…';
   static const retry = '重新加载';
+  static const retryChapter = '重试加载';
+  static const chapterLoadFailed = '章节加载失败';
+  static const chapterLoadTimedOut = '章节加载超时，请检查网络后重试。';
+  static const continueReading = '继续阅读当前章';
   static const loadFailed = '暂时无法加载内容';
   static const emptyChapter = '本章暂无正文';
   static const previousChapter = '上一章';
@@ -70,8 +74,8 @@ abstract final class ReaderStrings {
   static const lavenderMist = '薰衣草雾';
   static const roseTea = '玫瑰茶';
   static const seaGlass = '海玻璃';
-  static const color = '颜色';
-  static const background = '背景';
+  static const color = '纸张颜色';
+  static const background = '纸张纹理';
   static const plainBackground = '纯净';
   static const softPaperBackground = '柔纸';
   static const ricePaperBackground = '宣纹';

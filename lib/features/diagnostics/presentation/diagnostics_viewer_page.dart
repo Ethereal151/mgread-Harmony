@@ -9,9 +9,11 @@
 /// 注意：
 /// - 文件列表不得加载事件；单文件损坏不能影响其他文件。
 /// - 页面仅释放订阅；网关拥有捕获生命周期，不能在 build() 中发起 IO。
+/// - 本页是二级目的地，只保留返回入口，不显示主导航。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -62,6 +64,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
   String? _captureError;
   DiagnosticsViewerCapture? _capture;
   var _loading = true;
+  var _refreshingEvents = false;
   var _loadingMore = false;
   var _captureBusy = false;
   var _diagnosticsEnabled = false;
@@ -102,7 +105,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return MotionScaffold(
       extendBody: true,
       body: SafeArea(
         bottom: false,
@@ -111,7 +114,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
             children: <Widget>[
               ProfileDetailTopBar(title: '问题诊断', onBack: widget.onBackRequested),
               Expanded(
-                child: RefreshIndicator(
+                child: MotionRefreshIndicator(
                   onRefresh: _loadLogFiles,
                   child: CustomScrollView(
                     key: const Key('diagnostics-viewer-content'),
@@ -121,7 +124,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
                           AppSpacing.comfortable,
                           AppSpacing.regular,
                           AppSpacing.comfortable,
-                          AppDetailMetrics.bottomNavigationContentBottomPadding + MediaQuery.viewPaddingOf(context).bottom,
+                          AppSpacing.section + MediaQuery.viewPaddingOf(context).bottom,
                         ),
                         sliver: SliverList.list(
                           children: <Widget>[
@@ -155,24 +158,24 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
                             if (_loading)
                               const Padding(
                                 padding: EdgeInsets.all(AppSpacing.page),
-                                child: Center(child: CircularProgressIndicator(key: Key('diagnostics-viewer-loading'))),
+                                child: Center(child: MotionCircularProgressIndicator(key: Key('diagnostics-viewer-loading'))),
                               )
-                            else if (_loadError != null)
-                              _LoadFailure(errorCode: _loadError!, onRetry: () => _loadEvents(reset: true))
-                            else if (_selectedLogFile == null)
+                            else if (_events.isNotEmpty)
+                              ..._events.map(_buildEventCard)
+                            else if (_selectedLogFile == null && _loadError == null)
                               const _SelectLogFile()
-                            else if (_events.isEmpty)
-                              _EmptyEvents(isLive: _selectedLogFile?.isLive ?? false)
-                            else
-                              ..._events.map(_buildEventCard),
+                            else if (_loadError == null)
+                              _EmptyEvents(isLive: _selectedLogFile?.isLive ?? false),
+                            if (!_loading && _loadError != null)
+                              _LoadFailure(errorCode: _loadError!, onRetry: () => _loadEvents(reset: true)),
                             if (!_loading && _nextCursor != null)
                               Padding(
                                 padding: const EdgeInsets.only(top: AppSpacing.compact),
                                 child: OutlinedButton.icon(
                                   key: const Key('diagnostics-load-more'),
-                                  onPressed: _loadingMore ? null : () => _loadEvents(reset: false),
+                                  onPressed: _loadingMore || _refreshingEvents ? null : () => _loadEvents(reset: false),
                                   icon: _loadingMore
-                                      ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                                      ? const SizedBox.square(dimension: 16, child: MotionCircularProgressIndicator(strokeWidth: 2))
                                       : const Icon(Icons.expand_more_rounded),
                                   label: Text(_loadingMore ? '正在读取…' : '读取更早日志'),
                                 ),
@@ -188,7 +191,6 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
           ),
         ),
       ),
-      bottomNavigationBar: ProfileDetailBottomBar(onSelected: widget.onDestinationRequested),
     );
   }
 
@@ -266,9 +268,8 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
     selected ??= files.isEmpty ? null : files.first;
     setState(() {
       _logFiles = files;
+      if (selected?.fileId != previousFileId) _clearEventPage();
       _selectedLogFile = selected;
-      _events = const <DiagnosticsViewerEvent>[];
-      _nextCursor = null;
       _loading = false;
     });
     if (selected != null) await _loadEvents(reset: true);
@@ -277,9 +278,23 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
   Future<void> _selectLogFile(DiagnosticsViewerLogFile file) async {
     if (_selectedLogFile?.fileId == file.fileId) return;
     setState(() {
+      _clearEventPage();
       _selectedLogFile = file;
     });
     await _loadEvents(reset: true);
+  }
+
+  void _clearEventPage() {
+    ++_generation;
+    _events = const <DiagnosticsViewerEvent>[];
+    _nextCursor = null;
+    _expandedEvent = null;
+    _loadError = null;
+    _refreshingEvents = false;
+    _loadingMore = false;
+    _details.clear();
+    _detailErrors.clear();
+    _previews.clear();
   }
 
   Future<void> _deleteSelectedLog() async {
@@ -287,13 +302,17 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
     if (file == null || file.isCurrent) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除这份记录？'),
-        content: Text('${_formatFileDate(file.startedAtUtcMicros)}\n删除后无法恢复。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
-        ],
+      animationStyle: AppMotion.overlayStyle(context),
+      builder: motionOverlayBuilder(
+        context,
+        (context) => MotionAlertDialog(
+          title: const Text('删除这份记录？'),
+          content: Text('${_formatFileDate(file.startedAtUtcMicros)}\n删除后无法恢复。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+          ],
+        ),
       ),
     );
     if (confirmed != true || !mounted) return;
@@ -311,7 +330,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
     try {
       final result = await _gateway.exportLogFile(file.fileId);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已导出 ${result.byteLength} 字节')));
+      ScaffoldMessenger.of(context).showMotionSnackBar(context, SnackBar(content: Text('已导出 ${result.byteLength} 字节')));
     } on Object catch (error) {
       if (mounted) setState(() => _loadError = _viewerErrorCode(error));
     }
@@ -320,6 +339,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
   Widget _buildEventCard(DiagnosticsViewerEvent event) {
     final expanded = _expandedEvent == event.identity;
     return Padding(
+      key: ValueKey(event.identity),
       padding: const EdgeInsets.only(bottom: AppSpacing.compact),
       child: _EventCard(
         event: event,
@@ -339,21 +359,15 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
     if (!mounted) return;
     final selected = _selectedLogFile;
     if (selected == null) return;
-    if (!reset && (_loadingMore || _nextCursor == null)) return;
+    if (!reset && (_loadingMore || _refreshingEvents || _nextCursor == null)) return;
     final generation = ++_generation;
     final source = _source;
     setState(() {
       if (reset) {
-        _loading = !passive;
+        _loading = !passive && _events.isEmpty;
+        _refreshingEvents = true;
+        _loadingMore = false;
         _loadError = null;
-        if (!passive) _events = const <DiagnosticsViewerEvent>[];
-        _nextCursor = null;
-        if (!passive) {
-          _expandedEvent = null;
-          _details.clear();
-          _detailErrors.clear();
-          _previews.clear();
-        }
       } else {
         _loadingMore = true;
       }
@@ -372,6 +386,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
         _previews.removeWhere((identity, _) => !attachmentIds.contains(identity));
         _nextCursor = combined.length >= _maximumRetainedEvents ? null : page.nextCursor;
         _loading = false;
+        _refreshingEvents = false;
         _loadingMore = false;
       });
     } on Object catch (error) {
@@ -379,6 +394,7 @@ class _DiagnosticsViewerPageState extends ConsumerState<DiagnosticsViewerPage> {
       setState(() {
         _loadError = _viewerErrorCode(error);
         _loading = false;
+        _refreshingEvents = false;
         _loadingMore = false;
       });
     }

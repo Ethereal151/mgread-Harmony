@@ -1,7 +1,8 @@
 /// “关于我们”页面族的独立组件测试。
 ///
 /// 职责：
-/// - 验证关于页排除更新入口并只显示四个可用条目。
+/// - 验证关于页包含手动更新入口和四个已接入条目。
+/// - 验证仓库地址交给外部浏览器，调用失败时给出提示。
 /// - 验证协议、隐私、开源许可与联系页面具备真实内容和交互。
 ///
 /// 注意：
@@ -9,37 +10,123 @@
 ///
 library;
 
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/features/app_update/application/github_apk_update.dart';
 import 'package:mg_read/features/profile/presentation/about_document_page.dart';
 import 'package:mg_read/features/profile/presentation/about_page.dart';
 import 'package:mg_read/features/profile/presentation/contact_page.dart';
 import 'package:mg_read/features/profile/presentation/open_source_licenses_page.dart';
 
 void main() {
-  testWidgets('about page shows four completed items without update', (WidgetTester tester) async {
+  testWidgets('about page shows manual update and four completed items', (WidgetTester tester) async {
     await _setViewport(tester);
     final requestedItems = <String>[];
     await tester.pumpWidget(
-      _host(AboutPage(appVersion: '9.8.7', onBackRequested: () {}, onDestinationRequested: (_) {}, onItemRequested: requestedItems.add)),
+      _host(
+        AboutPage(
+          appVersion: '9.8.7',
+          onBackRequested: () {},
+          onDestinationRequested: (_) {},
+          onItemRequested: requestedItems.add,
+          onCheckForUpdate: () async => const UpdateCheckResult(UpdateCheckStatus.upToDate),
+        ),
+      ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('检查更新'), findsNothing);
-    expect(find.byKey(const Key('about-action-update')), findsNothing);
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(find.byKey(const Key('about-action-update')), findsOneWidget);
     expect(find.byKey(const Key('about-action-agreement')), findsOneWidget);
     expect(find.byKey(const Key('about-action-privacy')), findsOneWidget);
     expect(find.byKey(const Key('about-action-licenses')), findsOneWidget);
     expect(find.byKey(const Key('about-action-contact')), findsOneWidget);
+    expect(find.byKey(const Key('about-action-app-data')), findsNothing);
+    expect(find.byKey(const Key('about-action-runtime-data')), findsNothing);
     expect(find.text('版本 9.8.7'), findsOneWidget);
-    expect(tester.getSize(find.byKey(const Key('about-settings-card'))).height, 256);
+    expect(find.text('GitHub 仓库'), findsOneWidget);
+    expect(find.text(githubRepositoryUrl), findsOneWidget);
+    expect(tester.getSize(find.byKey(const Key('about-settings-card'))).height, 320);
+
+    await tester.tap(find.byKey(const Key('about-action-update')));
+    await tester.pumpAndSettle();
+    expect(find.text('当前已是最新版本。'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('about-action-agreement')));
     expect(requestedItems, <String>['agreement']);
   });
+
+  testWidgets('about opens each available data directory', (WidgetTester tester) async {
+    const launcherChannel = MethodChannel('plugins.flutter.io/url_launcher');
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcherChannel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcherChannel, null));
+    await _setViewport(tester);
+    final directory = Directory.fromUri(Directory.systemTemp.uri.resolve('MgRead 示例/'));
+    var runtimeOpens = 0;
+    await tester.pumpWidget(
+      _host(
+        AboutPage(
+          appVersion: '9.8.7',
+          onBackRequested: _noop,
+          onDestinationRequested: (_) {},
+          resolveAppDataDirectory: () async => directory,
+          onOpenRuntimeDataDirectory: () async {
+            runtimeOpens++;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('打开应用数据目录'));
+    await tester.pumpAndSettle();
+    expect(calls.single.method, 'launch');
+    expect(calls.single.arguments, containsPair('url', directory.uri.toString()));
+
+    await tester.tap(find.text('打开 Runtime 数据目录'));
+    await tester.pumpAndSettle();
+    expect(runtimeOpens, 1);
+    expect(calls, hasLength(1));
+  });
+
+  for (final outcome in <String>['success', 'unavailable', 'error']) {
+    testWidgets('about repository browser launch: $outcome', (WidgetTester tester) async {
+      const launcherChannel = MethodChannel('plugins.flutter.io/url_launcher');
+      final calls = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcherChannel, (call) async {
+        calls.add(call);
+        if (outcome == 'error') throw PlatformException(code: 'unavailable');
+        return outcome == 'success';
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcherChannel, null));
+      await _setViewport(tester);
+      await tester.pumpWidget(_host(AboutPage(appVersion: '9.8.7', onBackRequested: _noop, onDestinationRequested: (_) {})));
+      await tester.pumpAndSettle();
+      final link = find.byKey(const Key('about-github-repository'));
+      await tester.ensureVisible(link);
+      await tester.tap(link);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'launch');
+      final arguments = calls.single.arguments as Map<Object?, Object?>;
+      expect(arguments['url'], 'https://github.com/lingy-Mg/mg_read');
+      expect(arguments['useWebView'], isFalse);
+      expect(arguments['useSafariVC'], isFalse);
+      expect(find.text('无法调用系统浏览器打开 GitHub 仓库地址。'), outcome == 'success' ? findsNothing : findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('agreement and privacy pages expose complete local sections', (WidgetTester tester) async {
     await _setViewport(tester);

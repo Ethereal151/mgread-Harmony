@@ -78,6 +78,9 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
     switch (call.method) {
+      case 'pickLocalFile':
+        this.pickLocalFile(call.args as Map<string, Object> | null, result)
+        return
       case 'pickImportFile':
         this.pickImportFile(result)
         break
@@ -277,6 +280,67 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
     }
   }
 
+  private async pickLocalFile(args: Map<string, Object> | null, result: MethodResult): Promise<void> {
+    const context = this.context
+    const image = args?.get('image')
+    const maxBytes = args?.get('maxBytes')
+    if (context === undefined || typeof image !== 'boolean' || typeof maxBytes !== 'number' || maxBytes <= 0) {
+      result.error('invalid_argument', 'A UIAbility context, content type and size limit are required.', null)
+      return
+    }
+    try {
+      const options = new filePicker.DocumentSelectOptions()
+      options.maxSelectNumber = 1
+      options.fileSuffixFilters = image ? ['.jpg,.jpeg,.png,.webp'] : ['.txt,.epub']
+      const selected = await new filePicker.DocumentViewPicker(context).select(options)
+      if (selected.length === 0) {
+        result.success(null)
+        return
+      }
+      const name = new fileUri.FileUri(selected[0]).name
+      const allowed = image ? /\.(jpg|jpeg|png|webp)$/i : /\.(txt|epub)$/i
+      if (!allowed.test(name)) throw new Error('unsupported_local_format')
+      // Never use the external display name to form the sandbox path.
+      const path = `${context.cacheDir}/mgread-local-${Date.now()}-${this.nextLocalFile++}`
+      try {
+        await this.copySelectedFile(selected[0], path, maxBytes)
+      } catch (error) {
+        try { await fs.unlink(path) } catch (_) { /* no partial file */ }
+        throw error
+      }
+      const response = new Map<string, Object>()
+      response.set('name', name)
+      response.set('path', path)
+      result.success(response)
+    } catch (error) {
+      result.error('pick_failed', this.errorMessage(error), null)
+    }
+  }
+
+  private nextLocalFile: number = 0
+
+  // Keep picker URI access inside the owning Ability. Use asynchronous I/O
+  // for exports and check the import budget before allocating the cache copy.
+  private async copySelectedFile(sourcePath: string, targetPath: string, maxBytes?: number): Promise<void> {
+    const source = await fs.open(sourcePath, fs.OpenMode.READ_ONLY)
+    try {
+      if (maxBytes !== undefined && (await fs.stat(source.fd)).size > maxBytes) {
+        throw new Error('local_file_too_large')
+      }
+      const target = await fs.open(targetPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
+      try {
+        await fs.copyFile(source.fd, target.fd)
+        if (maxBytes !== undefined && (await fs.stat(target.fd)).size > maxBytes) {
+          throw new Error('local_file_too_large')
+        }
+      } finally {
+        await fs.close(target)
+      }
+    } finally {
+      await fs.close(source)
+    }
+  }
+
   private async pickImportFile(result: MethodResult): Promise<void> {
     if (this.context === undefined) {
       result.error('system_unavailable', 'The OHOS UIAbility context is not ready.', null)
@@ -353,13 +417,14 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
     try {
       const options = new filePicker.DocumentSaveOptions()
       options.newFileNames = [suggestedName]
-      options.fileSuffixChoices = ['.mgread']
+      const extension = suggestedName.lastIndexOf('.')
+      if (extension > 0) options.fileSuffixChoices = [suggestedName.substring(extension)]
       const destinations = await new filePicker.DocumentViewPicker(this.context).save(options)
       if (destinations.length === 0) {
         result.success(false)
         return
       }
-      this.copyFile(path, destinations[0])
+      await this.copySelectedFile(path, destinations[0])
       result.success(true)
     } catch (error) {
       result.error('export_failed', this.errorMessage(error), null)

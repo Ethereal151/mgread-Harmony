@@ -8,9 +8,12 @@
 /// - 封面状态不得阻塞卡片正文或继续阅读操作。
 /// - 不访问持久化、Runtime 或路由实现。
 /// - 首页沉浸模式下封面居左并与顶部操作栏同高起始，书名、作者、简介与按钮居右。
+/// - 进度只叠加明暗，不以透明底色承载按钮文字，保证低进度时仍可读。
+/// - 不展示章节和百分比文字；按钮固定在详情区底部，移除文字不改变按钮位置。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -46,10 +49,9 @@ class LibraryContinueReadingCard extends StatelessWidget {
         builder: (BuildContext context, BoxConstraints constraints) {
           final bool compact = constraints.maxWidth < AppSpacing.compactCardStackBreakpoint;
           final double textScale = MediaQuery.textScalerOf(context).scale(1).clamp(1, 1.5);
-          final double cardHeight = (showBackdrop ? (compact ? 172 : 196) : (compact ? 224 : 238)) + (textScale - 1) * 48;
-          final double coverHeight = showBackdrop ? (compact ? 108 : 132) : (compact ? 216 : 230);
+          final double cardHeight = (showBackdrop ? (compact ? 172 : 196) : (compact ? 208 : 220)) + (textScale - 1) * 140;
+          final double coverHeight = showBackdrop ? (compact ? 108 : 132) : (compact ? 194 : 206);
           final double coverWidth = coverHeight * 0.68;
-          final double externalBottomInset = (cardHeight - coverHeight) / 2;
           final Widget content = Stack(
             children: <Widget>[
               if (showBackdrop) ...<Widget>[
@@ -104,7 +106,7 @@ class LibraryContinueReadingCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     borderRadius: AppRadii.bookCover,
                     boxShadow: <BoxShadow>[
-                      BoxShadow(color: tokens.shadow.withValues(alpha: 0.18), blurRadius: 12, offset: const Offset(0, 5)),
+                      BoxShadow(color: tokens.shadow.withValues(alpha: 0.22), blurRadius: 14, offset: const Offset(0, 4)),
                     ],
                   ),
                   child: LibraryBookCover(
@@ -127,9 +129,9 @@ class LibraryContinueReadingCard extends StatelessWidget {
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     showBackdrop ? AppSpacing.comfortable : coverWidth + AppSpacing.comfortable,
-                    showBackdrop ? AppSpacing.comfortable : AppSpacing.minimumTouchTarget + AppSpacing.regular,
+                    showBackdrop ? AppSpacing.comfortable : AppSpacing.minimumTouchTarget - AppSpacing.regular,
                     showBackdrop ? coverWidth + AppSpacing.page : 0,
-                    showBackdrop ? AppSpacing.comfortable : externalBottomInset,
+                    showBackdrop ? AppSpacing.comfortable : cardHeight - coverHeight + AppSpacing.compact / 2,
                   ),
                   child: _ContinueReadingDetails(
                     data: data,
@@ -184,14 +186,13 @@ class _ContinueReadingDetails extends StatelessWidget {
     final String? description = _nonBlank(data.description);
 
     if (!showEyebrow) {
-      final double textScale = MediaQuery.textScalerOf(context).scale(1);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
             key: const Key('continue-reading-title'),
             data.title,
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, height: 1.18, letterSpacing: -0.2),
           ),
@@ -213,7 +214,7 @@ class _ContinueReadingDetails extends StatelessWidget {
                 child: Text(
                   key: const Key('continue-reading-description'),
                   description,
-                  maxLines: textScale > 1.25 ? 2 : 3,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface, height: 1.35),
                 ),
@@ -221,7 +222,6 @@ class _ContinueReadingDetails extends StatelessWidget {
             ),
           ] else
             const Spacer(),
-          const SizedBox(height: AppSpacing.compact),
           Align(
             alignment: Alignment.center,
             child: _ContinueReadingAction(
@@ -254,7 +254,7 @@ class _ContinueReadingDetails extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, height: 1.18, letterSpacing: -0.2),
         ),
-        if (showEyebrow) const Spacer() else const SizedBox(height: AppSpacing.comfortable),
+        const Spacer(),
         Align(
           alignment: Alignment.center,
           child: _ContinueReadingAction(
@@ -304,7 +304,7 @@ class _ContinueReadingAction extends StatelessWidget {
       child: ExcludeSemantics(
         child: SizedBox(
           width: 136,
-          height: 42,
+          height: AppSpacing.minimumTouchTarget,
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: AppRadii.continueReadingAction,
@@ -315,7 +315,7 @@ class _ContinueReadingAction extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
-                  ColoredBox(color: tokens.accent.withValues(alpha: 0.38)),
+                  ColoredBox(key: const Key('continue-reading-cta-track'), color: tokens.accent),
                   if (progress != null)
                     Align(
                       alignment: Alignment.centerLeft,
@@ -323,10 +323,13 @@ class _ContinueReadingAction extends StatelessWidget {
                         key: const Key('continue-reading-cta-progress'),
                         widthFactor: progress,
                         heightFactor: 1,
-                        child: ColoredBox(color: tokens.accent),
+                        child: ColoredBox(
+                          key: const Key('continue-reading-cta-progress-fill'),
+                          color: theme.colorScheme.onSurface.withValues(alpha: 0.12),
+                        ),
                       ),
                     ),
-                  Material(
+                  MotionMaterial(
                     color: Colors.transparent,
                     child: InkWell(
                       key: const Key('continue-reading-cta'),
@@ -335,7 +338,7 @@ class _ContinueReadingAction extends StatelessWidget {
                         child: isPreparing
                             ? SizedBox.square(
                                 dimension: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.onPrimary),
+                                child: MotionCircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.onPrimary),
                               )
                             : Text(
                                 actionLabel,
@@ -343,7 +346,7 @@ class _ContinueReadingAction extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.labelLarge?.copyWith(
                                   color: theme.colorScheme.onPrimary,
-                                  fontSize: 16,
+                                  fontSize: AppTypography.action,
                                   fontWeight: FontWeight.w600,
                                   height: 1.2,
                                 ),

@@ -12,8 +12,16 @@ const source = readFileSync(new URL(
   import.meta.url,
 ), 'utf8').replace(/^import[\s\S]*?from '[^']+'\r?\n/gm, '')
   .replace('export default class', 'class');
-const loadPlugin = new Function('window', 'inputConsumer', 'KeyCode',
+const loadPlugin = new Function('window', 'inputConsumer', 'KeyCode', 'FlutterManager',
   stripTypeScriptTypes(source) + '\nreturn NovelReaderUiPlugin;');
+
+// EntryAbility owns the single layout transition before the first surface.
+const entry = readFileSync(new URL(
+  '../../../ohos/entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url,
+), 'utf8').replace(/^import .*$/gm, '').replace('export default class', 'class');
+const Entry = new Function('FlutterAbility', stripTypeScriptTypes(entry) + '\nreturn EntryAbility;')(
+  class { onWindowStageCreate() {} },
+);
 
 function fixture() {
   const state = { layout: false, bars: [], properties: {}, keep: false };
@@ -32,7 +40,7 @@ function fixture() {
     apply();
   };
   const target = {
-    setWindowLayoutFullScreen: v => perform('layout', v, () => { state.layout = v; }),
+    setWindowLayoutFullScreen: v => { calls.push(['layout', v]); state.layout = v; },
     setWindowSystemBarEnable: v => perform('bars', v, () => { state.bars = v; }),
     setWindowSystemBarProperties: v => perform('properties', v,
       () => { Object.assign(state.properties, v); }),
@@ -40,6 +48,10 @@ function fixture() {
     setPreferredOrientation: v => perform('orientation', v,
       () => { state.orientation = v; }),
   };
+  const stage = { getMainWindowSync: () => target };
+  const ability = new Entry();
+  ability.onWindowStageCreate(stage);
+  assert.equal(ability.isDefaultFullScreen(), false);
   const input = {
     on: (type, options, callback) => subscriptions.push({ type, options, callback }),
     off: (type, callback) => removedSubscriptions.push({ type, callback }),
@@ -47,7 +59,9 @@ function fixture() {
   const Plugin = loadPlugin({
     getLastWindow: async () => target,
     Orientation: { LANDSCAPE: 'landscape', PORTRAIT: 'portrait' },
-  }, input, { KEYCODE_VOLUME_UP: 16, KEYCODE_VOLUME_DOWN: 17 });
+  }, input, { KEYCODE_VOLUME_UP: 16, KEYCODE_VOLUME_DOWN: 17 }, {
+    getInstance: () => ({ getWindowStage: () => stage }),
+  });
   const plugin = new Plugin();
   plugin.onAttachedToAbility({ getAbility: () => ({ context: {} }) });
   const invoke = (method, args = {}) => new Promise((resolve, reject) => {
@@ -101,7 +115,7 @@ test('normal, reader and restored pages keep one edge-to-edge layout contract', 
   await f.invoke('restoreApplicationSystemUi');
   assert.equal(f.state.properties.statusBarColor, '#FF111111');
   assert.equal(f.state.keep, false);
-  assert.ok(f.calls.filter(([name]) => name === 'layout').every(([, v]) => v === true));
+  assert.deepEqual(f.calls.filter(([name]) => name === 'layout'), [['layout', true]]);
 });
 
 test('portrait audio/video preserves visible transparent bars during keep-awake requests', async () => {

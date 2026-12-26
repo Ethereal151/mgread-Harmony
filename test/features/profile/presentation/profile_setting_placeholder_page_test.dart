@@ -20,6 +20,7 @@ import 'package:mg_read/features/profile/presentation/feedback_page.dart';
 import 'package:mg_read/features/profile/presentation/open_source_licenses_page.dart';
 import 'package:mg_read/features/profile/presentation/profile_page.dart';
 import 'package:mg_read/features/profile/presentation/profile_setting_placeholder_page.dart';
+import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 
 import '../../../app/mg_read_app_test_support.dart';
 
@@ -27,10 +28,18 @@ void main() {
   testWidgets('single cache setting opens the unified cache management route', (WidgetTester tester) async {
     final settings = await createTestAppSettings();
     addTearDown(settings.close);
-    await tester.pumpWidget(testMgReadApp(settings));
+    await tester.pumpWidget(
+      testMgReadApp(
+        settings,
+        runtimeConnectionLoader: (_) async =>
+            const PluginRuntimeConnection(isHealthy: true, nodeVersion: 'test', runtimeVersion: 'test', plugins: []),
+      ),
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('app-nav-profile')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('profile-setting-data-storage')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('profile-setting-downloads-cache')));
     await tester.pumpAndSettle();
@@ -52,7 +61,7 @@ void main() {
     expect(find.byKey(const Key('profile-setting-clear-cache')), findsNothing);
   });
 
-  testWidgets('profile setting opens a real secondary placeholder route', (WidgetTester tester) async {
+  testWidgets('profile category opens a setting and returns one level at a time', (WidgetTester tester) async {
     final settings = await createTestAppSettings();
     addTearDown(settings.close);
     await tester.pumpWidget(testMgReadApp(settings));
@@ -70,20 +79,27 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ProfileSettingPlaceholderPage), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const Key('secondary-placeholder-top-bar')), matching: find.text('阅读器与播放器')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('secondary-placeholder-top-bar')), matching: find.text('阅读与播放')), findsOneWidget);
     expect(find.byKey(const Key('reading-settings-preview')), findsNothing);
     expect(find.text('功能建设中'), findsNothing);
     expect(tester.getTopLeft(find.byKey(const Key('secondary-placeholder-top-bar'))).dy, 0);
     expect(find.byKey(const Key('secondary-placeholder-back')), findsOneWidget);
     expect(find.byKey(const Key('app-bottom-navigation')), findsNothing);
 
+    await tester.tap(find.byKey(const Key('profile-setting-novel-settings')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('novel-preload-count-increase')), findsOneWidget);
+    expect(find.byKey(const Key('profile-setting-audio-settings')), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('profile-general-setting-reading-settings')), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(ProfileSettingPlaceholderPage), findsNothing);
     expect(find.byType(ProfilePage), findsOneWidget);
   });
 
-  testWidgets('about page excludes update and opens every completed detail route', (WidgetTester tester) async {
+  testWidgets('about page includes update and opens every completed detail route', (WidgetTester tester) async {
     final settings = await createTestAppSettings();
     addTearDown(settings.close);
     await tester.pumpWidget(testMgReadApp(settings));
@@ -97,7 +113,7 @@ void main() {
     await tester.tap(find.text('关于我们'));
     await tester.pumpAndSettle();
     expect(find.byType(AboutPage), findsOneWidget);
-    expect(find.byKey(const Key('about-action-update')), findsNothing);
+    expect(find.byKey(const Key('about-action-update')), findsOneWidget);
     expect(find.byKey(const Key('about-action-agreement')), findsOneWidget);
     expect(find.byKey(const Key('about-action-privacy')), findsOneWidget);
     expect(find.byKey(const Key('about-action-licenses')), findsOneWidget);
@@ -115,7 +131,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AboutPage), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('about-action-privacy')));
+    final privacy = find.byKey(const Key('about-action-privacy'));
+    await tester.ensureVisible(privacy);
+    await tester.pumpAndSettle();
+    await tester.tap(privacy);
     await tester.pumpAndSettle();
     expect(find.byType(AboutDocumentPage), findsOneWidget);
     expect(find.text('隐私政策'), findsOneWidget);
@@ -123,18 +142,25 @@ void main() {
 
     await tester.tap(find.byKey(const Key('profile-detail-back')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('about-action-licenses')));
+    final licenses = find.byKey(const Key('about-action-licenses'));
+    await tester.ensureVisible(licenses);
+    await tester.pumpAndSettle();
+    await tester.tap(licenses);
     await tester.pumpAndSettle();
     expect(find.byType(OpenSourceLicensesPage), findsOneWidget);
     expect(find.text('功能建设中'), findsNothing);
 
     await tester.tap(find.byKey(const Key('profile-detail-back')));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('about-action-contact')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('about-action-contact')));
     await tester.pumpAndSettle();
     expect(find.byType(ContactPage), findsOneWidget);
     expect(find.byKey(const Key('contact-open-feedback')), findsOneWidget);
 
+    await tester.ensureVisible(find.byKey(const Key('contact-open-feedback')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('contact-open-feedback')));
     await tester.pumpAndSettle();
     expect(find.byType(FeedbackPage), findsOneWidget);

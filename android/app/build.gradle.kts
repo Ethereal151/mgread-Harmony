@@ -1,3 +1,5 @@
+// Owns app ABI selection and packaging. Explicit Flutter release targets must
+// filter dependency JNI libraries too, so single-ABI APKs remain installable.
 import java.util.Base64
 
 plugins {
@@ -76,11 +78,31 @@ android {
             if (isNativeRuntimeBuild) "nativeRuntime" else if (isNodeOnlyRuntimeBuild) "javet" else "hybrid",
         )
 
-        // The combined production runtime ships both Android ABIs so Javet and
-        // Rust sources can run together on x86_64 emulators and arm64 devices.
+        // Respect Flutter's target selection for dependency JNI libraries as well
+        // as libflutter/libapp. The default combined build retains both ABIs.
         ndk {
-            abiFilters.add("arm64-v8a")
-            if (isNativeRuntimeBuild || !isNodeOnlyRuntimeBuild) abiFilters.add("x86_64")
+            val runtimeAbis = buildSet {
+                add("arm64-v8a")
+                add("armeabi-v7a")
+                if (isNativeRuntimeBuild || !isNodeOnlyRuntimeBuild) add("x86_64")
+            }
+            val targetAbis = (findProperty("target-platform") as? String)
+                ?.split(',')
+                ?.map { target ->
+                    when (target) {
+                        "android-arm" -> "armeabi-v7a"
+                        "android-arm64" -> "arm64-v8a"
+                        "android-x64" -> "x86_64"
+                        else -> error("Android Runtime does not support target: $target")
+                    }
+                }
+                ?.filter { it in runtimeAbis }
+                ?.toSet() ?: runtimeAbis
+            check(targetAbis.isNotEmpty()) {
+                "Selected Flutter targets have no ABIs supported by this Android Runtime."
+            }
+            abiFilters.clear()
+            abiFilters.addAll(targetAbis)
         }
     }
 
@@ -92,7 +114,6 @@ android {
             // Android extracts them during installation.
             useLegacyPackaging = true
             excludes += buildSet {
-                add("**/armeabi-v7a/**")
                 add("**/x86/**")
                 if (isReleaseBuild && isNodeOnlyRuntimeBuild) add("**/x86_64/**")
                 if (isNativeRuntimeBuild) {
@@ -104,6 +125,19 @@ android {
             }
         }
     }
+
+    // CI places the repository's local debug keystore at an explicit path so
+    // release APKs retain the same signing identity as locally installed builds.
+    System.getenv("MGREAD_ANDROID_DEBUG_KEYSTORE_PATH")
+        ?.takeIf(String::isNotBlank)
+        ?.let { keystorePath ->
+            signingConfigs.getByName("debug").apply {
+                storeFile = file(keystorePath)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
 
     buildTypes {
         debug {
@@ -120,13 +154,17 @@ android {
     }
 }
 
-// The Runtime facade declares desktop assets for Windows builds. Flutter's
-// asset bundle is shared across platforms, so remove the Windows-only subtree
-// while copying Flutter assets into Android variants.
+// Flutter assets are shared across hosts. Filter desktop binaries and compiler
+// metadata here so local and CI builds produce the same Android-only package.
+// Flutter's copy task already depends on cleanMergeAssets for this variant.
 tasks.withType<org.gradle.api.tasks.Copy>().configureEach {
     if (name.startsWith("copyFlutterAssets")) {
         exclude(
             "flutter_assets/packages/mgread_plugin_runtime/assets/runtime/windows-x64/**",
+            "flutter_assets/packages/mgread_plugin_runtime/assets/runtime/macos-arm64/**",
+            "flutter_assets/packages/mgread_plugin_runtime/assets/runtime/android/**/*.d.ts",
+            "flutter_assets/packages/mgread_plugin_runtime/assets/runtime/android/**/*.map",
+            "flutter_assets/packages/mgread_plugin_runtime/assets/runtime/android/dist/windows-release/**",
         )
         if (isNativeRuntimeBuild) {
             exclude("flutter_assets/packages/mgread_plugin_runtime/assets/runtime/**")

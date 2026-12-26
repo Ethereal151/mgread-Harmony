@@ -3,20 +3,29 @@
 /// 职责：
 /// - 编排书架、目录、正文、封面、阅读进度和显式存储维护的受控持久化访问。
 /// - 将数据源结果转换为主应用拥有的强类型内容对象。
-/// - 注册 Content Library 元数据 codec、通知操作记录与有界小写入策略。
+/// - 注册 Content Library 元数据 codec。
 ///
 /// 注意：
 /// - 不泄漏 SQLite、路径、动态 JSON 或 Runtime 传输对象。
 /// - ContentLibrary 是业务数据权威；持久化与诊断失败必须保留既有边界。
-/// - 所有新书架条目必须在 metadata 事务内遵守全局 100 本硬上限。
+/// - 所有新书架条目必须在 metadata 事务内遵守共享容量策略（默认 10000 本）。
 /// - 目录/正文引用写入、书架删除与清理共享可重入维护屏障，普通读取不排队。
-/// - 通知写入是有界、串行且失败开放的附属工作，书架主操作不等待它。
 ///
 library;
 
+import 'package:mg_read/core/content_limits.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'package:crypto/crypto.dart' as document_crypto;
+import 'package:mg_read/core/persistence/src/local_document_object_store.dart';
+import 'package:mg_read/core/local_documents/local_document_models.dart';
+import 'package:mg_read/core/local_documents/txt_local_document_parser.dart';
+import 'package:mg_read/core/local_documents/epub_local_document_parser.dart';
+import 'package:mg_read/core/local_documents/local_document_disk_space.dart';
+import 'local_document_models.dart';
+import 'video_history_models.dart';
 import 'dart:math';
 
 import 'package:mg_read/core/content_library/src/models.dart';
@@ -30,39 +39,43 @@ part 'content_library_bookmarks.dart';
 part 'content_library_catalog.dart';
 part 'content_library_content.dart';
 part 'content_library_maintenance.dart';
-part 'content_library_notifications.dart';
+part 'content_library_local_documents.dart';
+part 'content_library_local_tasks.dart';
+part 'content_library_local_journal.dart';
+part 'content_library_local_sessions.dart';
+part 'content_library_local_management.dart';
+part 'content_library_local_anchor_migration.dart';
+part 'content_library_video_history.dart';
 
 const _scope = ScopeKey(kind: 'content_library', id: 'default');
-const _notificationKind = 'content_library_notification';
 const _coverCacheMaxBytes = 100 * 1024 * 1024;
-const _metadataInlinePreparationPolicy = JsonInlinePreparationPolicy(
-  maxDocuments: 8,
-  maxTotalNodes: 384,
-  maxDepth: 8,
-  maxCollectionLength: 64,
-  maxTotalTextCodeUnits: 12 * 1024,
-);
 
 Iterable<RecordDocumentCodec> get contentLibraryRecordDocumentCodecs sync* {
-  yield RecordDocumentCodec(
-    recordKind: _notificationKind,
-    scopeKind: _scope.kind,
-    currentVersion: 1,
-    validators: {1: _validateContentMetadata},
-    inlinePreparationPolicy: _metadataInlinePreparationPolicy,
-  );
+  yield* videoHistoryRecordDocumentCodecs;
+  yield RecordDocumentCodec(recordKind: 'local_import_job', scopeKind: _scope.kind, currentVersion: 1, validators: {1: _validateLocalJob});
 }
 
 RecordDocumentRegistry get _registry => RecordDocumentRegistry(contentLibraryRecordDocumentCodecs);
-void _validateContentMetadata(JsonObject _) {}
 
 final class ContentLibrary {
-  ContentLibrary._(this._persistence, this._diagnostics, {required this._closePersistenceOnClose});
+  ContentLibrary._(
+    this._persistence,
+    this._diagnostics, {
+    required this._closePersistenceOnClose,
+    this.maximumShelfItems = bookshelfMaxItemCount,
+  }) : assert(maximumShelfItems > 0);
   final AppPersistence _persistence;
   final DiagnosticsManager? _diagnostics;
   final bool _closePersistenceOnClose;
+
+  /// Capacity policy for this library; tests and embedded consumers can use a smaller budget.
+  final int maximumShelfItems;
   final _ContentLibraryMaintenanceBarrier _maintenanceBarrier = _ContentLibraryMaintenanceBarrier();
-  Future<void> _notificationWriteTail = Future<void>.value();
+  late final LocalDocumentObjectStore _localFiles = LocalDocumentObjectStore(_persistence.dataRoot);
+  final Map<String, _LocalImportOperation> _localImports = {};
+  final StreamController<LocalImportSnapshot> _localImportEvents = StreamController.broadcast();
+  Future<void>? _localRecovery;
+  Future<void> _localJournalTail = Future.value();
   Future<void>? _closeFuture;
   bool _closing = false;
   late final _BookshelfOperations _bookshelf = _BookshelfOperations(this);
@@ -72,11 +85,15 @@ final class ContentLibrary {
   late final _CoverOperations _covers = _CoverOperations(this);
   late final _MangaImageCacheOperations _mangaImageCache = _MangaImageCacheOperations(this);
   late final _StorageMaintenanceOperations _storageMaintenance = _StorageMaintenanceOperations(this);
-  late final _LibraryNotificationOperations _notifications = _LibraryNotificationOperations(this);
-  static Future<ContentLibrary> open({required Directory dataRoot, DiagnosticsManager? diagnostics}) async => ContentLibrary._(
+  static Future<ContentLibrary> open({
+    required Directory dataRoot,
+    DiagnosticsManager? diagnostics,
+    int maximumShelfItems = bookshelfMaxItemCount,
+  }) async => ContentLibrary._(
     await AppPersistence.open(dataRoot: dataRoot, registry: _registry, diagnostics: diagnostics),
     diagnostics,
     closePersistenceOnClose: true,
+    maximumShelfItems: maximumShelfItems,
   );
 
   /// Creates the library over the composition root's single persistence owner.
@@ -89,16 +106,13 @@ final class ContentLibrary {
   Future<void> close() => _closeFuture ??= _beginClose();
   Future<void> _beginClose() async {
     _closing = true;
-    await _notificationWriteTail;
+    for (final operation in _localImports.values.toList()) {
+      operation.cancel();
+    }
+    await Future.wait(_localImports.values.map((operation) => operation.done.future));
+    await _localImportEvents.close();
+    await _localJournalTail;
     if (_closePersistenceOnClose) await _persistence.close();
-  }
-
-  void _enqueueNotification({required LibraryNotificationKind kind, required String title}) {
-    if (_closing) return;
-    _notificationWriteTail = _notificationWriteTail.then((_) => _notifications.append(kind: kind, title: title)).catchError((Object _) {
-      // Notifications are non-critical. A failed log write must never
-      // change the bookshelf result or poison later queued records.
-    });
   }
 
   Future<T> _withStorageMaintenance<T>(Future<T> Function() action) => _maintenanceBarrier.run(action);
@@ -167,6 +181,11 @@ final class ContentLibrary {
       _persistence.metadataRecords.contentLibrary.deleteBookmark(itemId.value, bookmarkId);
 
   Future<LibraryItem> addLibraryItem(BookshelfAddRequest request) => _bookshelf.add(request);
+
+  /// Updates only the exact surviving shelf identity. A late network response
+  /// cannot recreate a removed book or mutate a subsequently re-added copy.
+  Future<LibraryItem?> updateExistingLibraryItem(LibraryItem expected, BookshelfAddRequest request) =>
+      _bookshelf.updateExisting(expected, request);
   Future<void> removeLibraryItem(LibraryItemId id, LibraryRemovalPolicy policy) => _bookshelf.remove(id, policy);
   Future<void> setLibraryItemVisibility(LibraryItemId id, LibraryVisibility visibility) => _bookshelf.setVisibility(id, visibility);
   Future<Page<LibraryItem>> listLibrary(LibraryQuery query) => _bookshelf.list(query);
@@ -212,11 +231,14 @@ final class ContentLibrary {
   Future<int> mangaImageCacheUsageBytes() => _mangaImageCache.usageBytes();
   Future<MangaImageCacheStorageUsage> inspectMangaImageCache() => _mangaImageCache.usage();
   Future<int> clearMangaImageCache() => _mangaImageCache.clear();
+  Future<void> clearMangaChapterImages({
+    required LibraryItemId itemId,
+    required String chapterId,
+    required Iterable<({String pageId, int contentVersion})> pages,
+  }) => _mangaImageCache.clearChapter(itemId: itemId, chapterId: chapterId, pages: pages);
   Future<StorageCleanupPreview> inspectStorage() => _storageMaintenance.inspect();
   Future<StorageCleanupResult> clearStorage() => _storageMaintenance.clearAll();
   Future<StorageCompactionResult> compactStorage() => _storageMaintenance.compact();
-  Future<List<LibraryNotification>> loadNotifications({int limit = libraryNotificationMaxCount}) => _notifications.list(limit: limit);
-  Future<void> clearNotifications() => _notifications.clear();
   Future<MangaReaderSession?> openMangaReaderSession(LibraryItemId itemId) => _trace(
     operation: 'mangaReaderSessionOpen',
     contentKind: ContentKind.manga.code,
@@ -231,9 +253,11 @@ final class ContentLibrary {
     final chapter = projection?.chapter;
     if (projection == null || chapter == null) return null;
     final count = projection.values['catalog_count']! as int;
+    final progress = projection.progress;
     return MangaReaderSession._(
       library: this,
       item: _storedItem(projection.item),
+      progress: progress == null ? null : _storedMangaProgress(progress, itemId),
       initialChapter: _storedEntry(chapter, itemId),
       catalogCount: count,
     );

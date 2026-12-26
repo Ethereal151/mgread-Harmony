@@ -1,3 +1,6 @@
+/// Session preference writes, metadata validation and image layout indexing.
+/// The host owns persistence; every presentation field participates in write
+/// deduplication and failed-write recovery.
 part of 'comic_reader_view.dart';
 
 // ignore_for_file: invalid_use_of_protected_member
@@ -13,8 +16,8 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
         '${normalized.brightness}\u0000${normalized.imageSpacing}\u0000'
         '${normalized.keepScreenOn}\u0000${normalized.immersiveMode}\u0000'
         '${normalized.pageTurnShortcuts}\u0000${normalized.pageTurnFraction}\u0000'
-        '${normalized.pageTurnLayout.name}\u0000${normalized.readingMode.name}\u0000'
-        '${normalized.singleHandMode}';
+        '${normalized.pageTurnLayout.name}\u0000${normalized.readingMode.name}\u0000${normalized.singleHandMode}\u0000'
+        '${normalized.contentWidthFraction}';
     if (_lastPreferenceWriteKeys[targetStore] == writeKey) {
       return _preferenceWrites[targetStore] ?? Future<void>.value();
     }
@@ -30,6 +33,8 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
         if (identical(targetStore, widget.stateStore) &&
             normalized.brightness == _preferences.brightness &&
             normalized.imageSpacing == _preferences.imageSpacing &&
+            normalized.contentWidthFraction ==
+                _preferences.contentWidthFraction &&
             normalized.keepScreenOn == _preferences.keepScreenOn &&
             normalized.immersiveMode == _preferences.immersiveMode &&
             normalized.pageTurnShortcuts == _preferences.pageTurnShortcuts &&
@@ -101,10 +106,13 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
     _lifecycleState = normalized;
     _foreground = normalized == ReaderLifecycleState.foreground;
     if (_foreground) {
+      unawaited(_refreshMemoryBudget());
       _startChapterPreload();
       unawaited(_syncAwake());
     } else {
+      _stopMemoryBudgetRefresh();
       _preloader?.cancel();
+      _predecodedImages.clear();
       unawaited(_releaseAwake());
       unawaited(_flushProgress());
       if (_preferencesDirty) unawaited(_commitPreferences());
@@ -259,7 +267,7 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
     });
   }
 
-  Future<bool> _loadNextCatalogPage() async {
+  Future<bool> _loadNextCatalogPage({bool throwOnFailure = false}) async {
     if (_catalogLoading || !_catalogHasMore) return false;
     final String? cursor = _catalogCursor;
     final int session = _sessionGeneration;
@@ -278,6 +286,7 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
       return true;
     } catch (error) {
       if (_isSessionForSource(session, bookId, source)) {
+        if (throwOnFailure) rethrow;
         unawaited(_reportFailure(_asFailure(error, ReaderFailureKind.data)));
       }
       return false;
@@ -292,9 +301,10 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
   void _mergeCatalog(
     ComicChapterCatalogPage page, {
     required String? requestedCursor,
+    bool replacing = false,
   }) {
     if (page.total < 0 ||
-        (_catalogTotal > 0 && page.total != _catalogTotal) ||
+        (!replacing && _catalogTotal > 0 && page.total != _catalogTotal) ||
         (page.hasMore && page.items.isEmpty) ||
         (!page.hasMore && page.nextCursor != null) ||
         (requestedCursor == null &&
@@ -304,13 +314,15 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
             (page.nextCursor == null ||
                 page.nextCursor!.trim().isEmpty ||
                 page.nextCursor == requestedCursor ||
-                _catalogCursors.contains(page.nextCursor)))) {
+                (!replacing && _catalogCursors.contains(page.nextCursor))))) {
       throw StateError('Invalid comic catalog cursor response.');
     }
-    final Map<String, ComicChapterInfo> nextById =
-        Map<String, ComicChapterInfo>.of(_catalogById);
-    final Map<int, ComicChapterInfo> nextByIndex =
-        Map<int, ComicChapterInfo>.of(_catalogByIndex);
+    final Map<String, ComicChapterInfo> nextById = replacing
+        ? <String, ComicChapterInfo>{}
+        : Map<String, ComicChapterInfo>.of(_catalogById);
+    final Map<int, ComicChapterInfo> nextByIndex = replacing
+        ? <int, ComicChapterInfo>{}
+        : Map<int, ComicChapterInfo>.of(_catalogByIndex);
     var expectedPageIndex = requestedCursor == null ? 0 : _catalogPageCoverage;
     for (final ComicChapterInfo info in page.items) {
       _validateChapterInfo(info);
@@ -324,7 +336,10 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
           (byIndex != null && byIndex.id != info.id)) {
         throw StateError('Comic catalog identifiers are inconsistent.');
       }
-      final merged = _preserveMeasuredCacheProgress(info, byId ?? byIndex);
+      final merged = _preserveMeasuredCacheProgress(
+        info,
+        replacing ? _catalogById[info.id] : byId ?? byIndex,
+      );
       nextById[info.id] = merged;
       nextByIndex[info.index] = merged;
     }
@@ -356,6 +371,7 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
     _catalogPageCoverage = expectedPageIndex;
     _catalogHasMore = page.hasMore;
     _catalogCursor = page.nextCursor;
+    if (replacing) _catalogCursors.clear();
     if (page.nextCursor != null) _catalogCursors.add(page.nextCursor!);
   }
 
@@ -419,7 +435,11 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
     }
   }
 
-  void _validateContent(ComicChapterContent content, ComicChapterInfo info) {
+  void _validateContent(
+    ComicChapterContent content,
+    ComicChapterInfo info, {
+    bool refreshedManifest = false,
+  }) {
     if (content.chapterId != info.id || content.title.trim().isEmpty) {
       throw StateError(
         'Comic chapter content does not match its catalog item.',
@@ -428,19 +448,24 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
     final Set<String> ids = <String>{};
     for (int index = 0; index < content.images.length; index++) {
       final ComicImageInfo image = content.images[index];
+      if (image.byteLength != null &&
+          image.byteLength! > _ComicReaderViewState._maxSingleImageBytes) {
+        throw StateError(
+          'Comic image declares ${image.byteLength} bytes; the limit is ${_ComicReaderViewState._maxSingleImageBytes} bytes.',
+        );
+      }
       if (image.id.trim().isEmpty ||
           !ids.add(image.id) ||
           image.index != index ||
           (image.width != null && image.width! <= 0) ||
           (image.height != null && image.height! <= 0) ||
-          (image.byteLength != null &&
-              (image.byteLength! <= 0 ||
-                  image.byteLength! >
-                      _ComicReaderViewState._maxSingleImageBytes))) {
+          (image.byteLength != null && image.byteLength! <= 0)) {
         throw StateError('Comic image metadata is invalid.');
       }
     }
-    if (info.imageCount != null && info.imageCount != content.images.length) {
+    if (!refreshedManifest &&
+        info.imageCount != null &&
+        info.imageCount != content.images.length) {
       throw StateError('Comic chapter image count is inconsistent.');
     }
   }
@@ -554,7 +579,7 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
           (item) => Object.hash(item.info.id, identityHashCode(item.content)),
         ),
       ),
-      Object.hashAll(_boundaryLoadOwners.keys),
+      Object.hashAll(_boundaryLoads.keys),
       Object.hashAll(
         _boundaryFailures.entries.map(
           (entry) => Object.hash(entry.key, identityHashCode(entry.value)),
@@ -583,7 +608,7 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
         result.add(
           _ComicBoundaryEntry(
             index: nextIndex,
-            loading: _boundaryLoadOwners.containsKey(nextIndex),
+            loading: _boundaryLoads.containsKey(nextIndex),
             failure: _boundaryFailures[nextIndex],
             atEnd: _catalogTotal > 0 && nextIndex >= _catalogTotal,
           ),
@@ -591,41 +616,15 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
       }
     }
     final List<double> starts = <double>[];
-    final Map<String, int> indexes = <String, int>{};
+    final Map<Object, int> indexes = <Object, int>{};
     double cursor = 0;
     for (int index = 0; index < result.length; index++) {
       final _ComicListEntry entry = result[index];
       starts.add(cursor);
-      if (entry is _ComicImageEntry) {
-        indexes['${entry.chapter.info.id}\u0000${entry.image.id}'] = index;
-      }
+      indexes[entry.layoutKey] = index;
       cursor += entry.extent;
     }
-    if (_layoutDimensionsRevision != _imageCache.dimensionsRevision &&
-        _scrollController.hasClients &&
-        !_restoring &&
-        _scrollController.offset > _topPadding &&
-        _entryCache.isNotEmpty) {
-      final oldOffset = _scrollController.offset - _topPadding;
-      final oldIndex = _entryIndexAt(oldOffset);
-      final oldEntry = _entryCache[oldIndex];
-      if (oldEntry is _ComicImageEntry) {
-        final key = '${oldEntry.chapter.info.id}\u0000${oldEntry.image.id}';
-        final nextIndex = indexes[key];
-        if (nextIndex != null) {
-          final fraction =
-              ((oldOffset - _entryStarts[oldIndex]) / oldEntry.extent).clamp(
-                0,
-                1,
-              );
-          _layoutCorrection +=
-              starts[nextIndex] +
-              result[nextIndex].extent * fraction -
-              oldOffset;
-        }
-      }
-    }
-    _layoutDimensionsRevision = _imageCache.dimensionsRevision;
+    _layoutOffset = _offsetAfterLayoutChange(result, starts, indexes);
     _entryCacheSignature = signature;
     _entryCache = List<_ComicListEntry>.unmodifiable(result);
     _entryStarts = List<double>.unmodifiable(starts);
@@ -638,6 +637,46 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
           entry is _ComicImageEntry || entry is _ComicBoundaryEntry,
     ),
   );
+  double? _offsetAfterLayoutChange(
+    List<_ComicListEntry> entries,
+    List<double> starts,
+    Map<Object, int> indexes,
+  ) {
+    if (_restoring || !_scrollController.hasClients || _entryCache.isEmpty) {
+      return null;
+    }
+    final restored = _restoredProgress;
+    if (restored != null) {
+      final index = indexes[(restored.chapterId, restored.imageId)];
+      if (index == null) return null;
+      return _offsetForImageAnchor(
+        entries[index] as _ComicImageEntry,
+        starts[index],
+        restored.imageFraction,
+      );
+    }
+
+    final pixels = _scrollController.offset;
+    final top = pixels - _topPadding;
+    if (top <= 0) return null;
+    final probe = top + _progressProbeOffset;
+    final probeIndex = _entryIndexAt(probe);
+    // Keep the viewport's reading point through image resize or window trim.
+    final atBoundary = _entryCache[probeIndex] is _ComicBoundaryEntry;
+    final oldIndex = atBoundary ? _entryIndexAt(top) : probeIndex;
+    final oldEntry = _entryCache[oldIndex];
+    final index = indexes[oldEntry.layoutKey];
+    if (index == null) return null;
+    final fraction =
+        (((atBoundary ? top : probe) - _entryStarts[oldIndex]) /
+                oldEntry.extent)
+            .clamp(0, 1);
+    final correction =
+        starts[index] -
+        _entryStarts[oldIndex] +
+        (entries[index].extent - oldEntry.extent) * fraction;
+    return correction == 0 ? null : pixels + correction;
+  }
 
   int _entryIndexAt(double contentOffset) {
     if (_entryStarts.isEmpty) return 0;
@@ -663,18 +702,10 @@ extension _ComicReaderPreferences on _ComicReaderViewState {
   }
 
   double _placeholderExtent(String chapterId, ComicImageInfo image) {
-    final double ratio =
-        _imageCache.aspectRatio(chapterId, image) ??
-        (image.width != null && image.height != null
-            ? (image.width! / image.height!).clamp(.02, 20).toDouble()
-            : _ComicReaderViewState._defaultAspectRatio);
+    final double ratio = comicImageAspectRatio(
+      image,
+      _imageCache.aspectRatio(chapterId, image),
+    );
     return _viewportWidth <= 0 ? 600 : _viewportWidth / ratio;
   }
-
-  double _chapterExtent(ComicChapterContent content) =>
-      _ComicReaderViewState._chapterHeaderExtent +
-      content.images.fold<double>(
-        0,
-        (sum, image) => sum + _placeholderExtent(content.chapterId, image),
-      );
 }

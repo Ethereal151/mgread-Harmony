@@ -5,24 +5,50 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
+import 'package:novel_reader_ui/src/core/content_limits.dart';
 import 'package:novel_reader_ui/src/ui/comic/comic_image_cache.dart';
 import 'package:novel_reader_ui/src/ui/comic/comic_image_tile.dart';
 import 'package:novel_reader_ui/src/ui/comic/comic_chapter_preloader.dart';
 import 'package:novel_reader_ui/src/ui/comic/comic_image_retry_coordinator.dart';
+import 'package:novel_reader_ui/src/ui/comic/comic_predecoded_image_cache.dart';
 import 'package:novel_reader_ui/src/ui/reader_theme.dart';
 
 part 'comic_reader_cache_part.dart';
 part 'comic_reader_preferences_part.dart';
+part 'comic_reader_width_part.dart';
 part 'comic_reader_widgets_part.dart';
 
 void main() {
   _registerComicCacheTests();
   _registerComicPreferencesTests();
+  _registerComicWidthTests();
   _registerComicWidgetTests();
 }
 
 ComicImageInfo _image(String id, int? size) =>
     ComicImageInfo(id: id, index: 0, width: 1, height: 1, byteLength: size);
+
+class _LargeImageComicSource extends _FakeComicSource {
+  static const size = 9 * 1024 * 1024;
+  @override
+  Future<ComicChapterContent> loadChapterContent(
+    String bookId,
+    String chapterId,
+  ) async => ComicChapterContent(
+    chapterId: chapterId,
+    title: '第一章',
+    images: <ComicImageInfo>[_image('image-1', size)],
+  );
+  @override
+  Future<Uint8List> loadImageBytes(
+    String bookId,
+    String chapterId,
+    String imageId,
+  ) async {
+    final png = await super.loadImageBytes(bookId, chapterId, imageId);
+    return Uint8List(size)..setRange(0, png.length, png);
+  }
+}
 
 class _FakeComicSource implements ComicReaderDataSource {
   int imageCalls = 0;
@@ -77,7 +103,9 @@ class _FakeComicSource implements ComicReaderDataSource {
     final int size = switch (imageId) {
       'one' || 'two' => 2,
       'three' => 8,
-      'too-large' => 8 * 1024 * 1024 + 1,
+      'too-large' => ReaderContentLimits.imageBytes + 1,
+      'at-limit' => ReaderContentLimits.imageBytes,
+      'above-old-limit' => 9 * 1024 * 1024,
       _ => 1,
     };
     if (imageId == 'image-1') {
@@ -114,6 +142,28 @@ class _RetryingComicSource extends _FakeComicSource {
   }
 }
 
+class _ReloadingComicSource extends _FakeComicSource
+    implements ComicReaderImageReloadDataSource {
+  var reloads = 0;
+
+  @override
+  Future<Uint8List> loadImageBytes(
+    String bookId,
+    String chapterId,
+    String imageId,
+  ) async => Uint8List(16);
+
+  @override
+  Future<Uint8List> reloadImageBytes(
+    String bookId,
+    String chapterId,
+    String imageId,
+  ) {
+    reloads++;
+    return super.loadImageBytes(bookId, chapterId, imageId);
+  }
+}
+
 class _BlockingComicSource extends _FakeComicSource {
   final List<String> started = <String>[];
   final Map<String, Completer<Uint8List>> _pending =
@@ -146,8 +196,13 @@ class _BlockingComicSource extends _FakeComicSource {
 }
 
 class _DelayedChapterInfoComicSource extends _FakeComicSource {
-  final Completer<ComicChapterInfo> _nextChapter =
-      Completer<ComicChapterInfo>();
+  Completer<ComicChapterInfo> _nextChapter = Completer<ComicChapterInfo>();
+
+  void failNextChapter() {
+    final pending = _nextChapter;
+    _nextChapter = Completer<ComicChapterInfo>();
+    pending.completeError(StateError('Temporary chapter lookup failure'));
+  }
 
   void completeNextChapter() {
     if (_nextChapter.isCompleted) return;
@@ -446,6 +501,7 @@ class _MemoryComicStateStore implements ComicReaderStateStore {
   _MemoryComicStateStore({this.progress});
 
   final ComicReaderProgress? progress;
+  final List<ComicReaderProgress> progressWrites = [];
   ComicReaderPreferences? preferences;
 
   @override
@@ -454,7 +510,7 @@ class _MemoryComicStateStore implements ComicReaderStateStore {
   Future<void> saveProgress(
     String bookId,
     ComicReaderProgress progress,
-  ) async {}
+  ) async => progressWrites.add(progress);
   @override
   Future<ComicReaderPreferences?> loadPreferences() async => preferences;
   @override
@@ -469,10 +525,12 @@ class _MemoryComicStateStore implements ComicReaderStateStore {
   Future<void> removeBookmark(String bookId, String bookmarkId) async {}
 }
 
-class _PagedComicCatalogSource extends _FakeComicSource {
+class _PagedComicCatalogSource extends _FakeComicSource
+    implements ComicReaderPreciseProgressDataSource {
   static const int chapterTotal = 120;
 
   final List<String?> catalogCursors = <String?>[];
+  bool failNextCatalogPage = false;
 
   ComicChapterInfo _chapter(int index) => ComicChapterInfo(
     id: 'chapter-${index + 1}',
@@ -490,6 +548,10 @@ class _PagedComicCatalogSource extends _FakeComicSource {
     int pageSize = 50,
   }) async {
     catalogCursors.add(cursor);
+    if (cursor != null && failNextCatalogPage) {
+      failNextCatalogPage = false;
+      throw StateError('Comic catalog page is temporarily unavailable.');
+    }
     final int start = cursor == null ? 0 : int.parse(cursor);
     final int requestedEnd = start + pageSize;
     final int end = requestedEnd < chapterTotal ? requestedEnd : chapterTotal;

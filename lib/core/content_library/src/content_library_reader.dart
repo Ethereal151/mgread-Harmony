@@ -108,6 +108,12 @@ final class _MangaImageCacheOperations {
   }
 
   Future<int> clear() => _library._persistence.fileObjects.clearMangaImageCache();
+
+  Future<void> clearChapter({
+    required LibraryItemId itemId,
+    required String chapterId,
+    required Iterable<({String pageId, int contentVersion})> pages,
+  }) => _library._persistence.fileObjects.clearMangaChapterImages(itemId: itemId.value, chapterId: chapterId, pages: pages);
 }
 
 final class MangaImageCacheStorageUsage {
@@ -124,6 +130,16 @@ final class MangaImageCacheItemUsage {
 
   final LibraryItemId itemId;
   final int bytes;
+
+  bool get isPreview => itemId.value.startsWith(_mangaPreviewCachePrefix);
+}
+
+const _mangaPreviewCachePrefix = 'manga-preview-';
+
+/// Groups regenerable preview images by source and work without a shelf row.
+LibraryItemId sourceMangaPreviewCacheId({required String pluginId, required String remoteContentId}) {
+  final identity = utf8.encode(jsonEncode([pluginId, remoteContentId]));
+  return LibraryItemId('$_mangaPreviewCachePrefix${document_crypto.sha256.convert(identity)}');
 }
 
 /// A novel-reading view pinned to the catalog count captured at open time.
@@ -218,10 +234,17 @@ final class NovelReaderSession {
 
 /// Manga reader session pinned to the catalog count captured at open time.
 final class MangaReaderSession {
-  MangaReaderSession._({required this._library, required this.item, required this.initialChapter, required this.catalogCount});
+  MangaReaderSession._({
+    required this._library,
+    required this.item,
+    required this.progress,
+    required this.initialChapter,
+    required this.catalogCount,
+  });
 
   final ContentLibrary _library;
   final LibraryItem item;
+  final LibraryMangaReadingProgress? progress;
   final CatalogEntry initialChapter;
   final int catalogCount;
 

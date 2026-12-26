@@ -9,11 +9,12 @@
 /// - 不在 build() 中执行持久化；删除由显式回调在动画后提交。
 /// - 当前滚动控制器只由本壳持有并在销毁时释放。
 /// - 分区筛选局部更新；顶部封面背景覆盖状态栏，交互内容仍按安全区下沿布局。
-/// - 首次空书架没有继续阅读卡片，顶部只保留操作栏和分区前的标准间距。
-/// - 首页内容跟随可用窗口全宽伸展，不参与其他主入口的最大内容宽度约束。
+/// - 首次空书架用页面标题替代继续阅读背景，分区沿用相同的布局位置。
+/// - 桌面将封面、简介和书架约束在居中的可读宽度内，窄屏仍跟随可用宽度。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -93,7 +94,6 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
         filter: LibraryStatusFilter.all,
       ));
   String? _actionFeedback;
-  double _contentOpacity = 1;
   final Set<String> _removingBookIds = <String>{};
   final Set<String> _refreshingBookIds = <String>{};
   final Set<String> _coverBlurTogglingBookIds = <String>{};
@@ -116,15 +116,6 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
     if (!_layoutModeChangePending && oldWidget.initialLayoutMode != widget.initialLayoutMode) {
       _layoutMode = widget.initialLayoutMode;
     }
-    if (oldWidget.isRefreshing && !widget.isRefreshing && !identical(oldWidget.data, widget.data)) {
-      _contentOpacity = 0.4;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        setState(() {
-          _contentOpacity = 1;
-        });
-      });
-    }
   }
 
   @override
@@ -136,41 +127,61 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return MotionScaffold(
       extendBody: true,
-      body: AppPageBackdrop(
-        style: AppPageBackdropStyle.home,
-        child: FocusTraversalGroup(
-          policy: OrderedTraversalPolicy(),
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final bool useWidePagePadding = constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint;
-              final double pagePadding = useWidePagePadding ? AppSpacing.widePagePadding : AppSpacing.compactPagePadding;
-              return RefreshIndicator(
-                onRefresh: _handleRefresh,
-                child: Scrollbar(
-                  controller: _scrollController,
-                  child: CustomScrollView(
-                    key: const Key('library-home-content'),
-                    controller: _scrollController,
-                    primary: false,
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: <Widget>[
-                      _buildTopSliver(context, pagePadding),
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          pagePadding,
-                          AppSpacing.comfortable,
-                          pagePadding,
-                          AppSpacing.bottomNavigationContentBottomPadding + MediaQuery.viewPaddingOf(context).bottom,
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: AppSpacing.readableContentMaxWidth),
+          child: AppPageBackdrop(
+            style: AppPageBackdropStyle.home,
+            child: FocusTraversalGroup(
+              policy: OrderedTraversalPolicy(),
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final bool useWidePagePadding = constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint;
+                  final double pagePadding = useWidePagePadding ? AppSpacing.widePagePadding : AppSpacing.compactPagePadding;
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      MotionRefreshIndicator(
+                        onRefresh: _handleRefresh,
+                        child: MotionScrollbar(
+                          controller: _scrollController,
+                          child: CustomScrollView(
+                            key: const Key('library-home-content'),
+                            controller: _scrollController,
+                            primary: false,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            slivers: <Widget>[
+                              _buildTopSliver(context, pagePadding),
+                              SliverPadding(
+                                padding: EdgeInsets.fromLTRB(
+                                  pagePadding,
+                                  AppSpacing.compact,
+                                  pagePadding,
+                                  AppSpacing.bottomNavigationContentBottomPadding + MediaQuery.viewPaddingOf(context).bottom,
+                                ),
+                                sliver: _buildBodySlivers(context),
+                              ),
+                            ],
+                          ),
                         ),
-                        sliver: _buildBodySlivers(context),
                       ),
+                      if (widget.isRefreshing || _manualRefreshPending)
+                        Positioned(
+                          top: MediaQuery.paddingOf(context).top,
+                          left: pagePadding,
+                          right: pagePadding,
+                          child: IgnorePointer(
+                            child: Semantics(label: '正在刷新书架', child: const MotionLinearProgressIndicator()),
+                          ),
+                        ),
                     ],
-                  ),
-                ),
-              );
-            },
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),
@@ -187,15 +198,17 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
   }
 
   Widget _buildTopSliver(BuildContext context, double pagePadding) {
+    final showWelcomeHeader = _isFirstRunEmpty && !widget.showLoading;
     return SliverToBoxAdapter(
       child: LibraryHomeTopVisual(
         continueReading: widget.data.continueReading,
+        emptyBackgroundColor: showWelcomeHeader ? Colors.transparent : null,
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             pagePadding,
             MediaQuery.paddingOf(context).top + AppSpacing.pageHeaderTopPaddingFor(context),
             pagePadding,
-            _isFirstRunEmpty ? 0 : AppSpacing.comfortable,
+            _isFirstRunEmpty ? 0 : AppSpacing.compact,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -208,36 +221,28 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                     Stack(
                       children: <Widget>[
                         if (!widget.showLoading && !_isFirstRunEmpty)
-                          AnimatedOpacity(
-                            opacity: _contentOpacity,
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOut,
-                            child: KeyedSubtree(
-                              key: const Key('library-mobile-layout'),
-                              child: RepaintBoundary(
-                                key: const Key('library-stable-reading-surface'),
-                                child: _buildReadingSurface(context),
-                              ),
-                            ),
+                          KeyedSubtree(
+                            key: const Key('library-mobile-layout'),
+                            child: RepaintBoundary(key: const Key('library-stable-reading-surface'), child: _buildReadingSurface(context)),
                           ),
-                        LibraryHomeTopBar(
-                          onSearch: _handleSearch,
-                          onRefresh: () {
-                            unawaited(_handleRefresh());
-                          },
-                          onToggleTheme: widget.onToggleTheme,
-                          onReadingHistory: _handleReadingHistory,
-                          onManageSources: _handleManageSources,
-                          onPrivacyLibrary: _handlePrivacyLibrary,
-                          layoutMode: _layoutMode,
-                          onLayoutModeToggle: _handleLayoutModeToggle,
+                        Transform.translate(
+                          offset: showWelcomeHeader ? Offset.zero : const Offset(0, -8),
+                          child: LibraryHomeTopBar(
+                            title: showWelcomeHeader ? '首页' : null,
+                            onImportLocal: widget.callbacks.onImportLocal,
+                            onRefresh: () {
+                              unawaited(_handleRefresh());
+                            },
+                            onToggleTheme: widget.onToggleTheme,
+                            onReadingHistory: _handleReadingHistory,
+                            onManageSources: _handleManageSources,
+                            onPrivacyLibrary: _handlePrivacyLibrary,
+                            layoutMode: _layoutMode,
+                            onLayoutModeToggle: _handleLayoutModeToggle,
+                          ),
                         ),
                       ],
                     ),
-                    if (widget.isRefreshing || _manualRefreshPending) ...<Widget>[
-                      const SizedBox(height: AppSpacing.regular),
-                      Semantics(label: '正在刷新书架', child: const LinearProgressIndicator()),
-                    ],
                     if (widget.errorNotice != null) ...<Widget>[const SizedBox(height: AppSpacing.comfortable), widget.errorNotice!],
                     if (_actionFeedback != null) ...<Widget>[
                       const SizedBox(height: AppSpacing.comfortable),
@@ -268,7 +273,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
           const SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.only(top: AppSpacing.comfortable),
-              child: Center(child: CircularProgressIndicator()),
+              child: Center(child: MotionCircularProgressIndicator()),
             ),
           )
         else ...<Widget>[
@@ -278,24 +283,19 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
               final List<LibraryBookListItemViewData> books = _visibleBooks(selection.filter);
               return SliverMainAxisGroup(
                 slivers: <Widget>[
-                  SliverAnimatedOpacity(
-                    opacity: _contentOpacity,
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOut,
-                    sliver: SliverToBoxAdapter(child: _buildLibraryListHeader(selection)),
-                  ),
-                  SliverAnimatedOpacity(
-                    opacity: _contentOpacity,
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOut,
-                    sliver: books.isEmpty
-                        ? SliverToBoxAdapter(
-                            child: _isFirstRunEmpty && selection.section == LibraryHomeSection.recentUpdates
-                                ? _FirstRunWelcomeCard(onDiscover: _handleDiscover, onManageSources: _handleManageSources)
-                                : _NoMatchingBooks(tokens: AppThemeTokens.of(context)),
-                          )
-                        : _buildBookCollection(books: books, section: selection.section),
-                  ),
+                  SliverToBoxAdapter(child: _buildLibraryListHeader(selection)),
+                  if (books.isEmpty)
+                    SliverToBoxAdapter(
+                      child: _isFirstRunEmpty
+                          ? _FirstRunWelcome(
+                              onDiscover: _handleDiscover,
+                              onManageSources: _handleManageSources,
+                              onImportLocal: widget.callbacks.onImportLocal,
+                            )
+                          : _NoMatchingBooks(tokens: AppThemeTokens.of(context)),
+                    )
+                  else
+                    _buildBookCollection(books: books, section: selection.section),
                 ],
               );
             },
@@ -378,16 +378,18 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                 _selection.value = (section: section, filter: _selection.value.filter);
               },
             ),
-            const SizedBox(width: AppSpacing.compact),
-            Expanded(
-              child: LibraryStatusFilterBar(
-                selected: selection.filter,
-                onSelected: (LibraryStatusFilter filter) {
-                  if (filter == _selection.value.filter) return;
-                  _selection.value = (section: _selection.value.section, filter: filter);
-                },
+            if (!_isFirstRunEmpty) ...[
+              const SizedBox(width: AppSpacing.compact),
+              Expanded(
+                child: LibraryStatusFilterBar(
+                  selected: selection.filter,
+                  onSelected: (LibraryStatusFilter filter) {
+                    if (filter == _selection.value.filter) return;
+                    _selection.value = (section: _selection.value.section, filter: filter);
+                  },
+                ),
               ),
-            ),
+            ],
           ],
         ),
         const SizedBox(height: AppSpacing.compact),
@@ -407,10 +409,6 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
       LibraryStatusFilter.completed => book.status == LibraryBookStatus.completed,
       LibraryStatusFilter.local => book.status == LibraryBookStatus.local,
     };
-  }
-
-  void _handleSearch() {
-    _invoke(widget.callbacks.onSearch);
   }
 
   Future<void> _handleRefresh() {
@@ -567,7 +565,8 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
       final bool isBlurred = !book.isCoverBlurred;
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
+      messenger.showMotionSnackBar(
+        context,
         SnackBar(behavior: SnackBarBehavior.floating, content: Text(isBlurred ? '已模糊《${book.title}》的封面' : '已取消《${book.title}》的封面模糊')),
       );
     } catch (_) {
@@ -586,7 +585,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(behavior: SnackBarBehavior.floating, content: Text('《${book.title}》已刷新')));
+      messenger.showMotionSnackBar(context, SnackBar(behavior: SnackBarBehavior.floating, content: Text('《${book.title}》已刷新')));
     } on Object catch (error) {
       if (!mounted) return;
       await showAppOperationErrorDialog(context, operation: '刷新书籍', error: error, guidance: '书架已保留刷新前的数据。请稍后重试。');
@@ -614,7 +613,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
       });
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(behavior: SnackBarBehavior.floating, content: Text('已将《${book.title}》设为隐私书籍')));
+      messenger.showMotionSnackBar(context, SnackBar(behavior: SnackBarBehavior.floating, content: Text('已将《${book.title}》设为隐私书籍')));
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -645,7 +644,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
       });
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(behavior: SnackBarBehavior.floating, content: Text('已从书架删除《${book.title}》')));
+      messenger.showMotionSnackBar(context, SnackBar(behavior: SnackBarBehavior.floating, content: Text('已从书架删除《${book.title}》')));
     } catch (_) {
       if (!mounted) return;
       setState(() {

@@ -1,8 +1,76 @@
 /// 阅读器与播放器设置页的真实可修改控件。
 ///
-/// 本文件只承载章节预加载和音频退出行为两个应用级设置；书内字体、
+/// 本文件承载章节预加载、音频续播、退出行为与迷你播放条应用级设置；书内字体、
 /// 主题、排版等偏好仍由阅读器自己的设置面板负责。
 part of 'profile_general_setting_page.dart';
+
+class _AudioRememberPositionCard extends StatefulWidget {
+  const _AudioRememberPositionCard({required this.value, required this.onChanged});
+
+  final bool value;
+  final Future<void> Function(bool) onChanged;
+
+  @override
+  State<_AudioRememberPositionCard> createState() => _AudioRememberPositionCardState();
+}
+
+class _AudioRememberPositionCardState extends State<_AudioRememberPositionCard> {
+  late bool _value = widget.value;
+  bool _saving = false;
+
+  @override
+  void didUpdateWidget(covariant _AudioRememberPositionCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) _value = widget.value;
+  }
+
+  Future<void> _change(bool value) async {
+    final previous = _value;
+    setState(() {
+      _value = value;
+      _saving = true;
+    });
+    try {
+      await widget.onChanged(value);
+    } on Object {
+      if (mounted) setState(() => _value = previous);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (TvModeScope.isEnabled(context)) {
+      return TvSettingTile(
+        key: const Key('profile-audio-remember-position'),
+        title: '记住上次播放位置',
+        description: '再次打开书架音频时，从上次的章节和时间点继续播放',
+        selected: _value,
+        toggle: true,
+        onPressed: () {
+          if (!_saving) _change(!_value);
+        },
+      );
+    }
+    final tokens = AppThemeTokens.of(context);
+    return MotionMaterial(
+      color: tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadii.detailCard,
+        side: BorderSide(color: tokens.divider),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: MotionSwitchListTile(
+        key: const Key('profile-audio-remember-position'),
+        title: const Text('记住上次播放位置'),
+        subtitle: const Text('书架音频下次从上次章节和时间点继续；关闭后从所选章节开头播放，保留已有记录。'),
+        value: _value,
+        onChanged: _saving ? null : _change,
+      ),
+    );
+  }
+}
 
 class _NovelPreloadChapterCountCard extends StatefulWidget {
   const _NovelPreloadChapterCountCard({required this.value, required this.onChanged});
@@ -31,6 +99,36 @@ class _NovelPreloadChapterCountCardState extends State<_NovelPreloadChapterCount
 
   @override
   Widget build(BuildContext context) {
+    if (TvModeScope.isEnabled(context)) {
+      return Column(
+        key: const Key('novel-preload-chapter-count'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('阅读预加载章节数量', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: AppSpacing.compact),
+          Wrap(
+            spacing: AppSpacing.compact,
+            runSpacing: AppSpacing.compact,
+            children: [
+              for (var i = 0; i <= 5; i++)
+                TvFocusable(
+                  key: Key('novel-preload-$i'),
+                  selected: _value == i,
+                  onPressed: () => _change(i),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(_value == i ? Icons.check_circle : Icons.radio_button_unchecked),
+                      const SizedBox(width: AppSpacing.compact),
+                      Text(i == 0 ? '关闭' : '$i 章', style: Theme.of(context).textTheme.titleMedium),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
+      );
+    }
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     return DecoratedBox(
       key: const Key('novel-preload-chapter-count'),
@@ -41,45 +139,78 @@ class _NovelPreloadChapterCountCardState extends State<_NovelPreloadChapterCount
       ),
       child: Padding(
         padding: const EdgeInsets.all(AppSpacing.regular),
-        child: Row(
-          children: <Widget>[
-            Icon(Icons.auto_stories_outlined, color: tokens.accent),
-            const SizedBox(width: AppSpacing.regular),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text('阅读预加载章节数量', style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(
-                    _value == 0 ? '已关闭，翻到下一章时再加载' : '小说与漫画提前加载当前章节之后的 $_value 章',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+        child: LayoutBuilder(
+          builder: (context, space) {
+            final heading = Row(
+              children: [
+                Icon(Icons.auto_stories_outlined, color: tokens.accent),
+                const SizedBox(width: AppSpacing.regular),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text('阅读预加载章节数量', style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Text(
+                        _value == 0 ? '已关闭，翻到下一章时再加载' : '小说与漫画提前加载当前章节之后的 $_value 章',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+                      ),
+                    ],
                   ),
+                ),
+              ],
+            );
+            final stepper = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MotionIconButtonSurface(
+                  child: IconButton(
+                    key: const Key('novel-preload-count-decrease'),
+                    tooltip: '减少预加载章节',
+                    onPressed: _value > 0 ? () => _change(_value - 1) : null,
+                    icon: const Icon(Icons.remove_circle_outline_rounded),
+                  ),
+                ),
+                Semantics(
+                  label: '当前预加载章节数量',
+                  value: '$_value 章',
+                  liveRegion: true,
+                  child: SizedBox(
+                    width: 42,
+                    child: Text(
+                      _value == 0 ? '关闭' : '$_value 章',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                ),
+                MotionIconButtonSurface(
+                  child: IconButton(
+                    key: const Key('novel-preload-count-increase'),
+                    tooltip: '增加预加载章节',
+                    onPressed: _value < 5 ? () => _change(_value + 1) : null,
+                    icon: const Icon(Icons.add_circle_outline_rounded),
+                  ),
+                ),
+              ],
+            );
+            if (space.maxWidth < 370) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  heading,
+                  const SizedBox(height: AppSpacing.compact),
+                  Align(alignment: Alignment.centerRight, child: stepper),
                 ],
-              ),
-            ),
-            IconButton(
-              key: const Key('novel-preload-count-decrease'),
-              tooltip: '减少预加载章节',
-              onPressed: _value > 0 ? () => _change(_value - 1) : null,
-              icon: const Icon(Icons.remove_circle_outline_rounded),
-            ),
-            Semantics(
-              label: '当前预加载章节数量',
-              value: '$_value 章',
-              liveRegion: true,
-              child: SizedBox(
-                width: 42,
-                child: Text(_value == 0 ? '关闭' : '$_value 章', textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleSmall),
-              ),
-            ),
-            IconButton(
-              key: const Key('novel-preload-count-increase'),
-              tooltip: '增加预加载章节',
-              onPressed: _value < 5 ? () => _change(_value + 1) : null,
-              icon: const Icon(Icons.add_circle_outline_rounded),
-            ),
-          ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: heading),
+                stepper,
+              ],
+            );
+          },
         ),
       ),
     );
@@ -113,6 +244,12 @@ class _AudioExitBehaviorCardState extends State<_AudioExitBehaviorCard> {
       ('continue', '继续播放', '返回后自动收起到应用内播放条'),
       ('stop', '停止播放', '返回后立即停止并释放播放器'),
     ];
+    if (TvModeScope.isEnabled(context)) {
+      return _audioChoices('audio-exit-behavior', options, _value, (value) {
+        setState(() => _value = value);
+        widget.onChanged(value);
+      });
+    }
     return DecoratedBox(
       decoration: BoxDecoration(
         color: tokens.surface,
@@ -190,6 +327,12 @@ class _AudioMiniPlayerStyleCardState extends State<_AudioMiniPlayerStyleCard> {
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
     const options = <(String, String, String)>[('bar', '完整播放条', '显示标题、来源和播放控制，适合快速查看当前音频'), ('square', '方块迷你版', '收起为可拖动的小方块，点按方块可回到播放器')];
+    if (TvModeScope.isEnabled(context)) {
+      return _audioChoices('audio-mini-player-style', options, _value, (value) {
+        setState(() => _value = value);
+        widget.onChanged(value);
+      });
+    }
     return DecoratedBox(
       key: const Key('audio-mini-player-style'),
       decoration: BoxDecoration(
@@ -244,3 +387,20 @@ class _AudioMiniPlayerStyleCardState extends State<_AudioMiniPlayerStyleCard> {
     );
   }
 }
+
+Widget _audioChoices(String prefix, List<(String, String, String)> items, String value, ValueChanged<String> onChanged) => Column(
+  crossAxisAlignment: CrossAxisAlignment.stretch,
+  children: [
+    for (final (id, title, description) in items)
+      Padding(
+        padding: const EdgeInsets.only(bottom: AppSpacing.unit),
+        child: TvSettingTile(
+          key: Key('$prefix-$id'),
+          title: title,
+          description: description,
+          selected: value == id,
+          onPressed: () => onChanged(id),
+        ),
+      ),
+  ],
+);

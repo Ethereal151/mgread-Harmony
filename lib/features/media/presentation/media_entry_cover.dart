@@ -8,12 +8,15 @@
 ///
 /// 注意：
 /// - 只消费宿主已经持有的封面字节，不自行读取网络、Runtime 或持久化。
+/// - 封面黑底铺满视口，安全区只约束交互内容，避免顶部露出渐变色边。
 /// - 减少动态效果时立即完成交接，不保留不可见动画层。
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:mg_read/shared/presentation/widgets/app_cover_image.dart';
 import 'package:flutter/services.dart';
 
 import 'package:mg_read/app/app_theme.dart';
@@ -187,142 +190,140 @@ final class MediaEntryCoverSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
     final bytes = coverBytes;
+    final hasCoverArtwork = bytes != null && bytes.isNotEmpty;
     final hasFailure = failureMessage != null;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: _mediaEntrySystemUiStyle,
-      child: Material(
-        color: tokens.pageBackground,
+      child: MotionMaterial(
+        color: Colors.black,
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: <Color>[tokens.coverIndigoStart, tokens.coverOceanEnd],
+            if (hasCoverArtwork)
+              Positioned.fill(
+                child: _MediaEntryCoverArtwork(bytes: bytes, kind: kind, title: title),
+              )
+            else
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: <Color>[tokens.coverIndigoStart, tokens.coverOceanEnd],
+                  ),
                 ),
               ),
-            ),
             SafeArea(
               child: LayoutBuilder(
                 builder: (BuildContext context, BoxConstraints constraints) {
-                  final coverWidth = (constraints.maxWidth * .58).clamp(168.0, 268.0);
+                  final coverWidth = hasFailure ? 120.0 : (constraints.maxWidth * .58).clamp(168.0, 268.0);
                   final coverHeight = coverWidth / .68;
-                  final hasCoverArtwork = bytes != null && bytes.isNotEmpty;
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      if (hasCoverArtwork)
-                        Positioned.fill(child: _MediaEntryCoverArtwork(bytes: bytes))
-                      else
-                        Align(
-                          alignment: const Alignment(0, -.08),
-                          child: TweenAnimationBuilder<double>(
-                            tween: Tween<double>(begin: .94, end: 1),
-                            duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AppMotion.destinationTransition,
-                            curve: Curves.easeOutCubic,
-                            builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
+                  final placeholder = !hasCoverArtwork && (!hasFailure || constraints.maxHeight >= 500)
+                      ? TweenAnimationBuilder<double>(
+                          tween: Tween<double>(begin: .94, end: 1),
+                          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AppMotion.destinationTransition,
+                          curve: Curves.easeOutCubic,
+                          builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(22),
+                              boxShadow: <BoxShadow>[
+                                BoxShadow(color: Colors.black.withValues(alpha: .28), blurRadius: 30, offset: const Offset(0, 16)),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(22),
+                              child: DefaultContentCoverArtwork(
+                                kind: _defaultCoverKind(kind),
+                                title: title,
+                                width: coverWidth,
+                                height: coverHeight,
+                                startColor: tokens.coverIndigoStart,
+                                endColor: tokens.coverOceanEnd,
+                                foregroundColor: Colors.white.withValues(alpha: .96),
                                 borderRadius: BorderRadius.circular(22),
-                                boxShadow: <BoxShadow>[
-                                  BoxShadow(color: Colors.black.withValues(alpha: .28), blurRadius: 30, offset: const Offset(0, 16)),
-                                ],
-                              ),
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(22),
-                                child: bytes == null || bytes.isEmpty
-                                    ? DefaultContentCoverArtwork(
-                                        kind: _defaultCoverKind(kind),
-                                        title: title,
-                                        width: coverWidth,
-                                        height: coverHeight,
-                                        startColor: tokens.coverIndigoStart,
-                                        endColor: tokens.coverOceanEnd,
-                                        foregroundColor: Colors.white.withValues(alpha: .96),
-                                        borderRadius: BorderRadius.circular(22),
-                                      )
-                                    : Image.memory(
-                                        Uint8List.fromList(bytes),
-                                        key: const Key('media-entry-cover-image'),
-                                        width: coverWidth,
-                                        height: coverHeight,
-                                        fit: BoxFit.cover,
-                                        gaplessPlayback: true,
-                                        errorBuilder: (_, _, _) => DefaultContentCoverArtwork(
-                                          kind: _defaultCoverKind(kind),
-                                          title: title,
-                                          width: coverWidth,
-                                          height: coverHeight,
-                                          startColor: tokens.coverIndigoStart,
-                                          endColor: tokens.coverOceanEnd,
-                                          foregroundColor: Colors.white.withValues(alpha: .96),
-                                          borderRadius: BorderRadius.circular(22),
-                                        ),
-                                      ),
                               ),
                             ),
                           ),
-                        ),
-                      Align(
-                        alignment: const Alignment(0, .72),
-                        child: Semantics(
-                          key: const Key('media-entry-status'),
-                          liveRegion: true,
-                          label: hasFailure
-                              ? '${kind.failureLabel}：$failureMessage；位置：${failureLocation ?? '未知'}；编号：${failureCode ?? '未知'}'
-                              : kind.loadingLabel,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              if (!hasFailure)
-                                const SizedBox.square(
-                                  dimension: 22,
-                                  child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
-                                )
-                              else
-                                const Icon(Icons.refresh_rounded, color: Colors.white),
-                              const SizedBox(height: 12),
-                              Text(
-                                hasFailure ? kind.failureLabel : kind.loadingLabel,
-                                style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
-                              ),
-                              if (hasFailure) ...<Widget>[
-                                const SizedBox(height: 6),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 520),
-                                  child: Text(
-                                    failureMessage!,
-                                    textAlign: TextAlign.center,
-                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white),
-                                  ),
-                                ),
-                                if (failureLocation != null || failureCode != null) ...<Widget>[
-                                  const SizedBox(height: 4),
+                        )
+                      : null;
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (!hasFailure && placeholder != null) Align(alignment: const Alignment(0, -.08), child: placeholder),
+                      if (hasFailure) const Positioned.fill(child: ColoredBox(color: Colors.black38)),
+                      Padding(
+                        padding: hasFailure ? const EdgeInsets.only(top: 48) : EdgeInsets.zero,
+                        child: Align(
+                          alignment: hasFailure ? Alignment.center : const Alignment(0, .72),
+                          child: SingleChildScrollView(
+                            padding: hasFailure ? const EdgeInsets.fromLTRB(24, 4, 24, 24) : EdgeInsets.zero,
+                            child: Semantics(
+                              key: const Key('media-entry-status'),
+                              liveRegion: true,
+                              label: hasFailure
+                                  ? '${kind.failureLabel}：$failureMessage；位置：${failureLocation ?? '未知'}；编号：${failureCode ?? '未知'}'
+                                  : kind.loadingLabel,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  if (hasFailure && placeholder != null) ...[
+                                    SizedBox(width: coverWidth, height: coverHeight, child: placeholder),
+                                    const SizedBox(height: 20),
+                                  ],
+                                  if (!hasFailure)
+                                    SizedBox.square(
+                                      dimension: 22,
+                                      child: AppMotion.disablesAnimations(context)
+                                          ? const Icon(Icons.hourglass_empty_rounded, color: Colors.white, size: 22)
+                                          : const MotionCircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                                    )
+                                  else
+                                    const Icon(Icons.refresh_rounded, color: Colors.white),
+                                  const SizedBox(height: 12),
                                   Text(
-                                    '发生位置：${failureLocation ?? '未知'}  ·  诊断编号：${failureCode ?? '未知'}',
-                                    textAlign: TextAlign.center,
-                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70),
+                                    hasFailure ? kind.failureLabel : kind.loadingLabel,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodyMedium?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
                                   ),
-                                ],
-                                if (failureDetail case final detail?) ...<Widget>[
-                                  const SizedBox(height: 4),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 520),
-                                    child: SelectableText(
-                                      '技术原因：$detail',
-                                      textAlign: TextAlign.center,
-                                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70),
+                                  if (hasFailure) ...<Widget>[
+                                    const SizedBox(height: 6),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 520),
+                                      child: Text(
+                                        failureMessage!,
+                                        textAlign: TextAlign.center,
+                                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white),
+                                      ),
                                     ),
-                                  ),
+                                    if (failureLocation != null || failureCode != null) ...<Widget>[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '发生位置：${failureLocation ?? '未知'}  ·  诊断编号：${failureCode ?? '未知'}',
+                                        textAlign: TextAlign.center,
+                                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70),
+                                      ),
+                                    ],
+                                    if (failureDetail case final detail?) ...<Widget>[
+                                      const SizedBox(height: 4),
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 520),
+                                        child: SelectableText(
+                                          '技术原因：$detail',
+                                          textAlign: TextAlign.center,
+                                          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                  if (hasFailure && onRetry != null) ...<Widget>[
+                                    const SizedBox(height: 12),
+                                    FilledButton.tonal(key: const Key('media-entry-retry'), onPressed: onRetry, child: const Text('重试')),
+                                  ],
                                 ],
-                              ],
-                              if (hasFailure && onRetry != null) ...<Widget>[
-                                const SizedBox(height: 12),
-                                FilledButton.tonal(key: const Key('media-entry-retry'), onPressed: onRetry, child: const Text('重试')),
-                              ],
-                            ],
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -334,11 +335,13 @@ final class MediaEntryCoverSurface extends StatelessWidget {
             SafeArea(
               child: Align(
                 alignment: Alignment.topLeft,
-                child: IconButton(
-                  key: const Key('media-entry-back'),
-                  tooltip: '返回',
-                  onPressed: onExit,
-                  icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                child: MotionIconButtonSurface(
+                  child: IconButton(
+                    key: const Key('media-entry-back'),
+                    tooltip: '返回',
+                    onPressed: onExit,
+                    icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                  ),
                 ),
               ),
             ),
@@ -358,20 +361,40 @@ DefaultCoverKind _defaultCoverKind(MediaEntryKind kind) => switch (kind) {
 /// its intrinsic aspect ratio. A black background naturally creates the
 /// required letterbox bars for landscape and square artwork.
 final class _MediaEntryCoverArtwork extends StatelessWidget {
-  const _MediaEntryCoverArtwork({required this.bytes});
+  const _MediaEntryCoverArtwork({required this.bytes, required this.kind, required this.title});
 
   final List<int> bytes;
+  final MediaEntryKind kind;
+  final String title;
 
   @override
   Widget build(BuildContext context) => ColoredBox(
     color: Colors.black,
-    child: Image.memory(
-      Uint8List.fromList(bytes),
-      key: const Key('media-entry-cover-image'),
+    child: AppCoverImage(
+      loadingBaseColor: Colors.black,
+      image: MemoryImage(Uint8List.fromList(bytes)),
+      imageKey: const Key('media-entry-cover-image'),
+      label: '$title 的封面',
+      placeholder: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = (constraints.maxWidth * .58).clamp(168.0, 268.0);
+          final tokens = AppThemeTokens.of(context);
+          return Center(
+            child: DefaultContentCoverArtwork(
+              kind: _defaultCoverKind(kind),
+              title: title,
+              width: width,
+              height: width / .68,
+              startColor: tokens.coverIndigoStart,
+              endColor: tokens.coverOceanEnd,
+              foregroundColor: Colors.white,
+              borderRadius: BorderRadius.circular(22),
+            ),
+          );
+        },
+      ),
       fit: BoxFit.contain,
       alignment: Alignment.center,
-      gaplessPlayback: true,
-      errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black),
     ),
   );
 }

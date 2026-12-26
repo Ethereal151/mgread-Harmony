@@ -12,10 +12,14 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 
 import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
 /// The common title bar for profile-owned secondary pages.
 ///
@@ -41,23 +45,43 @@ class AppSecondaryPageTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    if (TvModeScope.isEnabled(context)) {
+      return Padding(
+        key: headerKey,
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          children: [
+            TvFocusable(key: backButtonKey, label: '返回', onPressed: onBack, child: const Icon(Icons.arrow_back_rounded)),
+            const SizedBox(width: 24),
+            Expanded(child: Text(title, style: theme.textTheme.headlineSmall)),
+            ...actions,
+          ],
+        ),
+      );
+    }
     return SizedBox(
       key: headerKey,
       height: AppSpacing.minimumTouchTarget,
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Center(
-            child: Semantics(
-              header: true,
-              child: Text(
-                title,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  color: theme.colorScheme.onSurface,
-                  fontWeight: FontWeight.w600,
-                  height: 1.2,
-                  letterSpacing: 0,
+          Positioned.fill(
+            left: AppDetailMetrics.backButtonExtent * (actions.isEmpty ? 1 : actions.length) + AppDetailMetrics.backButtonLeft,
+            right: AppDetailMetrics.backButtonExtent * (actions.isEmpty ? 1 : actions.length) + AppDetailMetrics.backButtonLeft,
+            child: Center(
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: theme.colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                    letterSpacing: 0,
+                  ),
                 ),
               ),
             ),
@@ -90,19 +114,24 @@ class AppSecondaryPageIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    if (TvModeScope.isEnabled(context)) {
+      return TvFocusable(label: label, onPressed: onPressed, child: Icon(icon));
+    }
     return Semantics(
       button: true,
       label: label,
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
-        child: IconButton(
-          onPressed: onPressed,
-          tooltip: label,
-          icon: Icon(icon),
-          iconSize: 22,
-          color: theme.colorScheme.onSurface,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: AppDetailMetrics.backButtonExtent, height: AppDetailMetrics.backButtonExtent),
+        child: MotionIconButtonSurface(
+          child: IconButton(
+            onPressed: onPressed,
+            tooltip: label,
+            icon: Icon(icon),
+            iconSize: 22,
+            color: theme.colorScheme.onSurface,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: AppDetailMetrics.backButtonExtent, height: AppDetailMetrics.backButtonExtent),
+          ),
         ),
       ),
     );
@@ -120,19 +149,21 @@ class AppSecondaryPageContent extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (BuildContext context, BoxConstraints constraints) {
-      final double horizontalPadding = constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint ? AppSpacing.widePagePadding : 0;
-      return Padding(
-        padding: EdgeInsets.fromLTRB(horizontalPadding, AppSpacing.pageHeaderTopPaddingFor(context), horizontalPadding, 0),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: AppSpacing.contentMaxWidth),
-            child: SizedBox(width: double.infinity, child: child),
+  Widget build(BuildContext context) => TvFocusRegion(
+    child: LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double horizontalPadding = constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint ? AppSpacing.widePagePadding : 0;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(horizontalPadding, AppSpacing.pageHeaderTopPaddingFor(context), horizontalPadding, 0),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: AppSpacing.contentMaxWidth),
+              child: SizedBox(width: double.infinity, child: child),
+            ),
           ),
-        ),
-      );
-    },
+        );
+      },
+    ),
   );
 }
 
@@ -154,7 +185,7 @@ class AppSecondaryPlaceholderPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return Scaffold(
+    return MotionScaffold(
       body: SafeArea(
         bottom: false,
         child: AppSecondaryPageContent(

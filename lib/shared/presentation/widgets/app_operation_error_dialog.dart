@@ -9,6 +9,8 @@
 /// - 复制能力失败不得覆盖原始业务错误或阻止用户关闭弹窗。
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
+import 'package:mg_read/shared/presentation/motion/app_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -29,9 +31,13 @@ Future<void> showAppOperationErrorDialog(
   final details = AppOperationErrorDetails.fromError(operation: operation, error: error);
   return showDialog<void>(
     context: context,
+    animationStyle: AppMotion.overlayStyle(context),
     useRootNavigator: true,
-    builder: (BuildContext dialogContext) =>
-        AppOperationErrorDialog(details: details, guidance: guidance, onCopy: () => copyError(details.copyPayload)),
+    builder: motionOverlayBuilder(
+      context,
+      (BuildContext dialogContext) =>
+          AppOperationErrorDialog(details: details, guidance: guidance, onCopy: () => copyError(details.copyPayload)),
+    ),
   );
 }
 
@@ -55,7 +61,13 @@ final class AppOperationErrorDetails {
   final AppError error;
   final String reason;
 
-  String get copyPayload => '操作：$operation\n错误码：${error.code.wireValue}\n错误原因：$reason';
+  String get copyPayload => <String>[
+    '操作：$operation',
+    '错误码：${error.code.wireValue}',
+    '错误原因：$reason',
+    if (error.location != null) '失败位置：${error.location}',
+    if (error.traceId != null) '跟踪 ID：${error.traceId}',
+  ].join('\n');
 }
 
 /// A selectable error reason and an explicit copy action for app operations.
@@ -69,7 +81,8 @@ final class AppOperationErrorDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AlertDialog(
+    return MotionAlertDialog(
+      scrollable: true,
       title: Text('${details.operation}失败'),
       content: SelectionArea(
         child: Column(

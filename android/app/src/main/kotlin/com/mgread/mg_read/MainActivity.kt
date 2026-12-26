@@ -1,9 +1,12 @@
 package com.mgread.mg_read
 
+import android.app.UiModeManager
+import android.content.res.Configuration
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -11,11 +14,13 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.net.Inet4Address
 
 /**
  * Hosts app-level Android channels that do not belong to reusable Flutter packages.
@@ -23,8 +28,48 @@ import java.io.File
  * The App-update channel exposes our installed base APK for LAN transfer and hands an
  * already verified received APK to Android's Package Installer. It never attempts a
  * silent install: Android owns the confirmation and the update-signature validation.
+ * Cached downloads are renamed into installer-owned staging so Dart can clean its
+ * download directory without deleting the APK while the installer is reading it.
+ * Device-profile queries also identify the verified MT5893 TV direct-video-surface
+ * quirk; presentation mode alone must not change the decoder on other hardware.
+ * The rendering-settings channel delegates to native pre-engine launch storage;
+ * saving a mode never reconfigures the engine already attached to this Activity.
  */
 class MainActivity : AudioServiceActivity() {
+    private val localNetworkPermissionResults = mutableListOf<MethodChannel.Result>()
+
+    private fun hasLocalNetworkPermission(): Boolean =
+        Build.VERSION.SDK_INT < 37 ||
+            checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == LOCAL_NETWORK_PERMISSION_REQUEST) {
+            val granted = hasLocalNetworkPermission()
+            val pending = localNetworkPermissionResults.toList()
+            localNetworkPermissionResults.clear()
+            pending.forEach { it.success(granted) }
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) stopService(Intent(this, TvCompanionReceiverService::class.java))
+        LocalImportBridge.shutdown(this)
+        localNetworkPermissionResults.forEach { it.success(false) }
+        localNetworkPermissionResults.clear()
+        super.onDestroy()
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        LocalImportBridge.forwardNewIntent(intent)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!LocalImportBridge.forwardActivityResult(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (com.example.novel_reader_ui.NovelReaderUiPlugin.dispatchVolumeKey(
                 event.keyCode,
@@ -39,6 +84,24 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        LocalImportBridge.install(this, flutterEngine.dartExecutor.binaryMessenger)
+        LocalImportBridge.forwardInitialIntent(intent)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mgread/rendering_settings")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "get" -> result.success(MgReadRenderingSettings.snapshot(applicationContext))
+                    "select" -> {
+                        try {
+                            result.success(MgReadRenderingSettings.select(applicationContext, call.argument<String>("mode") ?: ""))
+                        } catch (error: IllegalArgumentException) {
+                            result.error("invalid_rendering_mode", error.message, null)
+                        } catch (error: Exception) {
+                            result.error("rendering_preference_save_failed", error.javaClass.simpleName, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mgread/app_lifecycle")
             .setMethodCallHandler { call, result ->
                 if (call.method != "restart") {
@@ -51,6 +114,18 @@ class MainActivity : AudioServiceActivity() {
                     } catch (error: Exception) {
                         result.error("app_restart_failed", error.javaClass.simpleName, null)
                     }
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mgread/device_profile")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isTelevision" -> result.success(isTelevisionDevice())
+                    // MT5893's raw codec-buffer output fails negotiation or
+                    // corrupts frames. Its native MediaCodec Surface is usable.
+                    "prefersDirectVideoSurface" -> result.success(
+                        isTelevisionDevice() && Build.HARDWARE.equals("mt5893", ignoreCase = true)
+                    )
+                    else -> result.notImplemented()
                 }
             }
         if (!flutterEngine.plugins.has(AudioBackgroundPlatformBridge::class.java)) {
@@ -71,6 +146,44 @@ class MainActivity : AudioServiceActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "isWifiConnected" -> result.success(isWifiConnected())
+                "hasLocalNetworkPermission" -> result.success(hasLocalNetworkPermission())
+                "setTvReceiverActive" -> {
+                    val service = Intent(this, TvCompanionReceiverService::class.java)
+                    try {
+                        if (call.argument<Boolean>("active") == true) {
+                            ContextCompat.startForegroundService(this, service)
+                        } else {
+                            stopService(service)
+                        }
+                        result.success(null)
+                    } catch (error: RuntimeException) {
+                        result.error("tv_receiver_service_unavailable", error.javaClass.simpleName, null)
+                    }
+                }
+                "lanAddresses" -> {
+                    val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                    val addresses = connectivity.allNetworks.filter { network ->
+                        val capabilities = connectivity.getNetworkCapabilities(network)
+                        capabilities != null && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                            (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                    }.flatMap { network -> connectivity.getLinkProperties(network)?.linkAddresses.orEmpty() }
+                        .map { it.address }.filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
+                        .mapNotNull { it.hostAddress }.distinct()
+                    result.success(if (hasLocalNetworkPermission()) addresses else emptyList<String>())
+                }
+                "requestLocalNetworkPermission" -> {
+                    if (hasLocalNetworkPermission()) result.success(true)
+                    // Legacy targets receive an implicit grant through INTERNET.
+                    // A device with a revoked grant must report it before opening sockets.
+                    else if (applicationInfo.targetSdkVersion < 37) result.success(false)
+                    else {
+                        localNetworkPermissionResults.add(result)
+                        if (localNetworkPermissionResults.size == 1) {
+                            requestPermissions(arrayOf("android.permission.ACCESS_LOCAL_NETWORK"), LOCAL_NETWORK_PERMISSION_REQUEST)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -91,6 +204,7 @@ class MainActivity : AudioServiceActivity() {
         ).setMethodCallHandler { call, result ->
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             when (call.method) {
+                "isSystemVolumeFixed" -> result.success(audioManager.isVolumeFixed)
                 "getSystemVolume" -> {
                     val maximum = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                     val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -106,6 +220,13 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun isTelevisionDevice(): Boolean {
+        val mode = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+        return mode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            intent?.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) == true ||
+            intent?.component?.className?.endsWith("TvLauncher") == true
     }
 
     private fun deviceLabel(): String {
@@ -194,9 +315,10 @@ class MainActivity : AudioServiceActivity() {
     }
 
     /**
-     * FileProvider only exposes files below its configured cache root. The
-     * Dart receiver normally downloads there, but stage an older or alternate
-     * temporary path here as a final host-side guarantee before installation.
+     * Transfer ownership before Dart removes its download directory. Cached
+     * downloads stay on the same filesystem and are renamed, avoiding a full
+     * APK copy on the UI thread. Alternate paths outside cache retain the copy
+     * fallback for compatibility. Staging must outlive the installer Intent.
      */
     private fun packageInstallerFile(apk: File): File {
         val directory = File(cacheDir, APP_UPDATE_CACHE_DIRECTORY)
@@ -207,12 +329,15 @@ class MainActivity : AudioServiceActivity() {
         if (!cacheRoot.isDirectory) {
             throw IllegalStateException("The App-update cache path is not a directory.")
         }
-        val cachePrefix = "${cacheRoot.path}${File.separator}"
-        if (apk.path.startsWith(cachePrefix)) return apk
-
         val staged = File.createTempFile("mgread-update-", ".apk", cacheRoot)
         try {
-            apk.copyTo(staged, overwrite = true)
+            if (!apk.renameTo(staged)) {
+                val downloadCachePrefix = "${cacheDir.canonicalPath}${File.separator}"
+                if (apk.path.startsWith(downloadCachePrefix)) {
+                    throw IllegalStateException("Cannot move the downloaded APK into installer staging.")
+                }
+                apk.copyTo(staged, overwrite = true)
+            }
             return staged.canonicalFile
         } catch (error: Exception) {
             staged.delete()
@@ -221,6 +346,7 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private companion object {
+        const val LOCAL_NETWORK_PERMISSION_REQUEST = 47234
         const val DEVICE_IDENTITY_CHANNEL = "mgread/device_identity"
         const val NETWORK_ENVIRONMENT_CHANNEL = "mgread/network_environment"
         const val APP_UPDATE_CHANNEL = "mgread/app_update"

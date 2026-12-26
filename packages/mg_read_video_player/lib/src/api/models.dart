@@ -147,15 +147,19 @@ final class VideoStartupSession {
   );
 }
 
-/// One playable episode resolved by the host.
+/// Distinguishes local cached files from network playback.
 enum VideoEpisodeResourceType {
   /// A regular progressive video resource.
   video,
 
   /// An HLS playlist resource.
   hls,
+
+  /// A completed video file from the app-owned download directory.
+  cachedFile,
 }
 
+/// One playable episode resolved by the host.
 @immutable
 final class VideoEpisode {
   /// Creates an immutable episode.

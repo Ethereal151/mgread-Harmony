@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:mg_read_audio_player/mg_read_audio_player.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
@@ -20,6 +21,9 @@ import 'package:mg_read/features/media/application/source_audio_playback_service
 import 'package:mg_read/features/media/presentation/source_audio_playback_host.dart';
 
 import '../../../core/settings/settings_testkit.dart';
+import '../../../support/visual_evidence.dart';
+
+part 'source_audio_visual_evidence_part.dart';
 
 void main() {
   testWidgets('remembers continue choice and restores from the mini player', (tester) async {
@@ -115,11 +119,29 @@ void main() {
     await tester.tap(find.byKey(const Key('audio-settings')));
     await _pumpUntil(tester, () => find.byKey(const Key('audio-settings-sheet')).evaluate().isNotEmpty);
     expect(find.byKey(const Key('audio-settings-sheet')), findsOneWidget);
+    final rememberToggle = find.byKey(const Key('audio-remember-position-switch'));
+    await tester.ensureVisible(rememberToggle);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.widget<Switch>(rememberToggle).value, isTrue);
+    final originalEngine = service.engine;
+    await tester.tap(rememberToggle);
+    await tester.pump();
+    expect(settings.get(AppSettingKeys.audioRememberPosition), isFalse);
+    expect(tester.widget<Switch>(rememberToggle).value, isFalse);
+    expect(service.engine, same(originalEngine));
     final Future<bool> settingsBackHandled = backButtonDispatcher.invokeCallback(Future<bool>.value(false));
     await tester.pump();
     expect(await settingsBackHandled, isTrue);
     await _pumpUntil(tester, () => find.byKey(const Key('audio-settings-sheet')).evaluate().isEmpty);
     expect(find.byKey(const Key('audio-settings-sheet')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('audio-settings')));
+    await _pumpUntil(tester, () => find.byKey(const Key('audio-settings-sheet')).evaluate().isNotEmpty);
+    expect(tester.widget<Switch>(rememberToggle).value, isFalse);
+    final closeSettings = backButtonDispatcher.invokeCallback(Future<bool>.value(false));
+    await tester.pump();
+    expect(await closeSettings, isTrue);
+    await _pumpUntil(tester, () => find.byKey(const Key('audio-settings-sheet')).evaluate().isEmpty);
 
     await tester.ensureVisible(find.byKey(const Key('audio-back')));
     await tester.pump(const Duration(milliseconds: 300));
@@ -142,7 +164,7 @@ void main() {
     final miniGradient = miniDecoration.gradient! as LinearGradient;
     final miniTokens = AppThemeTokens.of(tester.element(find.byKey(const Key('source-audio-mini-glass'))));
     expect(miniGradient.colors, <Color>[miniTokens.surface.withValues(alpha: 0.58), miniTokens.mutedSurface.withValues(alpha: 0.38)]);
-    expect(tester.widget<Material>(find.byKey(const Key('source-audio-mini-player'))).color, Colors.transparent);
+    expect(tester.widget<MotionMaterial>(find.byKey(const Key('source-audio-mini-player'))).color, Colors.transparent);
     expect(find.byKey(const Key('source-audio-player')), findsNothing);
     expect(backend.disposeCalls, 0);
     expect(service.controller, isNotNull);
@@ -277,7 +299,7 @@ void main() {
         await tester.tap(toggle);
         await tester.pump();
         expect(controller.snapshot.playing, isFalse);
-        expect(find.byTooltip('音频已暂停'), findsOneWidget);
+        expect(find.byWidgetPredicate((widget) => widget is MotionTooltip && widget.message == '音频已暂停'), findsOneWidget);
         await tester.tap(toggle);
         await tester.pump();
         expect(controller.snapshot.playing, isTrue);
@@ -296,6 +318,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
     });
   }
+  _registerSourceAudioVisualEvidence();
 }
 
 void _expectMiniControlsSeparate(WidgetTester tester) {

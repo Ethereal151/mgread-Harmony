@@ -49,6 +49,12 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
       valueListenable: _catalogRevision,
       builder: (BuildContext context, int revision, Widget? child) {
         final String? currentChapterId = _content?.chapterId;
+        final List<ReaderChapterInfo> visibleCatalog = _catalog
+            .where((chapter) => !chapter.isContinuation)
+            .toList(growable: false);
+        final String? currentLogicalChapterId = _logicalCatalogChapterId(
+          currentChapterId,
+        );
         if (!catalogCompletionStarted) {
           catalogCompletionStarted = true;
           WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -100,6 +106,12 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
           });
         }
         return RawScrollbar(
+          fadeDuration: motionDisabled(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 300),
+          timeToFade: motionDisabled(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 600),
           key: const ValueKey<String>('reader-catalog-scrollbar'),
           controller: _catalogScrollController,
           thumbVisibility: true,
@@ -128,9 +140,9 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
                 20,
               ),
               itemExtent: _catalogChapterItemExtent,
-              itemCount: _catalog.length + (_catalogHasMore ? 1 : 0),
+              itemCount: visibleCatalog.length + (_catalogHasMore ? 1 : 0),
               itemBuilder: (BuildContext context, int index) {
-                if (index == _catalog.length) {
+                if (index == visibleCatalog.length) {
                   return Padding(
                     padding: const EdgeInsets.all(16),
                     child: OutlinedButton(
@@ -162,8 +174,9 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
                     ),
                   );
                 }
-                final ReaderChapterInfo chapter = _catalog[index];
-                final bool isCurrentChapter = chapter.id == currentChapterId;
+                final ReaderChapterInfo chapter = visibleCatalog[index];
+                final bool isCurrentChapter =
+                    chapter.id == currentLogicalChapterId;
                 final ReaderChapterState? refreshedState =
                     _chapterAccessCoordinator?.snapshot.states[chapter.id];
                 final ReaderChapterAvailability availability =
@@ -186,11 +199,11 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
                     : hasBeenRead
                     ? _palette.secondaryText
                     : _palette.text;
-                return Material(
+                return MotionMaterial(
                   type: MaterialType.transparency,
                   borderRadius: const BorderRadius.all(Radius.circular(14)),
                   clipBehavior: Clip.antiAlias,
-                  child: ListTile(
+                  child: MotionListTile(
                     key: ValueKey<String>(
                       'reader-catalog-chapter-${chapter.id}',
                     ),
@@ -204,7 +217,9 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
                       vertical: 2,
                     ),
                     tileColor: chapterBackground,
-                    hoverColor: _palette.accent.withValues(alpha: .08),
+                    hoverColor: motionDisabled(context)
+                        ? Colors.transparent
+                        : _palette.accent.withValues(alpha: .08),
                     selected: isCurrentChapter,
                     selectedColor: _palette.accent,
                     selectedTileColor: _palette.accent.withValues(alpha: .15),
@@ -214,7 +229,7 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
                     leading: SizedBox(
                       width: 30,
                       child: Text(
-                        '${chapter.index + 1}',
+                        '${index + 1}',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: chapterTextColor,
@@ -345,7 +360,7 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
                 icon: _bookRefreshLoading
                     ? const SizedBox.square(
                         dimension: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        child: MotionCircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.sync_rounded, size: 18),
                 label: Text(
@@ -368,13 +383,15 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
     if (!_isRouteSessionCurrent(routeSession, routeBookId, store: routeStore)) {
       return;
     }
-    final String? chapterId = _content?.chapterId;
+    final String? currentChapterId = _content?.chapterId;
+    final String? chapterId = _logicalCatalogChapterId(currentChapterId);
     if (chapterId == null || chapterId == _centeredCatalogChapterId) {
       return;
     }
-    final int chapterIndex = _catalog.indexWhere(
-      (ReaderChapterInfo chapter) => chapter.id == chapterId,
-    );
+    final int chapterIndex = _catalog
+        .where((chapter) => !chapter.isContinuation)
+        .toList(growable: false)
+        .indexWhere((ReaderChapterInfo chapter) => chapter.id == chapterId);
     if (_catalogLoading ||
         chapterIndex < 0 ||
         !sheetContext.mounted ||
@@ -411,5 +428,19 @@ extension _TextReaderLibraryCatalog on _TextReaderViewState {
       centeredOffset.clamp(0, position.maxScrollExtent),
     );
     _centeredCatalogChapterId = chapterId;
+  }
+
+  String? _logicalCatalogChapterId(String? currentChapterId) {
+    if (currentChapterId == null) return null;
+    final int physicalIndex = _catalog.indexWhere(
+      (chapter) => chapter.id == currentChapterId,
+    );
+    if (physicalIndex < 0 || !_catalog[physicalIndex].isContinuation) {
+      return currentChapterId;
+    }
+    for (var index = physicalIndex - 1; index >= 0; index--) {
+      if (!_catalog[index].isContinuation) return _catalog[index].id;
+    }
+    return _catalog.where((chapter) => !chapter.isContinuation).firstOrNull?.id;
   }
 }

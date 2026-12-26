@@ -8,6 +8,60 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read_audio_player/mg_read_audio_player.dart';
 
 void main() {
+  testWidgets(
+    'reduced motion settings modal resolves framework button animations locally',
+    (tester) async {
+      final backend = _MotionBackend();
+      await tester.pumpWidget(
+        _motionHost(backend: backend, disableAnimations: true),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('audio-settings')));
+      await tester.pump();
+      await tester.pump();
+      final context = tester.element(
+        find.byKey(const Key('audio-settings-sheet')),
+      );
+      expect(MediaQuery.disableAnimationsOf(context), isTrue);
+      expect(ModalRoute.of(context)!.animation!.value, 1);
+      expect(
+        (ModalRoute.of(context)! as ModalBottomSheetRoute).enableDrag,
+        isFalse,
+      );
+      expect(
+        Theme.of(context).textButtonTheme.style!.animationDuration,
+        Duration.zero,
+      );
+      expect(tester.binding.transientCallbackCount, 0);
+      Navigator.of(context).pop();
+      await tester.pump();
+      expect(find.byKey(const Key('audio-settings-sheet')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'disabling motion interrupts seek feedback without changing playback',
+    (tester) async {
+      final backend = _MotionBackend();
+      await tester.pumpWidget(
+        _motionHost(backend: backend, disableAnimations: false),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('audio-seek-forward')));
+      await tester.pump(const Duration(milliseconds: 30));
+      final motion = find.byKey(const Key('audio-seek-forward-motion'));
+      expect(tester.widget<AnimatedRotation>(motion).turns, greaterThan(0));
+      await tester.pumpWidget(
+        _motionHost(backend: backend, disableAnimations: true),
+      );
+      expect(tester.widget<AnimatedRotation>(motion).turns, 0);
+      expect(tester.widget<AnimatedRotation>(motion).duration, Duration.zero);
+      expect(backend.snapshot.position, const Duration(seconds: 15));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   testWidgets('active playback keeps backdrop and cover static', (
     tester,
   ) async {
@@ -34,11 +88,11 @@ void main() {
         of: find.byKey(const Key('audio-play-pause')),
         matching: find.byType(BackdropFilter),
       ),
-      findsAtLeastNWidgets(2),
+      findsNothing,
     );
     expect(
       tester.getSize(find.byKey(const Key('audio-play-pause-surface'))),
-      const Size.square(94),
+      const Size.square(76),
     );
     final transportBottom = tester
         .getBottomLeft(find.byKey(const Key('audio-play-pause-surface')))
@@ -50,8 +104,8 @@ void main() {
       const Key('audio-next'),
     ]) {
       expect(
-        tester.getBottomLeft(find.byKey(key)).dy,
-        closeTo(transportBottom - 6, 0.01),
+        tester.getCenter(find.byKey(key)).dy,
+        closeTo(transportBottom - 38, 0.01),
       );
     }
 
@@ -61,7 +115,7 @@ void main() {
     final backdropTint = tester.widget<ColoredBox>(
       find.byKey(const Key('audio-artwork-backdrop-tint')),
     );
-    expect(backdropTint.color, const Color(0x24000000));
+    expect(backdropTint.color, const Color(0xD6000000));
     await tester.pump(const Duration(milliseconds: 1540));
     expect(
       tester.getTopLeft(find.byKey(const Key('audio-cover'))).dy,
@@ -114,6 +168,9 @@ void main() {
     await tester.pump();
     expect(find.text('正在缓冲'), findsOneWidget);
     expect(find.byKey(const Key('audio-buffering')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(tester.binding.transientCallbackCount, 0);
   });
 
   testWidgets('seek and chapter controls expose directional feedback', (
@@ -133,17 +190,23 @@ void main() {
     expect(backend.snapshot.position, const Duration(seconds: 15));
     expect(tester.widget<AnimatedRotation>(seekMotion).turns, greaterThan(0));
 
+    final cover = find.byKey(const Key('audio-cover'));
+    Finder coverFor(String track) =>
+        find.descendant(of: cover, matching: find.byKey(ValueKey(track)));
+
     await tester.tap(find.byKey(const Key('audio-next')));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byKey(const Key('audio-cover-switch-forward')), findsOneWidget);
+    expect(coverFor('track-1'), findsOneWidget);
+    expect(coverFor('track-2'), findsOneWidget);
     expect(backend.snapshot.currentIndex, 1);
+    await tester.pump(const Duration(milliseconds: 700));
 
     await tester.tap(find.byKey(const Key('audio-previous')));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(
-      find.byKey(const Key('audio-cover-switch-backward')),
-      findsOneWidget,
-    );
+    expect(coverFor('track-1'), findsOneWidget);
+    expect(coverFor('track-2'), findsOneWidget);
     expect(backend.snapshot.currentIndex, 0);
   });
 }

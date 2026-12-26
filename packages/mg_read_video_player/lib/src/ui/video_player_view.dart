@@ -8,10 +8,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api/contracts.dart';
 import '../api/controller.dart';
 import '../api/models.dart';
+import '../api/prepared_session.dart';
 import '../backend/media_kit_video_playback_backend.dart';
 import 'video_backend_command_queue.dart';
 import 'video_episode_resolution.dart';
@@ -21,8 +23,11 @@ import 'video_player_host_bridge.dart';
 import 'video_player_shutdown.dart';
 import 'video_player_keyboard.dart';
 import 'video_player_stage.dart';
+import 'video_tv_seek_gesture.dart';
 
 part 'video_player_view_actions.dart';
+part 'video_player_tv_actions.dart';
+part 'video_player_view_delegate.dart';
 
 /// A complete video player backed by host content and persistence ports.
 final class VideoPlayerView extends StatefulWidget {
@@ -33,16 +38,20 @@ final class VideoPlayerView extends StatefulWidget {
     required this.stateStore,
     this.observer,
     this.startupSession,
+    this.preparedSession,
     this.controller,
     this.backendFactory = createMediaKitVideoPlaybackBackend,
     this.supportsBufferedPosition = true,
     this.supportsEnhancement = true,
     this.supportsSystemVolume = true,
     this.autoPlay = true,
+    this.tvMode = false,
     this.autoAdvance = true,
     this.progressSaveThrottle = const Duration(seconds: 2),
     this.controlsAutoHideDelay = const Duration(seconds: 3),
     this.firstFrameTimeout = const Duration(seconds: 25),
+    this.topRightAction,
+    this.tvAction,
     super.key,
   });
 
@@ -64,12 +73,13 @@ final class VideoPlayerView extends StatefulWidget {
   /// Optional host-created clock that includes pre-route startup stages.
   final VideoStartupSession? startupSession;
 
+  /// Optional already-opened backend to adopt without reopening its media.
+  final VideoPreparedSession? preparedSession;
+
   /// Optional externally owned imperative controller.
   final VideoPlayerController? controller;
 
-  /// Playback backend factory sampled when the view is first mounted.
-  ///
-  /// Tests should inject a deterministic fake and remount to replace it.
+  /// Playback backend factory sampled at mount; tests may inject a fake.
   final VideoPlaybackBackendFactory backendFactory;
 
   /// Whether the host can provide a real time-based buffered position.
@@ -84,6 +94,9 @@ final class VideoPlayerView extends StatefulWidget {
   /// Whether the restored episode should start automatically.
   final bool autoPlay;
 
+  /// Enables remote-first controls without changing content or persistence.
+  final bool tvMode;
+
   /// Whether natural completion should continue with the next ordered episode.
   final bool autoAdvance;
 
@@ -96,11 +109,21 @@ final class VideoPlayerView extends StatefulWidget {
   /// Maximum wait after backend open before a missing first frame can retry.
   final Duration firstFrameTimeout;
 
+  /// Optional compact host action placed in the pointer/touch top toolbar.
+  ///
+  /// Use an icon button. It shares chrome visibility and gesture locking, and
+  /// is omitted in TV mode.
+  final Widget? topRightAction;
+
+  /// Optional host action presented in the TV playback control band.
+  final VideoPlayerTvAction? tvAction;
+
   @override
   State<VideoPlayerView> createState() => _VideoPlayerViewState();
 }
 
 final class _VideoPlayerViewState extends State<VideoPlayerView>
+    with _VideoPlayerViewDelegate
     implements VideoPlayerControllerDelegate {
   late VideoPlaybackBackend _backend;
   late VideoPlaybackBackendState _backendState;
@@ -110,16 +133,26 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
   late VideoStartupSession _startupSession;
   late VideoPlayerHostBridge _hostBridge;
   final FocusNode _focusNode = FocusNode(debugLabel: 'mg-read-video-player');
+  final FocusNode _tvPlayFocus = FocusNode(debugLabel: 'video-tv-play');
+  late final _tvSeekGesture = VideoTvSeekGesture(
+    readPosition: () => _backendState.position,
+    readDuration: () => _backendState.duration,
+    onSeek: seek,
+    onActivity: _showControls,
+  );
 
   VideoContent? _content;
   VideoEpisodeGroup? _group;
   VideoEpisode? _episode;
+  // Backend timestamps belong to the selection only after its open succeeds.
+  bool _episodeOpened = false;
   String? _activeContentId;
   VideoPlaybackStateStore? _activeStateStore;
   VideoPlayerStatus _status = VideoPlayerStatus.loading;
   VideoPlayerFailure? _failure;
   VideoFitMode _fitMode = VideoFitMode.contain;
   bool _controlsVisible = true;
+  bool _pointerOverControls = false;
   bool _fullscreenRequested = false;
   bool _controlsLocked = false;
   late bool _autoAdvance;
@@ -145,6 +178,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
   @override
   void initState() {
     super.initState();
+    _focusNode.addListener(_handleTvSeekFocus);
     _ownsController = widget.controller == null;
     _controller = widget.controller ?? VideoPlayerController();
     _controller.attach(this, this);
@@ -153,15 +187,40 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
     _playbackDesired = widget.autoPlay;
     _lifecycleState = WidgetsBinding.instance.lifecycleState;
     _hostBridge = VideoPlayerHostBridge(widget.observer);
-    _createBackend();
+    if (widget.preparedSession case final prepared?) {
+      final adopted = prepared.takeForAdoption();
+      _backend = adopted.backend;
+      _backendState = _backend.state.value;
+      _backend.state.addListener(_handleBackendState);
+      _content = adopted.content;
+      _group = adopted.group;
+      _episode = adopted.episode;
+      _activeContentId = widget.contentId;
+      _activeStateStore = widget.stateStore;
+      _episodeOpened = true;
+      _playbackDesired = widget.autoPlay;
+      _status = VideoPlayerStatus.ready;
+      _reportedFirstFrameSelection =
+          '${adopted.group.id}\u0000${adopted.episode.id}';
+    } else {
+      _createBackend();
+    }
     _lifecycleListener = AppLifecycleListener(onStateChange: _handleLifecycle);
-    unawaited(_loadSession());
+    if (widget.preparedSession == null) {
+      unawaited(_loadSession());
+    } else {
+      unawaited(_resumeAdoptedBackend());
+    }
   }
 
   @override
   void didUpdateWidget(covariant VideoPlayerView oldWidget) {
     super.didUpdateWidget(oldWidget);
     _hostBridge.observer = widget.observer;
+    if (oldWidget.tvMode != widget.tvMode) {
+      _tvSeekGesture.cancel();
+      _pointerOverControls = false;
+    }
     if (oldWidget.controller != widget.controller) {
       _controller.detach(this);
       if (_ownsController) _controller.dispose();
@@ -186,7 +245,13 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
     _backend.state.addListener(_handleBackendState);
   }
 
+  Future<void> _resumeAdoptedBackend() async {
+    await _actionSetVolume(100);
+    if (widget.autoPlay && !_disposed) await _actionPlay();
+  }
+
   Future<void> _reloadSession() async {
+    _tvSeekGesture.cancel();
     final generation = ++_reloadGeneration;
     _loadGeneration++;
     _episodeGeneration++;
@@ -212,9 +277,10 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
       _status = VideoPlayerStatus.loading;
       _failure = null;
       _content = null;
+      _episodeOpened = false;
       _group = null;
       _episode = null;
-      _controlsVisible = true;
+      _controlsVisible = !widget.tvMode;
       _exitAuthorized = false;
       _exitRequested = false;
       _controlsLocked = false;
@@ -340,6 +406,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
       return;
     }
     _update(() {
+      _episodeOpened = false;
       _group = group;
       _episode = episode;
     });
@@ -406,6 +473,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
         return;
       }
       if (_status == VideoPlayerStatus.failure) return;
+      _episodeOpened = true;
       _update(() => _status = VideoPlayerStatus.ready);
       _scheduleFirstFrameTimeout(generation);
       _scheduleControlsHide();
@@ -471,7 +539,10 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
     _hostBridge.reportPlaybackActive(
       next.playing && _status != VideoPlayerStatus.failure,
     );
-    if (!previous.completed && next.completed) {
+    if (_episodeOpened &&
+        _status == VideoPlayerStatus.ready &&
+        !previous.completed &&
+        next.completed) {
       unawaited(_handlePlaybackCompleted());
     }
     final groupId = _group?.id;
@@ -512,89 +583,10 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
 
   void _cancelFirstFrameTimeout() => _actionCancelFirstFrameTimeout();
 
-  @override
-  Future<void> play() => _actionPlay();
-
-  @override
-  Future<void> pause() => _actionPause();
-
-  @override
-  Future<void> playOrPause() => _actionPlayOrPause();
-
-  @override
-  Future<void> seek(Duration position) => _actionSeek(position);
-
-  @override
-  Future<void> skip(Duration delta) =>
-      _actionSeek(_backendState.position + delta);
-
-  @override
-  Future<void> setRate(double rate) => _actionSetRate(rate);
-
-  @override
-  Future<void> setVolume(double volume) => _actionSetVolume(volume);
-
-  @override
-  Future<void> setEnhancementMode(VideoEnhancementMode mode) async {
-    final backend = _backend;
-    if (backend is! MediaKitVideoPlaybackBackend) {
-      if (mode == VideoEnhancementMode.off) return;
-      throw UnsupportedError(
-        'Video enhancement is not available on this playback backend.',
-      );
-    }
-    await backend.setEnhancementMode(mode);
-  }
-
-  @override
-  Future<void> toggleMute() => setVolume(
-    _backendState.volume > 0 ? 0 : _volumeBeforeMute.clamp(1, 100).toDouble(),
-  );
-
-  @override
-  Future<void> replay() => _actionReplay();
-
-  @override
-  Future<void> playPreviousEpisode() => _actionPlayPreviousEpisode();
-
-  @override
-  Future<void> playNextEpisode() => _selectAdjacentEpisode(1);
-
-  @override
-  Future<void> setAutoAdvance(bool enabled) => _actionSetAutoAdvance(enabled);
-
-  @override
-  Future<void> setControlsLocked(bool locked) =>
-      _actionSetControlsLocked(locked);
-
-  @override
-  Future<void> selectEpisode(String groupId, String episodeId) =>
-      _actionSelectEpisode(groupId, episodeId);
-
   Future<void> _selectAdjacentEpisode(int direction) =>
       _VideoPlayerViewActions(this)._selectAdjacentEpisode(direction);
 
   Future<void> _handlePlaybackCompleted() => _actionHandlePlaybackCompleted();
-
-  @override
-  Future<void> cycleFitMode() => _actionCycleFitMode();
-
-  @override
-  Future<void> toggleControls() => _actionToggleControls();
-
-  void _handleInteractionStart() {
-    _controlsTimer?.cancel();
-    if (!_controlsVisible) _update(() => _controlsVisible = true);
-  }
-
-  void _handleInteractionEnd() => _scheduleControlsHide();
-
-  @override
-  Future<void> requestFullscreen(bool fullscreen) =>
-      _actionRequestFullscreen(fullscreen);
-
-  @override
-  Future<void> requestExit() => _actionRequestExit();
 
   Future<void> _pauseBackend({
     String code = 'transition_pause_failed',
@@ -608,24 +600,34 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
 
   VideoPlaybackProgress? get _currentProgress => _actionCurrentProgress;
 
-  void _handleLifecycle(AppLifecycleState state) => _actionLifecycle(state);
-
   void _showControls() => _actionShowControls();
 
   void _scheduleControlsHide() => _actionScheduleControlsHide();
 
   Future<void> _showEpisodes() => _actionShowEpisodes();
 
-  KeyEventResult _handleKey(FocusNode _, KeyEvent event) =>
-      handleVideoPlayerKeyEvent(event, this, _snapshot);
-
   Future<void> _retry() async {
-    _reportedBackendError = null;
+    final group = _group;
+    final episode = _episode;
+    if (_content != null && group != null && episode != null) {
+      final position = _currentProgress?.position ?? Duration.zero;
+      _playbackDesired = widget.autoPlay;
+      _startupSession = VideoStartupSession.create();
+      await _openEpisode(
+        group,
+        episode,
+        initialPosition: position,
+        play: widget.autoPlay,
+        flushCurrent: true,
+      );
+      return;
+    }
     await _reloadSession();
   }
 
   void _setFailure(VideoPlayerFailure failure) {
     if (_disposed) return;
+    _tvSeekGesture.cancel();
     _playbackDesired = false;
     _hostBridge.reportPlaybackActive(false);
     _cancelFirstFrameTimeout();
@@ -716,44 +718,9 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
   void _publish() => _controller.publish(this, _snapshot);
 
   @override
-  Widget build(BuildContext context) => VideoPlayerStage(
-    controller: _controller,
-    backend: _backend,
-    snapshot: _snapshot,
-    activeEpisode: _episode,
-    focusNode: _focusNode,
-    exitAuthorized: _exitAuthorized,
-    onPopAttempt: () => unawaited(requestExit()),
-    onKeyEvent: _handleKey,
-    onToggleControls: toggleControls,
-    onRetry: _retry,
-    onExit: requestExit,
-    onPlayOrPause: playOrPause,
-    onSeek: seek,
-    onRate: setRate,
-    onEnhancementMode: setEnhancementMode,
-    onReplay: replay,
-    onPreviousEpisode: playPreviousEpisode,
-    onNextEpisode: playNextEpisode,
-    onAutoAdvance: setAutoAdvance,
-    onControlsLocked: setControlsLocked,
-    supportsBufferedPosition: widget.supportsBufferedPosition,
-    supportsEnhancement: widget.supportsEnhancement,
-    supportsSystemVolume: widget.supportsSystemVolume,
-    onInteractionStart: _handleInteractionStart,
-    onInteractionEnd: _handleInteractionEnd,
-    onFit: cycleFitMode,
-    onEpisodes: _showEpisodes,
-    onFullscreen: requestFullscreen,
-    onReadBrightness: _hostBridge.readBrightness,
-    onBrightness: _hostBridge.setBrightness,
-    onReadSystemVolume: _hostBridge.readSystemVolume,
-    onSystemVolume: _hostBridge.setSystemVolume,
-  );
-
-  @override
   void dispose() {
     _hostBridge.dispose();
+    _tvSeekGesture.dispose();
     _disposed = true;
     _loadGeneration++;
     _episodeGeneration++;
@@ -761,7 +728,9 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
     _controlsTimer?.cancel();
     _firstFrameTimer?.cancel();
     _lifecycleListener.dispose();
+    _focusNode.removeListener(_handleTvSeekFocus);
     _focusNode.dispose();
+    _tvPlayFocus.dispose();
     _controller.detach(this);
     if (_ownsController) _controller.dispose();
     _backend.state.removeListener(_handleBackendState);

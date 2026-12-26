@@ -8,11 +8,8 @@ extension _LanSyncAppTransferActions on _LanSyncPageState {
   Future<void> _showAppTransferSheet({AppTransferConnectionOffer? offer}) async {
     final controller = ref.read(appTransferControllerProvider.notifier);
     unawaited(offer == null ? controller.startSending() : controller.connectOffer(offer));
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (sheetContext) => Consumer(
+    await _showPanel(
+      (sheetContext) => Consumer(
         builder: (context, ref, _) {
           final appState = ref.watch(appTransferControllerProvider);
           return LanSyncSheetFrame(
@@ -63,17 +60,21 @@ extension _LanSyncAppTransferActions on _LanSyncPageState {
     if (offer == null || local == null) return;
     final accepted = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(force ? '强制安装此版本？' : '从在线设备升级 App？'),
-        content: AppVersionComparisonCard(local: local, remote: offer.version, pairingCode: null),
-        actions: <Widget>[
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          FilledButton(
-            key: const Key('paired-app-update-confirm'),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(force ? '强制安装' : '升级'),
-          ),
-        ],
+      animationStyle: AppMotion.overlayStyle(context),
+      builder: motionOverlayBuilder(
+        context,
+        (context) => MotionAlertDialog(
+          title: Text(force ? '强制安装此版本？' : '从在线设备升级 App？'),
+          content: AppVersionComparisonCard(local: local, remote: offer.version, pairingCode: null),
+          actions: <Widget>[
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(
+              key: const Key('paired-app-update-confirm'),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(force ? '强制安装' : '升级'),
+            ),
+          ],
+        ),
       ),
     );
     if (accepted == true && mounted) {

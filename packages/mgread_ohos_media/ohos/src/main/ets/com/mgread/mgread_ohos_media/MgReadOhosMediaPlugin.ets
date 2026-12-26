@@ -19,12 +19,14 @@ import common from '@ohos.app.ability.common'
 import media from '@ohos.multimedia.media'
 import audio from '@ohos.multimedia.audio'
 import avSession from '@ohos.multimedia.avsession'
+import OhosCachedVideoSource from './OhosCachedVideoSource'
 import OhosAudioBackgroundTask from './OhosAudioBackgroundTask'
 import OhosMediaEventStreamHandler from './OhosMediaEventStreamHandler'
 
 interface MediaSession {
   player: media.AVPlayer
   playerSurfaceId?: string
+  cachedVideo?: OhosCachedVideoSource
   video: boolean
   initialPositionMs: number
   loop: boolean
@@ -312,7 +314,13 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       // endpoints; their upstream headers are owned by Runtime and must not
       // be replayed as headers on the local request. Use the same URL-first
       // path for both HLS and loopback resources.
-      if (hls || runtimeLoopback) {
+      if (video && resourceType === 'cachedFile') {
+        const context = this.context
+        if (context === undefined) throw new Error('video_cache_unavailable')
+        const cached = new OhosCachedVideoSource()
+        session.cachedVideo = cached
+        await cached.attach(player, context.filesDir, url)
+      } else if (hls || runtimeLoopback) {
         player.url = url
         const mode = hls ? (runtimeLoopback ? 'loopback_hls' : 'remote_hls') : 'loopback_media'
         this.log(`url_set session=${sessionId} mode=${mode}`)
@@ -633,6 +641,8 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       // Release is best effort after the session has been removed from the
       // registry; a native cleanup error must not block the next media item.
     } finally {
+      // AVPlayer owns a reference to fdSrc until release completes.
+      if (session.cachedVideo !== undefined) await session.cachedVideo.close()
       this.emit(sessionId, 'released', true)
     }
   }

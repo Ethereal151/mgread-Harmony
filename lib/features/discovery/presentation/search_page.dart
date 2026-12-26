@@ -7,11 +7,19 @@
 /// 注意：
 /// - 首次进入不主动搜索；封面加载不得延迟搜索结果主体。
 /// - 控制器负责异步状态，页面不直接读取 Runtime 或持久化。
+/// - TV 仅挂载当前可见搜索编辑器供手机输入；切页或销毁后旧输入令牌失效。
 /// - 顶级内容与发现、我的共用主入口最大宽度，超宽窗口中保持操作区集中。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
+import 'package:mg_read/features/tv_companion/application/companion_text_input.dart';
+
+import 'source_debug_page.dart';
+
 import 'dart:async';
+
+import 'source_preview_page.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -37,12 +45,20 @@ import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 import 'package:mg_read/shared/presentation/widgets/app_page_backdrop.dart';
 import 'package:mg_read/shared/presentation/widgets/app_page_title.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_text_input_navigation.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
+import 'widgets/tv_discovery_workspace.dart';
+
+part 'search_page_tv.dart';
 
 /// Search destination. Runtime data remains outside this presentation shell.
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({
     required this.onDestinationRequested,
     this.initialSourceId,
+    this.preferVideoSources = false,
     this.onSourceManagementRequested,
     this.onTextChapterRequested,
     this.onComicChapterRequested,
@@ -53,6 +69,9 @@ class SearchPage extends ConsumerStatefulWidget {
 
   final ValueChanged<AppNavigationDestination> onDestinationRequested;
   final String? initialSourceId;
+
+  /// TV entry prefers a video-capable source once; manual selection stays free.
+  final bool preferVideoSources;
   final VoidCallback? onSourceManagementRequested;
   final SourceTextChapterRequested? onTextChapterRequested;
   final SourceComicChapterRequested? onComicChapterRequested;
@@ -64,8 +83,10 @@ class SearchPage extends ConsumerStatefulWidget {
 }
 
 class _SearchPageState extends ConsumerState<SearchPage> {
+  late final CompanionTextInput _companionText;
   final TextEditingController _queryController = TextEditingController();
   final FocusNode _queryFocusNode = FocusNode();
+  final FocusNode _submitFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   final List<String> _history = <String>[];
   int _historyGeneration = 0;
@@ -75,17 +96,36 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   @override
   void initState() {
     super.initState();
+    _companionText = ref.read(companionTextInputProvider);
     _queryController.addListener(_onQueryChanged);
     ref.listenManual<SearchPageState>(searchPageControllerProvider, (_, next) => _applyInitialSource(next), fireImmediately: true);
     unawaited(_loadHistory());
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (TvModeScope.isEnabled(context)) {
+      final route = ModalRoute.of(context);
+      _companionText.attach(
+        this,
+        _queryController,
+        () => _search(ref.read(searchPageControllerProvider.notifier)),
+        isCurrent: () => mounted && route?.isCurrent == true,
+      );
+    } else {
+      _companionText.detach(this);
+    }
+  }
+
+  @override
   void dispose() {
+    _companionText.detach(this);
     _queryController
       ..removeListener(_onQueryChanged)
       ..dispose();
     _queryFocusNode.dispose();
+    _submitFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -145,86 +185,107 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       );
     }
 
-    return Scaffold(
-      extendBody: true,
-      body: AppPageBackdrop(
-        style: AppPageBackdropStyle.search,
-        child: SafeArea(
-          bottom: false,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: AppSpacing.contentMaxWidth),
-              child: ListView(
-                key: const Key('search-page-scroll'),
-                controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  AppSpacing.searchPageHorizontalPadding,
-                  AppSpacing.pageHeaderTopPaddingFor(context),
-                  AppSpacing.searchPageHorizontalPadding,
-                  AppSpacing.bottomNavigationContentBottomPadding + MediaQuery.viewPaddingOf(context).bottom,
+    final results = SearchResultsSection(
+      hasSources: state.sources.isNotEmpty,
+      onManageSources: widget.onSourceManagementRequested,
+      result: displayedResult,
+      status: state.status,
+      query: state.query,
+      error: state.error,
+      sortOrder: state.sortOrder,
+      onSortOrderChanged: controller.setSortOrder,
+      isInBookshelf: (item) => bookshelfMembership.contains(pluginId: item.primary.pluginId, title: item.primary.content.title),
+      onContentPressed: (AggregatedSearchItem item) => unawaited(openContent(item)),
+      onRetry: () {
+        if (state.sources.isEmpty) {
+          unawaited(controller.retrySources());
+        } else if (state.result?.failedSources.isNotEmpty ?? false) {
+          unawaited(controller.retryFailedSources());
+        } else {
+          _search(controller);
+        }
+      },
+      onLoadMore: () => unawaited(controller.loadMore()),
+    );
+    if (TvModeScope.isEnabled(context)) return _buildTvSearch(state, controller, results);
+
+    return TvFocusRegion(
+      child: MotionScaffold(
+        appBar: TvModeScope.isEnabled(context) && !SourcePreviewScope.active(context)
+            ? AppBottomNavigation(selected: AppNavigationDestination.search, onSelected: widget.onDestinationRequested)
+            : null,
+        extendBody: !TvModeScope.isEnabled(context),
+        body: AppPageBackdrop(
+          style: AppPageBackdropStyle.search,
+          child: SafeArea(
+            bottom: false,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: AppSpacing.contentMaxWidth),
+                child: ListView(
+                  key: const Key('search-page-scroll'),
+                  controller: _scrollController,
+                  padding: EdgeInsets.fromLTRB(
+                    AppSpacing.searchPageHorizontalPadding,
+                    AppSpacing.pageHeaderTopPaddingFor(context),
+                    AppSpacing.searchPageHorizontalPadding,
+                    AppSpacing.bottomNavigationContentBottomPadding + MediaQuery.viewPaddingOf(context).bottom,
+                  ),
+                  children: <Widget>[
+                    SizedBox(
+                      height: TvModeScope.isEnabled(context) ? null : AppSpacing.pageHeaderHeight,
+                      child: _SearchPageHeader(onSourceManagementRequested: widget.onSourceManagementRequested),
+                    ),
+                    const SizedBox(height: AppSpacing.compact),
+                    _SearchTopBar(
+                      queryController: _queryController,
+                      queryFocusNode: _queryFocusNode,
+                      submitFocusNode: _submitFocusNode,
+                      isSearching: state.status == SearchPageStatus.searching,
+                      onSearch: () => _search(controller),
+                      onCancel: controller.cancelSearch,
+                      onClear: _clearQuery,
+                    ),
+                    const SizedBox(height: AppSpacing.compact),
+                    AnimatedBuilder(
+                      animation: ref.read(companionTextInputProvider),
+                      builder: (context, _) => ref.read(companionTextInputProvider).active
+                          ? Padding(
+                              padding: EdgeInsets.all(8),
+                              child: Semantics(liveRegion: true, child: Text('手机正在输入，提交后搜索；在 TV 修改文字会结束手机输入。')),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    SearchSuggestionSections(
+                      history: List<String>.unmodifiable(_history),
+                      onHistorySelected: (String value) => _selectSuggestion(value, controller),
+                      onHistoryCleared: _clearHistory,
+                      onHotSearchSelected: (String value) => _selectSuggestion(value, controller),
+                      hotSearches: state.hotSearches,
+                      isSearchStarted: state.query.isNotEmpty,
+                      onHotSearchRefreshed: () => unawaited(controller.refreshSuggestions()),
+                    ),
+                    const SizedBox(height: AppSpacing.regular),
+                    results,
+                  ],
                 ),
-                children: <Widget>[
-                  SizedBox(
-                    height: AppSpacing.pageHeaderHeight,
-                    child: _SearchPageHeader(onSourceManagementRequested: widget.onSourceManagementRequested),
-                  ),
-                  const SizedBox(height: AppSpacing.compact),
-                  _SearchTopBar(
-                    queryController: _queryController,
-                    queryFocusNode: _queryFocusNode,
-                    isSearching: state.status == SearchPageStatus.searching,
-                    onSearch: () => _search(controller),
-                    onCancel: controller.cancelSearch,
-                    onClear: _clearQuery,
-                  ),
-                  const SizedBox(height: AppSpacing.compact),
-                  SearchSuggestionSections(
-                    history: List<String>.unmodifiable(_history),
-                    onHistorySelected: (String value) => _selectSuggestion(value, controller),
-                    onHistoryCleared: _clearHistory,
-                    onHotSearchSelected: (String value) => _selectSuggestion(value, controller),
-                    hotSearches: state.hotSearches,
-                    isSearchStarted: state.query.isNotEmpty,
-                    onHotSearchRefreshed: () => unawaited(controller.refreshSuggestions()),
-                  ),
-                  const SizedBox(height: AppSpacing.regular),
-                  SearchResultsSection(
-                    result: displayedResult,
-                    status: state.status,
-                    query: state.query,
-                    error: state.error,
-                    sortOrder: state.sortOrder,
-                    onSortOrderChanged: controller.setSortOrder,
-                    isInBookshelf: (item) =>
-                        bookshelfMembership.contains(pluginId: item.primary.pluginId, title: item.primary.content.title),
-                    onContentPressed: (AggregatedSearchItem item) => unawaited(openContent(item)),
-                    onRetry: () {
-                      if (state.sources.isEmpty) {
-                        unawaited(controller.retrySources());
-                      } else if (state.result?.failedSources.isNotEmpty ?? false) {
-                        unawaited(controller.retryFailedSources());
-                      } else {
-                        _search(controller);
-                      }
-                    },
-                    onLoadMore: () => unawaited(controller.loadMore()),
-                  ),
-                ],
               ),
             ),
           ),
         ),
-      ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: AppBottomNavigation(
-          selected: AppNavigationDestination.search,
-          onSelected: (AppNavigationDestination destination) {
-            if (destination != AppNavigationDestination.search) {
-              widget.onDestinationRequested(destination);
-            }
-          },
-        ),
+        bottomNavigationBar: TvModeScope.isEnabled(context) || SourcePreviewScope.active(context)
+            ? null
+            : SafeArea(
+                top: false,
+                child: AppBottomNavigation(
+                  selected: AppNavigationDestination.search,
+                  onSelected: (AppNavigationDestination destination) {
+                    if (destination != AppNavigationDestination.search) {
+                      widget.onDestinationRequested(destination);
+                    }
+                  },
+                ),
+              ),
       ),
     );
   }
@@ -236,7 +297,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     if (state.status != SearchPageStatus.ready) return;
     if (!_initialSourceApplied) {
       _initialSourceApplied = true;
-      final preferredSourceId = widget.initialSourceId;
+      final currentSource = state.sources.where((source) => source.id == state.selectedSourceId).firstOrNull;
+      final preferredSourceId =
+          widget.initialSourceId ??
+          (widget.preferVideoSources && !(currentSource?.contentKinds.contains(PluginContentKind.video) ?? false)
+              ? state.sources.where((source) => source.contentKinds.contains(PluginContentKind.video)).firstOrNull?.id
+              : null);
       if (preferredSourceId != null &&
           state.sources.any((source) => source.id == preferredSourceId) &&
           state.selectedSourceId != preferredSourceId) {
@@ -252,7 +318,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       unawaited(controller.clear());
       return;
     }
-    _queryFocusNode.unfocus();
+    if (TvModeScope.isEnabled(context)) {
+      _submitFocusNode.requestFocus();
+    } else {
+      _queryFocusNode.unfocus();
+    }
     _replaceHistory(<String>[query, ..._history.where((item) => item != query)].take(5));
     unawaited(controller.search(query));
   }
@@ -339,6 +409,7 @@ class _SearchTopBar extends StatelessWidget {
   const _SearchTopBar({
     required this.queryController,
     required this.queryFocusNode,
+    required this.submitFocusNode,
     required this.isSearching,
     required this.onSearch,
     required this.onCancel,
@@ -347,6 +418,7 @@ class _SearchTopBar extends StatelessWidget {
 
   final TextEditingController queryController;
   final FocusNode queryFocusNode;
+  final FocusNode submitFocusNode;
   final bool isSearching;
   final VoidCallback onSearch;
   final VoidCallback onCancel;
@@ -356,62 +428,89 @@ class _SearchTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     return SizedBox(
-      height: AppSpacing.searchTopBarHeight,
+      height: TvModeScope.isEnabled(context) ? null : AppSpacing.searchTopBarHeight,
       child: Row(
         children: <Widget>[
           Expanded(
             child: SizedBox(
-              height: AppSpacing.searchQueryHeight,
-              child: TextField(
-                key: const Key('source-search-query'),
-                controller: queryController,
-                focusNode: queryFocusNode,
-                enabled: !isSearching,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => onSearch(),
-                decoration: InputDecoration(
-                  hintText: '书名、作者或关键词',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: AnimatedSwitcher(
-                    duration: AppMotion.navigationSelection,
-                    switchInCurve: AppMotion.navigationCurve,
-                    switchOutCurve: AppMotion.navigationReverseCurve,
-                    child: isSearching
-                        ? const _SearchFieldProgress()
-                        : queryController.text.isEmpty
-                        ? const SizedBox.shrink(key: ValueKey<String>('empty'))
-                        : IconButton(
-                            key: const ValueKey<String>('clear'),
-                            tooltip: '清空搜索',
-                            onPressed: onClear,
-                            icon: const Icon(Icons.cancel_rounded),
-                          ),
-                  ),
-                  filled: true,
-                  fillColor: tokens.mutedSurface,
-                  contentPadding: const EdgeInsets.symmetric(vertical: AppSpacing.compact),
-                  border: OutlineInputBorder(
-                    borderRadius: AppRadii.pill,
-                    borderSide: BorderSide(color: tokens.divider),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: AppRadii.pill,
-                    borderSide: BorderSide(color: tokens.divider),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: AppRadii.pill,
-                    borderSide: BorderSide(color: tokens.focusRing),
+              height: TvModeScope.isEnabled(context) ? null : AppSpacing.searchQueryHeight,
+              child: TvTextInputNavigation(
+                child: MotionTextField(
+                  key: const Key('source-search-query'),
+                  controller: queryController,
+                  focusNode: queryFocusNode,
+                  readOnly: isSearching,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) {
+                    if (!isSearching) onSearch();
+                  },
+                  decoration: InputDecoration(
+                    hintText: TvModeScope.isEnabled(context) ? '影片、演员或关键词' : '书名、作者或关键词',
+                    prefixIcon: TvModeScope.isEnabled(context)
+                        ? IconButton(
+                            key: const Key('tv-search-keyboard'),
+                            tooltip: '遥控键盘',
+                            onPressed: isSearching ? null : () => _openTvKeyboard(context),
+                            icon: const Icon(Icons.keyboard_rounded),
+                          )
+                        : const Icon(Icons.search_rounded),
+                    suffixIcon: AnimatedSwitcher(
+                      duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
+                      switchInCurve: AppMotion.navigationCurve,
+                      switchOutCurve: AppMotion.navigationReverseCurve,
+                      child: isSearching
+                          ? const _SearchFieldProgress()
+                          : queryController.text.isEmpty
+                          ? const SizedBox.shrink(key: ValueKey<String>('empty'))
+                          : MotionIconButtonSurface(
+                              child: IconButton(
+                                key: const ValueKey<String>('clear'),
+                                tooltip: '清空搜索',
+                                onPressed: onClear,
+                                icon: const Icon(Icons.cancel_rounded),
+                              ),
+                            ),
+                    ),
+                    filled: true,
+                    fillColor: tokens.mutedSurface,
+                    contentPadding: const EdgeInsets.symmetric(vertical: AppSpacing.compact),
+                    border: OutlineInputBorder(
+                      borderRadius: AppRadii.pill,
+                      borderSide: BorderSide(color: tokens.divider),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: AppRadii.pill,
+                      borderSide: BorderSide(color: tokens.divider),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: AppRadii.pill,
+                      borderSide: BorderSide(color: tokens.focusRing),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
           const SizedBox(width: AppSpacing.unit),
-          TextButton(
-            key: const Key('source-search-submit'),
-            onPressed: isSearching ? onCancel : onSearch,
-            child: Text(isSearching ? '取消搜索' : '搜索'),
-          ),
+          if (TvModeScope.isEnabled(context))
+            TvFocusable(
+              key: const Key('source-search-submit'),
+              focusNode: submitFocusNode,
+              autofocus: true,
+              onPressed: isSearching
+                  ? onCancel
+                  : queryController.text.trim().isEmpty
+                  ? () => _openTvKeyboard(context)
+                  : onSearch,
+              child: Text(isSearching ? '取消搜索' : '搜索'),
+            )
+          else
+            TextButton(
+              key: const Key('source-search-submit'),
+              focusNode: submitFocusNode,
+              onPressed: isSearching ? onCancel : onSearch,
+              child: Text(isSearching ? '取消搜索' : '搜索'),
+            ),
         ],
       ),
     );
@@ -427,7 +526,13 @@ class _SearchFieldProgress extends StatelessWidget {
     child: ExcludeSemantics(
       child: Center(
         key: Key('source-search-field-progress'),
-        child: SizedBox(width: AppSpacing.comfortable, height: AppSpacing.comfortable, child: CircularProgressIndicator(strokeWidth: 2)),
+        widthFactor: 1,
+        heightFactor: 1,
+        child: SizedBox(
+          width: AppSpacing.comfortable,
+          height: AppSpacing.comfortable,
+          child: MotionCircularProgressIndicator(strokeWidth: 2),
+        ),
       ),
     ),
   );
@@ -445,6 +550,24 @@ class _SearchPageHeader extends ConsumerWidget {
     final selectedSource = state.selectedSourceId == null
         ? null
         : state.sources.cast<PluginSourceDescriptor?>().firstWhere((source) => source?.id == state.selectedSourceId, orElse: () => null);
+    final selector = DiscoverySourceSelector(
+      key: const Key('search-source-selector-widget'),
+      selectorKey: const Key('search-source-selector'),
+      sourceName: selectedSource?.displayName ?? '全部数据源',
+      onPressed: state.sources.isEmpty ? () {} : () => _showPicker(context, ref, state, controller),
+      label: '选择搜索数据源',
+    );
+    if (TvModeScope.isEnabled(context)) {
+      return Wrap(
+        spacing: AppSpacing.regular,
+        runSpacing: AppSpacing.compact,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          const AppPageTitle(title: '搜索'),
+          selector,
+        ],
+      );
+    }
     return Stack(
       alignment: Alignment.center,
       children: <Widget>[
@@ -454,16 +577,7 @@ class _SearchPageHeader extends ConsumerWidget {
           bottom: 0,
           child: Center(child: AppPageTitle(title: '搜索')),
         ),
-        Align(
-          alignment: Alignment.center,
-          child: DiscoverySourceSelector(
-            key: const Key('search-source-selector-widget'),
-            selectorKey: const Key('search-source-selector'),
-            sourceName: selectedSource?.displayName ?? '全部数据源',
-            onPressed: state.sources.isEmpty ? () {} : () => _showPicker(context, ref, state, controller),
-            label: '选择搜索数据源',
-          ),
-        ),
+        Align(alignment: Alignment.center, child: selector),
       ],
     );
   }
@@ -471,7 +585,6 @@ class _SearchPageHeader extends ConsumerWidget {
   Future<void> _showPicker(BuildContext context, WidgetRef ref, SearchPageState state, SearchPageController controller) async {
     final pinStore = ref.read(discoverySourceSelectionStoreProvider);
     final pinnedSourceIds = await pinStore.loadPinned();
-    final recentSourceIds = await pinStore.loadRecent();
     if (!context.mounted) return;
     final selected = await showDiscoverySourcePicker(
       context,
@@ -479,10 +592,12 @@ class _SearchPageHeader extends ConsumerWidget {
       selectedSourceId: state.selectedSourceId,
       allowAllSources: true,
       pinnedSourceIds: pinnedSourceIds,
-      recentSourceIds: recentSourceIds,
       onPinChanged: (sourceId, pinned) => pinStore.setPinned(sourceId, pinned: pinned),
     );
     switch (selected) {
+      case DiscoverySourceDebugRequested():
+        if (!context.mounted) return;
+        await showSourceDebugPage(context, gateway: ref.read(sourceContentGatewayProvider), sources: state.sources);
       case DiscoverySourceSelected(:final sourceId):
         await controller.selectSource(sourceId);
       case DiscoveryAllSourcesSelected():
@@ -501,10 +616,13 @@ class _SearchPageHeader extends ConsumerWidget {
                 action: switch (action) {
                   DiscoverySourceWebViewAction.enterDebug => PluginWebViewDebugAction.enter,
                   DiscoverySourceWebViewAction.show => PluginWebViewDebugAction.show,
+                  DiscoverySourceWebViewAction.exitDebug => PluginWebViewDebugAction.exit,
                 },
               );
         } on AppError {
-          if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('WebView 调试窗口打开失败，请稍后重试。')));
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showMotionSnackBar(context, const SnackBar(content: Text('WebView 窗口操作失败，请稍后重试。')));
+          }
         }
       case null:
         return;

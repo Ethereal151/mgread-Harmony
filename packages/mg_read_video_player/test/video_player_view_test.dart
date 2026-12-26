@@ -15,7 +15,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read_video_player/mg_read_video_player.dart';
 
+part 'video_player_tv_test_cases.dart';
+
 void main() {
+  _registerTvTests();
   testWidgets('rejects enhancement requests on a non-shader backend', (
     WidgetTester tester,
   ) async {
@@ -275,7 +278,7 @@ void main() {
   });
 
   testWidgets(
-    'episode sheet keeps its glass contrast outside the player theme',
+    'episode sheet keeps its neutral cinema contrast outside the player theme',
     (WidgetTester tester) async {
       final backend = _FakeVideoBackend();
       await tester.pumpWidget(_playerApp(contentId: 'show', backend: backend));
@@ -289,8 +292,8 @@ void main() {
         find.byKey(const Key('video-player-episode-season-1-episode-1')),
       );
       final episodeTitle = tester.widget<Text>(find.text('第 1 集'));
-      expect(selected.selectedTileColor, const Color(0x38FFA43A));
-      expect(episodeTitle.style?.color, const Color(0xFFF7F7F8));
+      expect(selected.selectedTileColor, const Color(0xFF303030));
+      expect(episodeTitle.style?.color, const Color(0xFFF5F5F5));
       expect(
         tester.widget<BottomSheet>(find.byType(BottomSheet)).backgroundColor,
         Colors.transparent,
@@ -463,6 +466,70 @@ void main() {
     expect(find.byKey(const Key('video-player-surface')), findsNothing);
     expect(find.byKey(const Key('no-observer-root-route')), findsOneWidget);
     expect(navigatorKey.currentState!.canPop(), isFalse);
+  });
+
+  testWidgets('host action shares the toolbar, auto-hide and gesture lock', (
+    WidgetTester tester,
+  ) async {
+    final backend = _FakeVideoBackend();
+    final controller = VideoPlayerController();
+    addTearDown(controller.dispose);
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VideoPlayerView(
+          contentId: 'show',
+          dataSource: const _ImmediateDataSource(),
+          stateStore: _RecordingStore(),
+          backendFactory: () => backend,
+          controller: controller,
+          topRightAction: IconButton(
+            key: const Key('host-cast-action'),
+            onPressed: () {},
+            tooltip: '在电视上播放',
+            icon: const Icon(Icons.cast_rounded),
+            style: IconButton.styleFrom(visualDensity: VisualDensity.compact),
+          ),
+          controlsAutoHideDelay: const Duration(seconds: 1),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final action = find.byKey(const Key('host-cast-action'));
+    expect(find.byTooltip('在电视上播放'), findsOneWidget);
+    expect(find.byKey(const Key('video-player-controls')), findsOneWidget);
+    final actionRect = tester.getRect(action);
+    final topRect = tester.getRect(
+      find.byKey(const Key('video-player-top-band')),
+    );
+    expect(topRect.intersect(actionRect), actionRect);
+    final fullscreenRect = tester.getRect(
+      find.byKey(const Key('video-player-fullscreen')),
+    );
+    final settingsRect = tester.getRect(
+      find.byKey(const Key('video-player-settings')),
+    );
+    expect(actionRect.center.dy, lessThan(fullscreenRect.center.dy));
+    expect(actionRect.overlaps(fullscreenRect), isFalse);
+    expect(actionRect.overlaps(settingsRect), isFalse);
+    expect(tester.takeException(), isNull);
+
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(controller.snapshot.controlsVisible, isFalse);
+    expect(action.hitTestable(), findsNothing);
+
+    await controller.toggleControls();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(action.hitTestable(), findsOneWidget);
+    await controller.setControlsLocked(true);
+    await tester.pump();
+    expect(action, findsNothing);
+    await controller.setControlsLocked(false);
+    await tester.pump();
+    expect(action, findsOneWidget);
   });
 
   testWidgets(

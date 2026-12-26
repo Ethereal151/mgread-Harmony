@@ -11,6 +11,14 @@
 /// - MediaKit's first-frame future is controller-lifetime scoped, so players are
 ///   never reused across episode opens.
 /// - Open completion does not clear errors already delivered by native streams.
+/// - Android per-decoder negotiation errors allow mpv's fallback to finish;
+///   terminal errors and the view's first-frame deadline still report failure.
+/// - The host may select a direct Android codec surface for verified hardware;
+///   TV presentation mode never determines this native output policy.
+/// - Volume can be configured before the first open; apply it before autoplay
+///   so off-route prepared candidates never emit an audible startup fragment.
+/// - Local media bypasses inherited system proxies unless the host explicitly
+///   supplied a proxy, preserving direct LAN and Runtime resource playback.
 library;
 
 import 'dart:async';
@@ -23,22 +31,55 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../api/contracts.dart';
 import '../api/models.dart';
+import '../api/playback_options.dart';
 import 'anime4k_shader_store.dart';
+import 'media_kit_video_configuration.dart';
 
 /// Creates the package default backend without exposing MediaKit publicly.
-VideoPlaybackBackend createMediaKitVideoPlaybackBackend({Uri? proxyUri}) =>
-    MediaKitVideoPlaybackBackend(proxyUri: proxyUri);
+VideoPlaybackBackend createMediaKitVideoPlaybackBackend({
+  Uri? proxyUri,
+  bool preferAndroidSurface = false,
+  VideoDecoderMode decoderMode = VideoDecoderMode.automatic,
+  VideoAndroidOutputMode androidOutputMode = VideoAndroidOutputMode.automatic,
+}) => MediaKitVideoPlaybackBackend(
+  proxyUri: proxyUri,
+  preferAndroidSurface: preferAndroidSurface,
+  decoderMode: decoderMode,
+  androidOutputMode: androidOutputMode,
+);
 
 /// MediaKit-backed implementation used by default in production hosts.
 final class MediaKitVideoPlaybackBackend implements VideoPlaybackBackend {
   /// Prepares MediaKit without choosing a host native-library bundle.
-  MediaKitVideoPlaybackBackend({this.proxyUri}) {
+  MediaKitVideoPlaybackBackend({
+    this.proxyUri,
+    this.preferAndroidSurface = false,
+    this.decoderMode = VideoDecoderMode.automatic,
+    this.androidOutputMode = VideoAndroidOutputMode.automatic,
+  }) {
     MediaKit.ensureInitialized();
-    _preparedSession = _MediaKitEpisodeSession(proxyUri);
+    _preparedSession = _newSession();
   }
 
   /// Optional HTTP proxy sampled for this backend session.
   final Uri? proxyUri;
+
+  /// Uses Android's direct codec surface on host-selected compatible hardware.
+  /// Other platforms retain their default output.
+  final bool preferAndroidSurface;
+
+  /// Decoder policy sampled for every episode in this backend.
+  final VideoDecoderMode decoderMode;
+
+  /// Android output override; automatic retains the host hardware preference.
+  final VideoAndroidOutputMode androidOutputMode;
+
+  _MediaKitEpisodeSession _newSession() => _MediaKitEpisodeSession(
+    proxyUri,
+    preferAndroidSurface: preferAndroidSurface,
+    decoderMode: decoderMode,
+    androidOutputMode: androidOutputMode,
+  );
 
   final ValueNotifier<VideoPlaybackBackendState> _state =
       ValueNotifier<VideoPlaybackBackendState>(
@@ -128,7 +169,7 @@ final class MediaKitVideoPlaybackBackend implements VideoPlaybackBackend {
     }
 
     final prepared = _preparedSession;
-    final session = prepared ?? _MediaKitEpisodeSession(proxyUri);
+    final session = prepared ?? _newSession();
     _preparedSession = null;
     _bind(session, generation, episode);
     if (!_isRequestedGeneration(generation)) {
@@ -149,8 +190,10 @@ final class MediaKitVideoPlaybackBackend implements VideoPlaybackBackend {
     if (!_isCurrent(session, generation)) return;
 
     try {
-      await session.applyProxy();
+      await session.applyProxy(Uri.parse(uri));
       await session.setEnhancementMode(_enhancementMode);
+      await session.player.setVolume(_volume);
+      if (!_isCurrent(session, generation)) return;
       _debugPlaybackRequest('open', episode);
       await session.player.open(
         Media(
@@ -242,6 +285,15 @@ final class MediaKitVideoPlaybackBackend implements VideoPlaybackBackend {
       ),
       session.player.stream.error.listen((String value) {
         if (value.trim().isEmpty) return;
+        // MediaTek's buffer decoder can fail before mpv selects another decoder,
+        // including when the Android surface is first attached. Pausing on this
+        // diagnostic aborts that fallback and makes autoplay require a button
+        // press. A terminal load error or the first-frame deadline still fails
+        // media for which no decoder succeeds.
+        if (Platform.isAndroid && value.trim() == 'Could not open codec.') {
+          _debugPlaybackFailure('decoder-negotiation', episode, value);
+          return;
+        }
         final failure = _classifyStreamFailure(value, episode);
         _debugPlaybackFailure(
           'stream-error',
@@ -402,7 +454,13 @@ final class MediaKitVideoPlaybackBackend implements VideoPlaybackBackend {
 
   @override
   Future<void> setVolume(double volume) async {
-    final session = _activeSession();
+    _ensureActive();
+    final session = _session;
+    if (session == null) {
+      _volume = volume;
+      _emit(_value.copyWith(volume: volume));
+      return;
+    }
     await session.player.setVolume(volume);
     if (_disposed || !identical(_session, session)) return;
     _volume = volume;
@@ -478,9 +536,22 @@ final class _BackendStreamFailure {
 }
 
 final class _MediaKitEpisodeSession {
-  _MediaKitEpisodeSession(this.proxyUri) {
+  _MediaKitEpisodeSession(
+    this.proxyUri, {
+    required bool preferAndroidSurface,
+    required VideoDecoderMode decoderMode,
+    required VideoAndroidOutputMode androidOutputMode,
+  }) {
     player = Player();
-    controller = VideoController(player);
+    controller = VideoController(
+      player,
+      configuration: mediaKitVideoConfiguration(
+        platform: defaultTargetPlatform,
+        preferAndroidSurface: preferAndroidSurface,
+        decoderMode: decoderMode,
+        androidOutputMode: androidOutputMode,
+      ),
+    );
     controllerReady = WidgetsBinding.instance.endOfFrame;
   }
 
@@ -499,10 +570,28 @@ final class _MediaKitEpisodeSession {
     _closed.future.then((_) => false),
   ]);
 
-  Future<void> applyProxy() async {
+  Future<void> applyProxy(Uri resource) async {
     final proxy = proxyUri;
     final platform = player.platform;
-    if (proxy == null || platform is! NativePlayer) return;
+    if (platform is! NativePlayer) return;
+    if (proxy == null) {
+      final address = InternetAddress.tryParse(resource.host);
+      final bytes = address?.rawAddress;
+      final privateIpv4 =
+          address?.type == InternetAddressType.IPv4 &&
+          (bytes![0] == 10 ||
+              (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+              (bytes[0] == 192 && bytes[1] == 168));
+      if (resource.host != 'localhost' &&
+          address?.isLoopback != true &&
+          !privateIpv4) {
+        return;
+      }
+      await platform.setProperty('http-proxy', '');
+      await platform.setProperty('stream-lavf-o', 'http_proxy=');
+      await platform.setProperty('demuxer-lavf-o', 'http_proxy=');
+      return;
+    }
     await platform.setProperty('http-proxy', proxy.toString());
     await platform.setProperty('demuxer-lavf-o', 'http_proxy=$proxy');
   }

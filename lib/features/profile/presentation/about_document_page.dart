@@ -10,9 +10,11 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/features/profile/presentation/widgets/profile_detail_list.dart';
 import 'package:mg_read/features/profile/presentation/widgets/profile_detail_chrome.dart';
 import 'package:mg_read/shared/presentation/widgets/app_secondary_page_chrome.dart';
 
@@ -29,7 +31,7 @@ class AboutDocumentPage extends StatelessWidget {
     final _AboutDocument document = _documentFor(kind);
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return Scaffold(
+    return MotionScaffold(
       body: SafeArea(
         bottom: false,
         child: AppSecondaryPageContent(
@@ -37,7 +39,8 @@ class AboutDocumentPage extends StatelessWidget {
             children: <Widget>[
               ProfileDetailTopBar(title: document.title, onBack: onBackRequested),
               Expanded(
-                child: ListView(
+                child: ProfileDetailList(
+                  document: true,
                   key: ValueKey<String>('about-document-${kind.name}'),
                   padding: const EdgeInsets.fromLTRB(AppDetailMetrics.horizontalPadding, 16, AppDetailMetrics.horizontalPadding, 32),
                   children: <Widget>[

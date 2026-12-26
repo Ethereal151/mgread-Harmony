@@ -1,7 +1,9 @@
 /// Runtime status projection for both source engines. Native cards show
 /// measured process RSS; V8-only counters remain specific to the Node backend.
+/// TV makes each value and source row a remote-readable scroll stop.
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,6 +11,8 @@ import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/shared/presentation/widgets/app_loading_state.dart';
 import 'package:mg_read/shared/presentation/widgets/app_secondary_page_chrome.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'source_management_tv.dart';
 
 /// A small, expandable Flutter-native status page for the source Runtime.
 ///
@@ -23,7 +27,7 @@ class PluginRuntimeHealthPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final status = ref.watch(pluginRuntimeStatusProvider);
-    return Scaffold(
+    return MotionScaffold(
       body: SafeArea(
         bottom: false,
         child: AppSecondaryPageContent(
@@ -78,6 +82,37 @@ class _RuntimeHealthContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (TvModeScope.isEnabled(context)) {
+      return TvSourceSections(
+        key: const Key('runtime-health-content'),
+        sections: [
+          TvSourceSection(
+            id: 'health',
+            title: '运行状态',
+            icon: Icons.monitor_heart_outlined,
+            children: [
+              _RuntimeSummaryCard(status: status),
+              if (status.nativeStatus case final native?) _RuntimeSummaryCard(status: native),
+            ],
+          ),
+          TvSourceSection(
+            id: 'memory',
+            title: '内存占用',
+            icon: Icons.data_usage_rounded,
+            children: [
+              _RuntimeMemoryCard(memory: status.memory, runtimeKind: status.runtimeKind),
+              if (status.nativeStatus case final native?) _RuntimeMemoryCard(memory: native.memory, runtimeKind: native.runtimeKind),
+            ],
+          ),
+          TvSourceSection(
+            id: 'plugins',
+            title: '数据源状态',
+            icon: Icons.extension_outlined,
+            children: [_RuntimePluginsCard(plugins: status.plugins)],
+          ),
+        ],
+      );
+    }
     return ListView(
       key: const Key('runtime-health-content'),
       padding: const EdgeInsets.fromLTRB(
@@ -117,6 +152,8 @@ class _RuntimeSummaryCard extends StatelessWidget {
           ? 'Rust 原生数据源引擎'
           : status.runtimeKind == 'android-javet'
           ? 'Node/V8（Android 内嵌）'
+          : status.runtimeKind == 'desktop-bun'
+          ? 'Bun Runtime'
           : 'Node.js Runtime',
       icon: Icons.memory_rounded,
       child: Column(
@@ -138,7 +175,9 @@ class _RuntimeSummaryCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: AppSpacing.regular),
-          if (status.runtimeKind != 'native-rust')
+          if (status.runtimeKind == 'desktop-bun')
+            _StatusValue(label: 'Bun', value: status.bunVersion ?? '未知')
+          else if (status.runtimeKind != 'native-rust')
             _StatusValue(label: status.runtimeKind == 'android-javet' ? 'Node/V8' : 'Node.js', value: status.nodeVersion),
           _StatusValue(label: 'Runtime', value: status.runtimeVersion),
           _StatusValue(label: '运行时长', value: _formatDuration(status.uptime)),
@@ -165,7 +204,10 @@ class _RuntimeMemoryCard extends StatelessWidget {
         children: <Widget>[
           _StatusValue(label: runtimeKind == 'android-javet' ? '宿主进程 RSS' : '进程占用 RSS', value: _formatBytes(memory.rss)),
           if (runtimeKind != 'native-rust') ...<Widget>[
-            _StatusValue(label: 'V8 堆已用 / 总量', value: '${_formatBytes(memory.heapUsed)} / ${_formatBytes(memory.heapTotal)}'),
+            _StatusValue(
+              label: runtimeKind == 'desktop-bun' ? 'JS 堆已用 / 总量' : 'V8 堆已用 / 总量',
+              value: '${_formatBytes(memory.heapUsed)} / ${_formatBytes(memory.heapTotal)}',
+            ),
             _StatusValue(label: '外部内存', value: _formatBytes(memory.external)),
             _StatusValue(label: 'ArrayBuffer', value: _formatBytes(memory.arrayBuffers)),
           ],
@@ -202,7 +244,7 @@ class _RuntimePluginsCard extends StatelessWidget {
                 final plugin = plugins[index];
                 return Column(
                   children: <Widget>[
-                    _RuntimePluginRow(plugin: plugin),
+                    SourceManagementInfo(child: _RuntimePluginRow(plugin: plugin)),
                     if (index < plugins.length - 1) Divider(color: AppThemeTokens.of(context).divider),
                   ],
                 );
@@ -303,21 +345,23 @@ class _StatusValue extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(label, style: TextStyle(color: tokens.mutedText)),
-          ),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+    return SourceManagementInfo(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(label, style: TextStyle(color: tokens.mutedText)),
             ),
-          ),
-        ],
+            Flexible(
+              child: Text(
+                value,
+                textAlign: TextAlign.end,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

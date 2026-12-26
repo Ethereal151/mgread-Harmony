@@ -12,11 +12,15 @@ library;
 // Cross-file UI helpers are intentionally package-private despite Dart naming.
 // ignore_for_file: public_member_api_docs
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'video_tv_shortcuts.dart';
 
 import '../api/models.dart';
 import 'video_player_visuals.dart';
+import 'video_player_modal.dart';
+import 'dart:math' as math;
 
 typedef VideoEpisodeChoice = ({String groupId, String episodeId});
 
@@ -27,23 +31,26 @@ Future<VideoEpisodeChoice?> showVideoEpisodeSheet({
   required String? activeEpisodeId,
   required ValueListenable<VideoPlaybackBackendState> playbackState,
   Future<VideoEpisodeGroup> Function(String groupId)? loadGroup,
-}) => showModalBottomSheet<VideoEpisodeChoice>(
+  bool tvMode = false,
+}) => showVideoPlayerModal<VideoEpisodeChoice>(
   context: context,
-  backgroundColor: Colors.transparent,
-  barrierColor: const Color(0xA6000000),
-  elevation: 0,
-  useSafeArea: true,
-  showDragHandle: false,
-  isScrollControlled: true,
-  constraints: const BoxConstraints(maxWidth: double.infinity),
-  builder: (_) => Theme(
-    data: videoPlayerTheme(),
-    child: _VideoEpisodeSheet(
-      groups: groups,
-      activeGroupId: activeGroupId,
-      activeEpisodeId: activeEpisodeId,
-      playbackState: playbackState,
-      loadGroup: loadGroup,
+  maxWidth: 760,
+  builder: (_) => VideoTvShortcuts(
+    enabled: tvMode,
+    child: MotionTheme(
+      data: tvMode
+          ? videoPlayerTheme().copyWith(
+              focusColor: videoPlayerAccent.withValues(alpha: .5),
+            )
+          : videoPlayerTheme(),
+      child: _VideoEpisodeSheet(
+        tvMode: tvMode,
+        groups: groups,
+        activeGroupId: activeGroupId,
+        activeEpisodeId: activeEpisodeId,
+        playbackState: playbackState,
+        loadGroup: loadGroup,
+      ),
     ),
   ),
 );
@@ -54,6 +61,7 @@ final class _VideoEpisodeSheet extends StatefulWidget {
     required this.activeGroupId,
     required this.activeEpisodeId,
     required this.playbackState,
+    this.tvMode = false,
     this.loadGroup,
   });
 
@@ -61,6 +69,7 @@ final class _VideoEpisodeSheet extends StatefulWidget {
   final String? activeGroupId;
   final String? activeEpisodeId;
   final ValueListenable<VideoPlaybackBackendState> playbackState;
+  final bool tvMode;
   final Future<VideoEpisodeGroup> Function(String groupId)? loadGroup;
 
   @override
@@ -110,15 +119,23 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
     final group = _group;
     final media = MediaQuery.of(context);
     final bool landscape = media.orientation == Orientation.landscape;
+    final columns = math.min(media.size.width - 48, 760) >= 720 ? 2 : 1;
+    final rows = ((group?.episodes.length ?? 1) / columns).ceil();
+    final height = math.min(
+      media.size.height * (landscape ? .82 : .74),
+      164 +
+          math.max(1, math.min(rows, 8)) *
+              (widget.tvMode ? 72 : 58) *
+              media.textScaler.scale(1) +
+          media.padding.bottom,
+    );
     return VideoPlayerGlassPanel(
       key: const Key('video-player-episode-sheet'),
       borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
       showBorder: false,
-      blurSigma: 22,
+
       child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: media.size.height * (landscape ? .86 : .7),
-        ),
+        constraints: BoxConstraints(minHeight: height, maxHeight: height),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -143,7 +160,7 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
                 children: <Widget>[
                   const Icon(
                     Icons.queue_play_next_rounded,
-                    color: videoPlayerAccent,
+                    color: videoPlayerForeground,
                     size: 22,
                   ),
                   const SizedBox(width: 8),
@@ -155,6 +172,13 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
                     ),
                   ),
                   const Spacer(),
+                  if (widget.tvMode)
+                    TextButton(
+                      autofocus: true,
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('返回播放'),
+                    ),
+                  const SizedBox(width: 12),
                   Text(
                     group?.deferred == true
                         ? '待加载'
@@ -162,6 +186,14 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
                     style: const TextStyle(
                       color: videoPlayerSecondary,
                       fontSize: 13,
+                    ),
+                  ),
+                  MotionIconButtonSurface(
+                    child: IconButton(
+                      key: const Key('video-player-episodes-close'),
+                      tooltip: '关闭选集',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded, size: 22),
                     ),
                   ),
                 ],
@@ -188,7 +220,7 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
               child: group?.deferred == true
                   ? Center(
                       child: _loading.contains(group!.id)
-                          ? const CircularProgressIndicator()
+                          ? const MotionCircularProgressIndicator()
                           : TextButton(
                               onPressed: () => _selectGroup(group.id),
                               child: Text(
@@ -217,6 +249,7 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
                             separatorBuilder: (_, _) =>
                                 const Divider(height: 1, indent: 46),
                             itemBuilder: (context, index) => _EpisodeTile(
+                              tvMode: widget.tvMode,
                               group: group,
                               episode: group.episodes[index],
                               selected:
@@ -234,7 +267,7 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
                           gridDelegate:
                               SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: columns,
-                                mainAxisExtent: 48,
+                                mainAxisExtent: widget.tvMode ? 72 : 48,
                               ),
                           itemCount: group.episodes.length,
                           itemBuilder: (context, index) => DecoratedBox(
@@ -245,6 +278,7 @@ final class _VideoEpisodeSheetState extends State<_VideoEpisodeSheet> {
                               ),
                             ),
                             child: _EpisodeTile(
+                              tvMode: widget.tvMode,
                               group: group,
                               episode: group.episodes[index],
                               selected:
@@ -271,24 +305,31 @@ final class _EpisodeTile extends StatelessWidget {
     required this.episode,
     required this.selected,
     required this.playbackState,
+    this.tvMode = false,
   });
 
   final VideoEpisodeGroup group;
   final VideoEpisode episode;
   final bool selected;
   final ValueListenable<VideoPlaybackBackendState> playbackState;
+  final bool tvMode;
 
   @override
-  Widget build(BuildContext context) => Material(
+  Widget build(BuildContext context) => MotionMaterial(
     color: Colors.transparent,
-    child: ListTile(
+    child: MotionListTile(
       key: Key('video-player-episode-${group.id}-${episode.id}'),
-      dense: true,
-      visualDensity: VisualDensity.compact,
+      dense: !tvMode,
+      visualDensity: tvMode ? VisualDensity.standard : VisualDensity.compact,
+      focusColor: motionDisabled(context)
+          ? Colors.transparent
+          : tvMode
+          ? videoPlayerAccent.withValues(alpha: .5)
+          : null,
       minLeadingWidth: 24,
-      minVerticalPadding: 0,
+      minVerticalPadding: 8,
       tileColor: Colors.transparent,
-      selectedTileColor: videoPlayerSelectedSurface,
+      selectedTileColor: const Color(0xFF303030),
       selected: selected,
       contentPadding: const EdgeInsets.symmetric(horizontal: 12),
       leading: Icon(
@@ -296,7 +337,7 @@ final class _EpisodeTile extends StatelessWidget {
             ? Icons.play_circle_fill_rounded
             : Icons.play_circle_outline_rounded,
         size: 21,
-        color: selected ? videoPlayerAccent : videoPlayerSecondary,
+        color: selected ? videoPlayerAccent : videoPlayerForeground,
       ),
       title: Text(
         episode.title,
@@ -304,7 +345,7 @@ final class _EpisodeTile extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           color: selected ? videoPlayerForeground : videoPlayerSecondary,
-          fontSize: 14,
+          fontSize: tvMode ? 22 : 15,
           fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
         ),
       ),
@@ -446,7 +487,8 @@ final class _GroupChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(right: 6),
-    child: FilterChip(
+    child: MotionFilterChip(
+      chipAnimationStyle: motionChipAnimationStyle(context),
       key: Key('video-player-group-${group.id}'),
       selected: selected,
       showCheckmark: false,
@@ -454,13 +496,13 @@ final class _GroupChip extends StatelessWidget {
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       padding: const EdgeInsets.symmetric(horizontal: 3),
       backgroundColor: const Color(0x14000000),
-      selectedColor: videoPlayerAccent,
+      selectedColor: Colors.white,
       side: BorderSide.none,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
       label: Text(
         group.title,
         style: TextStyle(
-          color: selected ? const Color(0xFF111214) : videoPlayerForeground,
+          color: selected ? const Color(0xFF181818) : videoPlayerForeground,
           fontWeight: FontWeight.w600,
         ),
       ),

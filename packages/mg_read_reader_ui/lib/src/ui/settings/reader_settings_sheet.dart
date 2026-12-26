@@ -10,6 +10,7 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -18,6 +19,7 @@ import '../../api/contracts.dart';
 import '../../api/models.dart';
 import '../../core/auto_reading_coordinator.dart';
 import '../../platform/reader_platform.dart';
+import '../reader_body_text.dart';
 import '../reader_strings.dart';
 import '../reader_theme.dart';
 import '../fonts/reader_font_catalog.dart';
@@ -28,6 +30,7 @@ import 'reader_settings_tokens.dart';
 part 'reader_settings_coordinator.dart';
 part 'reader_settings_entry.dart';
 part 'reader_settings_main_sections.dart';
+part 'reader_settings_layout_preview.dart';
 part 'reader_settings_subpage_sections.dart';
 
 const double _fontSizeMin = 16;

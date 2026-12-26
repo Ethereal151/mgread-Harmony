@@ -39,8 +39,8 @@ void main() {
     }
     expect(
       _key(devicePixelRatio: 3),
-      equals(base),
-      reason: 'DPR changes do not change logical text pagination',
+      isNot(equals(base)),
+      reason: 'Changing physical dimensions must invalidate the layout',
     );
     expect(
       _key(
@@ -245,6 +245,120 @@ void main() {
     expect(blocks.last.endOffset, text.length);
     for (var index = 1; index < blocks.length; index += 1) {
       expect(blocks[index].startOffset, blocks[index - 1].endOffset);
+    }
+  });
+
+  test(
+    'one-page slices preserve a multi-page title and the first body block',
+    () {
+      const paginator = TextPaginator();
+      const style = TextStyle(fontSize: 20, height: 1.5);
+      final chapter = TextChapterContent(
+        chapterId: 'title',
+        title: '超长章节标题' * 18,
+        paragraphs: const [TextParagraph(id: 'p', text: '正文开始。')],
+      );
+      final pages = <ReaderPage>[];
+      ReaderPageContinuation? continuation;
+      var offset = 0;
+      for (var slice = 0; slice < 20; slice++) {
+        final batch = paginator.paginateBatch(
+          chapter: chapter,
+          width: 180,
+          height: 104,
+          titleStyle: style,
+          bodyStyle: style,
+          paragraphSpacing: 8,
+          firstParagraphStartOffset: offset,
+          includeChapterTitle: slice == 0,
+          maximumPages: 1,
+          continuation: continuation,
+          finish: true,
+        );
+        expect(batch.pages, hasLength(1));
+        pages.addAll(batch.pages);
+        if (batch.isComplete) break;
+        expect(batch.nextParagraphIndex, 0);
+        offset = batch.nextCharacterOffset;
+        continuation = batch.continuation;
+      }
+      expect(pages.where((p) => p.showsTitle).length, greaterThan(1));
+      expect(
+        pages.map((p) => p.titleRange?.textInside(chapter.title) ?? '').join(),
+        chapter.title,
+      );
+      expect(pages.expand((p) => p.blocks).single.text, '正文开始。');
+    },
+  );
+
+  test(
+    'page cuts belong to the next block and the final offset to the last',
+    () {
+      const paginator = TextPaginator();
+      const style = TextStyle(fontSize: 18, height: 1.5);
+      final text = '连续正文' * 40;
+      final chapter = TextChapterContent(
+        chapterId: 'boundary',
+        title: '',
+        paragraphs: [TextParagraph(id: 'p', text: text)],
+      );
+      List<ReaderPage> paginate({int? stop}) => paginator.paginate(
+        chapter: chapter,
+        width: 160,
+        height: 62,
+        bodyStyle: style,
+        titleStyle: style,
+        paragraphSpacing: 8,
+        includeChapterTitle: false,
+        stopAfterParagraphId: stop == null ? null : 'p',
+        stopAfterCharacterOffset: stop ?? 0,
+      );
+      final pages = paginate();
+      final cut = pages[1].characterOffset;
+      expect(paginator.pageIndexForAnchor(pages, 'p', cut - 1), 0);
+      expect(paginator.pageIndexForAnchor(pages, 'p', cut), 1);
+      expect(paginate(stop: cut).last.characterOffset, cut);
+      expect(
+        paginator.pageIndexForAnchor(pages, 'p', text.length),
+        pages.length - 1,
+      );
+    },
+  );
+
+  test('omitting an orphaning comment keeps the next paragraph intact', () {
+    const paginator = TextPaginator();
+    const style = TextStyle(fontSize: 16, height: 1.25);
+    for (final tail in ['。', '！”', '.  ']) {
+      final text = '这一句结束$tail';
+      final pages = paginator.paginate(
+        chapter: TextChapterContent(
+          chapterId: 'comments',
+          title: '',
+          paragraphs: [
+            const TextParagraph(id: 'first', text: '上文'),
+            TextParagraph(id: 'middle', text: text),
+            const TextParagraph(id: 'last', text: '下文。'),
+          ],
+        ),
+        width: 320,
+        height: 80,
+        bodyStyle: style,
+        titleStyle: style,
+        paragraphSpacing: 4,
+        firstLineIndent: 0,
+        includeChapterTitle: false,
+        paragraphTrailingWidth: 48,
+        paragraphTrailingHeight: 48,
+      );
+      expect(pages, hasLength(2));
+      final middle = pages.first.blocks.last;
+      expect(pages.first.blocks.first.hasParagraphTrailing, isTrue);
+      expect(middle.text, text);
+      expect(middle.isParagraphEnd, isTrue);
+      expect(middle.hasParagraphTrailing, isFalse);
+      expect(paginator.pageIndexForAnchor(pages, 'middle', text.length), 0);
+      expect(pages.last.blocks.single.text, '下文。');
+      expect(pages.last.blocks.single.hasParagraphTrailing, isTrue);
     }
   });
 

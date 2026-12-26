@@ -3,18 +3,21 @@ part of 'content_library.dart';
 final class _BookshelfOperations {
   _BookshelfOperations(this._library);
   final ContentLibrary _library;
-  Future<LibraryItem> add(BookshelfAddRequest request) async {
-    final result = await _library._trace(
-      operation: 'bookshelfAdd',
-      contentKind: request.kind.code,
-      itemCount: 1,
-      action: () => _library._withStorageMaintenance(() => _add(request)),
-    );
-    if (result.created) {
-      _library._enqueueNotification(kind: LibraryNotificationKind.bookshelfAdded, title: result.item.title);
+  Future<LibraryItem?> updateExisting(LibraryItem expected, BookshelfAddRequest request) => _library._withStorageMaintenance(() async {
+    final item = await get(expected.id);
+    if (item == null || item.state != 'active' || item.revision != expected.revision) return null;
+    if (item.source.pluginId != request.pluginId || item.source.remoteContentId != request.remoteContentId || item.kind != request.kind) {
+      throw ArgumentError('A metadata refresh cannot replace the shelf identity.');
     }
-    return result.item;
-  }
+    return _add(request, visibility: item.visibility);
+  });
+
+  Future<LibraryItem> add(BookshelfAddRequest request) => _library._trace(
+    operation: 'bookshelfAdd',
+    contentKind: request.kind.code,
+    itemCount: 1,
+    action: () => _library._withStorageMaintenance(() => _add(request)),
+  );
 
   /// Adds or returns the item identified by a typed source reference.
   ///
@@ -41,14 +44,11 @@ final class _BookshelfOperations {
   );
 
   Future<void> remove(LibraryItemId id, LibraryRemovalPolicy policy) async {
-    final removed = await _library._trace(
+    await _library._trace(
       operation: 'bookshelfRemove',
       itemCount: 1,
       action: () => _library._withStorageMaintenance(() => _remove(id, policy)),
     );
-    if (removed != null) {
-      _library._enqueueNotification(kind: LibraryNotificationKind.bookshelfRemoved, title: removed.title);
-    }
   }
 
   /// Changes only the local shelf visibility for one item.
@@ -58,7 +58,7 @@ final class _BookshelfOperations {
   Future<void> setVisibility(LibraryItemId id, LibraryVisibility visibility) =>
       _library._trace(operation: 'bookshelfSetVisibility', itemCount: 1, action: () => _setVisibility(id, visibility));
 
-  Future<_BookshelfAddResult> _add(BookshelfAddRequest request) async {
+  Future<LibraryItem> _add(BookshelfAddRequest request, {LibraryVisibility visibility = LibraryVisibility.normal}) async {
     _safeText(request.title);
     final details = _shelfSummary(request);
     try {
@@ -67,7 +67,7 @@ final class _BookshelfOperations {
         contentKind: request.kind.code,
         title: request.title,
         author: request.author,
-        visibility: LibraryVisibility.normal.wireValue,
+        visibility: visibility.wireValue,
         coverUrl: details['coverUrl'] as String?,
         sourceName: details['sourceName'] as String?,
         pluginId: request.pluginId,
@@ -76,11 +76,11 @@ final class _BookshelfOperations {
         sourceChapterCount: details['chapterCount'] as int?,
         summaryExcerpt: _summaryExcerpt(details['description'] as String?),
         detailsJson: jsonEncode(details),
-        maximumActiveItems: bookshelfMaxItemCount,
+        maximumActiveItems: _library.maximumShelfItems,
       );
-      return _BookshelfAddResult(item: _storedItem(result.item), created: result.created);
+      return _storedItem(result.item);
     } on PersistenceCapacityError {
-      throw const BookshelfCapacityExceededException(currentCount: bookshelfMaxItemCount, requestedNewItems: 1);
+      throw BookshelfCapacityExceededException(currentCount: _library.maximumShelfItems, requestedNewItems: 1);
     }
   }
 
@@ -97,16 +97,17 @@ final class _BookshelfOperations {
     await _library._persistence.metadataRecords.contentLibrary.setVisibility(id.value, visibility.wireValue);
   }
 
-  Future<LibraryItem?> _remove(LibraryItemId id, LibraryRemovalPolicy policy) async {
+  Future<void> _remove(LibraryItemId id, LibraryRemovalPolicy policy) async {
     final row = await _library._persistence.metadataRecords.contentLibrary.readItem(id.value);
-    if (row == null) return null;
+    if (row == null) return;
     final removedItem = _storedItem(row);
     if (policy == LibraryRemovalPolicy.removeFromShelfKeepContent) {
       await _library._persistence.metadataRecords.contentLibrary.retainItem(id.value);
-      return removedItem;
+      return;
     }
     await _library._persistence.metadataRecords.contentLibrary.deleteItem(id.value);
     await _library._storageMaintenance.clearLocked();
+    if (removedItem.source.isLocal) await _library.collectLocalDocumentGarbage();
     try {
       if (removedItem.kind == ContentKind.manga) {
         await _library._persistence.fileObjects.deleteMangaAssets(id.value);
@@ -115,15 +116,7 @@ final class _BookshelfOperations {
     } on Object {
       // Metadata is already authoritative. A later cache clear can retry files.
     }
-    return removedItem;
   }
-}
-
-final class _BookshelfAddResult {
-  const _BookshelfAddResult({required this.item, required this.created});
-
-  final LibraryItem item;
-  final bool created;
 }
 
 /// Typed, metadata-only LAN synchronization for source-bound shelf items.
@@ -148,6 +141,7 @@ final class _LibrarySyncOperations {
     final items = <LibrarySyncItem>[];
     for (final item in page.items) {
       final source = item.source;
+      if (source.isLocal) continue;
       final localProgress = switch (await _library.loadProgress(item.id)) {
         final LibraryReadingProgress value => value,
         _ => null,
@@ -274,7 +268,7 @@ final class _LibrarySyncOperations {
         LibrarySyncIdentity(pluginId: item.source.pluginId, remoteContentId: item.source.remoteContentId): item,
     };
     final requestedNewItems = validItems.where((item) => !localByIdentity.containsKey(item.identity)).length;
-    if (localPage.items.length + requestedNewItems > bookshelfMaxItemCount) {
+    if (localPage.items.length + requestedNewItems > _library.maximumShelfItems) {
       throw BookshelfCapacityExceededException(currentCount: localPage.items.length, requestedNewItems: requestedNewItems);
     }
     for (final conflict in preview.conflicts) {
@@ -359,7 +353,7 @@ bool _validItem(LibrarySyncItem item) =>
     (item.coverUrl == null || _safeSyncString(item.coverUrl.toString())) &&
     (item.progress == null || _validProgress(item.progress!));
 
-bool _safeSyncString(String value) => value.isNotEmpty && value.length <= 32768 && !value.contains('\u0000');
+bool _safeSyncString(String value) => value.isNotEmpty && value.length <= ContentLimits.metadataCharacters && !value.contains('\u0000');
 
 bool _validProgress(LibrarySyncReadingProgress value) =>
     _safeSyncString(value.chapterId) &&

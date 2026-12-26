@@ -9,6 +9,7 @@ import 'package:mg_read/features/profile/presentation/profile_view_data.dart';
 import 'package:mg_read/features/profile/presentation/widgets/profile_overview_card.dart';
 import 'package:mg_read/features/profile/presentation/widgets/profile_settings_list.dart';
 import 'package:mg_read/features/profile/domain/profile_identity.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 
@@ -20,7 +21,7 @@ void main() {
     expect(tester.getRect(find.byType(ProfileTopBar)).top, 24);
   });
 
-  testWidgets('renders the profile hierarchy with fixed mobile proportions', (WidgetTester tester) async {
+  testWidgets('groups preferences, management and support on mobile', (WidgetTester tester) async {
     await _setViewport(tester, const Size(390, 900));
     await tester.pumpWidget(_host());
     await tester.pumpAndSettle();
@@ -29,22 +30,28 @@ void main() {
     expect(find.byType(ProfileOverviewCard), findsOneWidget);
     expect(find.text('书海行者'), findsOneWidget);
     expect(find.text('VIP'), findsOneWidget);
-    expect(find.text('设置与管理'), findsOneWidget);
-    expect(find.text('阅读器与播放器'), findsOneWidget);
-    expect(find.text('数据源管理'), findsOneWidget);
-    expect(find.text('缓存管理'), findsOneWidget);
+    expect(find.text('使用偏好'), findsOneWidget);
+    expect(find.text('内容与设备'), findsOneWidget);
+    expect(find.text('数据源'), findsOneWidget);
+    expect(find.text('阅读与播放'), findsOneWidget);
+    expect(find.text('数据与存储'), findsOneWidget);
+    expect(find.text('连接与设备'), findsOneWidget);
+    expect(find.text('数据源管理'), findsNothing);
+    expect(find.text('缓存管理'), findsNothing);
     expect(find.text('下载与缓存'), findsNothing);
     expect(find.text('清理缓存'), findsNothing);
-    expect(find.text('关于与其他'), findsOneWidget);
     expect(find.text('隐私与权限'), findsNothing);
-    expect(find.text('问题诊断'), findsOneWidget);
+    expect(find.text('问题诊断'), findsNothing);
+    expect(find.byKey(const Key('profile-tv-mode')), findsNothing);
     expect(find.byType(AppBottomNavigation), findsOneWidget);
+    expect(find.byTooltip('通知'), findsNothing);
+    expect(find.byIcon(Icons.notifications_none_rounded), findsNothing);
 
     final Rect card = tester.getRect(find.byType(ProfileOverviewCard));
     final Rect firstSettingsRow = tester.getRect(find.byType(ProfileSettingsRow).first);
     expect(card.left, closeTo(AppSpacing.compactPagePadding, 0.1));
     expect(card.width, closeTo(350, 0.1));
-    expect(card.height, AppSpacing.profileCardHeight);
+    expect(card.bottom, lessThan(firstSettingsRow.top));
     expect(firstSettingsRow.height, AppSpacing.profileSettingsRowHeight);
 
     final ListView profileContent = tester.widget<ListView>(find.byKey(const Key('profile-page-content')));
@@ -63,6 +70,13 @@ void main() {
       tester.widget<Icon>(firstSettingsChevron),
       isA<Icon>().having((Icon icon) => icon.size, 'chevron size', AppSpacing.profileChevronSize),
     );
+    await tester.scrollUntilVisible(
+      find.text('系统与支持'),
+      200,
+      scrollable: find.descendant(of: find.byKey(const Key('profile-page-content')), matching: find.byType(Scrollable)),
+    );
+    expect(find.text('系统与支持'), findsOneWidget);
+    expect(find.text('高级设置'), findsOneWidget);
   });
 
   testWidgets('uses the reference text hierarchy and selected profile nav', (WidgetTester tester) async {
@@ -72,8 +86,8 @@ void main() {
     await tester.pumpAndSettle();
 
     final Text pageTitle = tester.widget<Text>(find.descendant(of: find.byType(ProfileTopBar), matching: find.text('我的')));
-    final Text settingTitle = tester.widget<Text>(find.text('阅读器与播放器'));
-    final Text settingDescription = tester.widget<Text>(find.text('章节预加载、音频退出行为'));
+    final Text settingTitle = tester.widget<Text>(find.text('阅读与播放'));
+    final Text settingDescription = tester.widget<Text>(find.text('小说阅读、音频与视频播放器'));
     final Finder profileNavigation = find.byKey(const Key('app-nav-profile'));
     final SemanticsNode profileSemantics = tester.getSemantics(profileNavigation);
 
@@ -99,19 +113,20 @@ void main() {
     expect(find.text('此操作尚未接入真实数据，可由后续功能替换。'), findsOneWidget);
   });
 
-  testWidgets('delegates the notification bell to the app layer', (WidgetTester tester) async {
-    var notificationsRequested = false;
+  testWidgets('delegates the remaining header theme action to the app layer', (WidgetTester tester) async {
+    var themeRequested = false;
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
-        home: ProfilePage(appVersion: '9.8.7', onNotificationsRequested: () => notificationsRequested = true),
+        home: ProfilePage(appVersion: '9.8.7', onToggleTheme: () => themeRequested = true),
       ),
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('通知'));
+    expect(find.byTooltip('通知'), findsNothing);
+    await tester.tap(find.byKey(const Key('theme-mode-toggle')));
 
-    expect(notificationsRequested, isTrue);
+    expect(themeRequested, isTrue);
     expect(find.text('此操作尚未接入真实数据，可由后续功能替换。'), findsNothing);
   });
 
@@ -120,12 +135,8 @@ void main() {
     await tester.pumpWidget(_host());
     await tester.pumpAndSettle();
 
-    await tester.drag(find.byKey(const Key('profile-page-content')), const Offset(0, -360));
-    await tester.pumpAndSettle();
-
-    final Finder backupRow = find.byKey(const Key('profile-setting-data-backup'));
-    expect(find.descendant(of: backupRow, matching: find.text('局域网同步')), findsOneWidget);
-    expect(find.descendant(of: backupRow, matching: find.text('同一网络传输数据源、书架与进度')), findsOneWidget);
+    expect(find.text('局域网同步'), findsOneWidget);
+    expect(find.byKey(const Key('profile-setting-data-backup')), findsNothing);
     expect(find.text('已开启'), findsNothing);
   });
 
@@ -156,7 +167,7 @@ void main() {
 
     expect(find.text('纸间旅人'), findsOneWidget);
     expect(find.text('在每一页里遇见新的世界。'), findsOneWidget);
-    await tester.tap(find.text('编辑资料'));
+    await tester.tap(find.byTooltip('编辑资料'));
 
     expect(editRequested, isTrue);
   });
@@ -176,61 +187,60 @@ void main() {
     expect(requestedDestination, AppNavigationDestination.home);
   });
 
-  testWidgets('delegates the diagnostics entry to the app layer', (WidgetTester tester) async {
-    var diagnosticsRequested = false;
-    await tester.pumpWidget(_host(onDiagnosticsRequested: () => diagnosticsRequested = true));
+  testWidgets('delegates each category to a separate route', (tester) async {
+    final opened = <String>[];
+    await tester.pumpWidget(_host(onPendingSettingRequested: opened.add));
     await tester.pumpAndSettle();
-
-    await tester.drag(find.byKey(const Key('profile-page-content')), const Offset(0, -600));
-    await tester.pumpAndSettle();
-    final diagnostics = find.byKey(const Key('profile-setting-diagnostics'));
-    await tester.tap(diagnostics);
-
-    expect(diagnosticsRequested, isTrue);
+    for (final id in ['reading-settings', 'theme-appearance', 'data-storage', 'connection-devices', 'advanced-settings']) {
+      final entry = find.byKey(Key('profile-setting-$id'));
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+    }
+    expect(opened, ['reading-settings', 'theme-appearance', 'data-storage', 'connection-devices', 'advanced-settings']);
+    expect(find.byType(ExpansionTile), findsNothing);
   });
 
-  testWidgets('delegates the single cache entry to the app layer', (WidgetTester tester) async {
-    var cacheRequested = false;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: ProfilePage(appVersion: '9.8.7', onPluginCacheRequested: () => cacheRequested = true),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byKey(const Key('profile-setting-downloads-cache')));
-
-    expect(cacheRequested, isTrue);
-    expect(find.byKey(const Key('profile-setting-clear-cache')), findsNothing);
-  });
-
-  testWidgets('delegates the import export entry to the app layer', (WidgetTester tester) async {
-    var requested = false;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: ProfilePage(appVersion: '9.8.7', onImportExportRequested: () => requested = true),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.drag(find.byKey(const Key('profile-page-content')), const Offset(0, -420));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('profile-setting-import-export')));
-
-    expect(requested, isTrue);
-    expect(find.text('导入导出'), findsOneWidget);
-  });
-
-  testWidgets('keeps the phone-width profile content centered on wide windows', (WidgetTester tester) async {
+  testWidgets('groups profile and support beside the settings on wide windows', (WidgetTester tester) async {
     await _setViewport(tester, const Size(1280, 900));
     await tester.pumpWidget(_host());
     await tester.pumpAndSettle();
 
     final Rect card = tester.getRect(find.byType(ProfileOverviewCard));
-    expect(card.center.dx, closeTo(640, 0.1));
-    expect(card.width, closeTo(AppSpacing.contentMaxWidth - AppSpacing.widePagePadding * 2, 0.1));
+    final preferences = tester.getRect(find.text('使用偏好'));
+    final support = tester.getRect(find.text('系统与支持'));
+    expect(card.right, lessThan(preferences.left));
+    expect(card.top, closeTo(preferences.top, 0.1));
+    expect(card.bottom, lessThan(support.top));
+    expect(card.left, closeTo(support.left, .1));
+  });
+
+  testWidgets('quick actions open sources, sync and TV directly on a narrow screen', (tester) async {
+    await _setViewport(tester, const Size(320, 640));
+    final opened = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.6)),
+          child: TvModeScope(enabled: false, onChanged: (enabled) => opened.add('tv=$enabled'), child: child!),
+        ),
+        home: ProfilePage(
+          appVersion: '1',
+          onPluginCenterRequested: () => opened.add('sources'),
+          onLanSyncRequested: () => opened.add('sync'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final key in ['sources', 'sync', 'tv']) {
+      final target = find.byKey(Key('profile-quick-$key'));
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(opened, ['sources', 'sync', 'tv=true']);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('profile setting rows grow for large text without losing semantics', (WidgetTester tester) async {
@@ -280,7 +290,7 @@ void main() {
 Widget _host({
   ValueChanged<AppNavigationDestination>? onDestinationRequested,
   VoidCallback? onToggleTheme,
-  VoidCallback? onDiagnosticsRequested,
+  ValueChanged<String>? onPendingSettingRequested,
   double topInset = 0,
   TextScaler? textScaler,
 }) {
@@ -302,7 +312,7 @@ Widget _host({
       appVersion: '9.8.7',
       onDestinationRequested: onDestinationRequested,
       onToggleTheme: onToggleTheme,
-      onDiagnosticsRequested: onDiagnosticsRequested,
+      onPendingSettingRequested: onPendingSettingRequested,
     ),
   );
 }

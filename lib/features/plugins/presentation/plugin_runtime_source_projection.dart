@@ -23,19 +23,49 @@ List<DataSourceManagementRowData> pluginManagementSourcesFromConnection(PluginRu
         (PluginRuntimePlugin plugin) => DataSourceManagementRowData(
           id: plugin.id,
           name: plugin.displayName,
-          description: SourceBranding.description(sourceId: plugin.id, displayName: plugin.displayName, value: plugin.description),
-          kindLabel: _sourceMetadataLabel(plugin),
+          description: plugin.canDiscoverAndSearch
+              ? _websiteDescription(plugin)
+              : '${plugin.sourceStateLabel}：${plugin.sourceStateReason ?? '发现和搜索不可用，已缓存内容仍可查看。'}',
+          kindLabel: plugin.canDiscoverAndSearch
+              ? _sourceMetadataLabel(plugin)
+              : '${_sourceMetadataLabel(plugin)} · ${plugin.sourceStateLabel}',
           enabled: plugin.enabled,
           brand: dataSourceBrandFor(plugin.displayName),
           isDevelopment: plugin.status == 'development',
           iconUrl: plugin.iconUrl,
+          contentKinds: plugin.contentKinds,
+          r18: plugin.r18,
+          canOpen:
+              plugin.enabled &&
+              plugin.canDiscoverAndSearch &&
+              plugin.activeVersion != null &&
+              (plugin.status == 'active' || plugin.status == 'development'),
+          sourceUrl: plugin.sourceUrl,
+          version: plugin.activeVersion,
+          pendingVersion: plugin.pendingVersion,
+          availabilityLabel: !plugin.canDiscoverAndSearch
+              ? plugin.sourceStateLabel
+              : switch (plugin.status) {
+                  'damaged' => '数据源不可用',
+                  'quarantined' => '已隔离（加载失败）',
+                  'pending' => '等待下次启动生效',
+                  _ => '等待激活',
+                },
+          unavailableReason: plugin.sourceStateReason,
         ),
       )
       .toList(growable: false);
 }
 
+String _websiteDescription(PluginRuntimePlugin plugin) {
+  final description = plugin.description?.trim();
+  if (description != null && description.isNotEmpty) return description;
+  return SourceBranding.fallbackDescription(plugin.id, displayName: plugin.displayName) ?? '暂无网站简介';
+}
+
 String _sourceMetadataLabel(PluginRuntimePlugin plugin) {
-  final kindLabel = pluginContentKindsLabel(plugin.contentKinds);
+  String kindLabel = pluginContentKindsLabel(plugin.contentKinds);
+  if (plugin.r18) kindLabel = '$kindLabel · R18';
   if (plugin.engine == 'native') return '$kindLabel · 原生数据源';
   if (plugin.status == 'development') return '$kindLabel · 开发数据源插件（即时生效）';
   final String? origin = switch (plugin.displayName) {

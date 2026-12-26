@@ -51,6 +51,13 @@ abstract interface class ComicReaderDataSource {
   );
 }
 
+/// Opts a comic source into durable image-level progress restoration.
+///
+/// Sources should implement it when image IDs remain stable across sessions.
+/// The reader can restore from placeholder geometry and reconcile each image's
+/// height as its bytes arrive. Sources without this marker save chapter starts.
+abstract interface class ComicReaderPreciseProgressDataSource {}
+
 /// Optional host capability for distinguishing readable bytes from a durable
 /// image-cache hit. A reader still displays valid bytes when persistence fails,
 /// but does not report that image as cached.
@@ -61,6 +68,27 @@ abstract interface class ComicReaderImageCacheStateDataSource {
     String bookId,
     String chapterId,
     String imageId,
+  );
+}
+
+/// Optional retry access for images that the host can fetch again.
+abstract interface class ComicReaderImageReloadDataSource {
+  /// Fetches fresh bytes for one image. The failed cached bytes may still be
+  /// present in the host's persistent cache when the reader requests this.
+  Future<Uint8List> reloadImageBytes(
+    String bookId,
+    String chapterId,
+    String imageId,
+  );
+}
+
+/// Optional host capability for reloading a chapter's image list and bytes.
+abstract interface class ComicReaderChapterReloadDataSource {
+  /// Returns the current image list after invalidating its persistent cache.
+  /// The next load of each image in the returned chapter fetches fresh bytes.
+  Future<ComicChapterContent> reloadChapterContent(
+    String bookId,
+    String chapterId,
   );
 }
 
@@ -86,6 +114,37 @@ abstract interface class ComicReaderStateStore {
 
   /// Removes [bookmarkId] when it exists.
   Future<void> removeBookmark(String bookId, String bookmarkId);
+}
+
+/// Shares pending progress writes between store instances for one library.
+abstract interface class ComicReaderProgressQueueProvider {
+  ComicReaderProgressWriteQueue get progressWriteQueue;
+}
+
+/// Orders progress writes for each book and lets a new session await them.
+final class ComicReaderProgressWriteQueue {
+  final _pending = <String, Future<void>>{};
+
+  Future<void> waitFor(String bookId) async {
+    var pending = _pending[bookId];
+    while (pending != null) {
+      await pending;
+      pending = _pending[bookId];
+    }
+  }
+
+  Future<void> enqueue(String bookId, Future<void> Function() save) {
+    final previous = _pending[bookId] ?? Future<void>.value();
+    final write = previous.then((_) => save());
+    late final Future<void> settled;
+    settled = write
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+        .whenComplete(() {
+          if (identical(_pending[bookId], settled)) _pending.remove(bookId);
+        });
+    _pending[bookId] = settled;
+    return write;
+  }
 }
 
 /// Optional notifications emitted by a comic reader session.

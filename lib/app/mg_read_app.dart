@@ -1,32 +1,51 @@
+/// 应用路由、主题和后台服务的组合根。
+/// 首屏遮罩由 AppStartupGate 持有；Runtime、更新和设备同步在首屏绘制后启动。
+/// 异步完成后必须检查 mounted；全局订阅随根组件销毁而取消。
+/// TV 根页面始终接管 Android 返回，防止关闭详情后系统直接退出 Activity。
+/// 手机辅助 TV 从设置进入，根组件不挂载常驻连接悬浮入口。
+/// TV 模式由根组件持有横屏租约，和媒体方向请求统一仲裁；关闭模式或销毁时释放。
+library;
+
+import 'package:mg_read/features/local_import/application/local_import_controller.dart';
 import 'dart:async';
 import 'dart:io';
+import 'package:mg_read/features/tv_companion/application/companion_controller.dart';
 
 import 'package:flutter/material.dart';
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 import 'package:mg_read/app/app_router.dart';
 import 'package:mg_read/app/app_startup.dart';
+import 'package:mg_read/app/app_startup_gate.dart';
 import 'package:mg_read/app/app_fatal_error_dialog_host.dart';
 import 'package:mg_read/app/app_fatal_error_reporter.dart';
 import 'package:mg_read/app/app_runtime_fatal_error_observer.dart';
 import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/app/app_tv_theme.dart';
+import 'app_tv_source_navigation.dart';
+import 'app_page_transitions.dart';
+import '../shared/presentation/motion/app_motion_scope.dart';
+import 'package:mg_read/app/app_tv_back_navigation.dart';
 import 'package:mg_read/app/app_theme_mode_scope.dart';
 import 'package:mg_read/app/data_source_system_error_dialog_host.dart';
 import 'package:mg_read/app/data_source_system_error_reporter.dart';
 import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'app_background_tasks.dart';
 import 'package:mg_read/features/lan_sync/application/device_sync_controller.dart';
-import 'package:mg_read/features/library/presentation/library_home_view_data.dart';
-import 'package:mg_read/features/library/application/library_page_controller.dart';
-import 'package:mg_read/features/library/presentation/widgets/library_home_shell.dart';
+import 'package:mg_read/features/lan_sync/application/lan_sync_preference.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/media/presentation/source_audio_playback_host.dart';
+import 'package:mg_read/features/media/application/source_media_system_ui_controller.dart';
 import 'package:mg_read/features/reader/presentation/chapter_cache_task_bar.dart';
-import 'package:mg_read/shared/presentation/widgets/app_back_navigation_scope.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_destination_action.dart';
+import 'package:mg_read/features/tv_companion/presentation/companion_connection_notice.dart';
 
 /// The root widget for the MgRead host application.
 class MgReadApp extends ConsumerStatefulWidget {
@@ -40,11 +59,32 @@ class MgReadApp extends ConsumerStatefulWidget {
 class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserver {
   Timer? _developmentSyncDebounce;
   StreamSubscription<RuntimeInitializationProgress>? _runtimeInitializationSubscription;
+  final SourceMediaSystemUiLease _tvOrientation = SourceMediaSystemUiLease();
+  bool _tvMode = false;
+  bool _navigatorCanHandlePop = false;
+  bool _companionKey(KeyEvent event) {
+    if (_tvMode && (event is KeyDownEvent || event is KeyRepeatEvent)) ref.read(companionControllerProvider).localInteraction();
+    return false;
+  }
+
+  bool _handleNavigationNotification(NavigationNotification notification) {
+    _navigatorCanHandlePop = notification.canHandlePop;
+    _syncFrameworkBack();
+    return true;
+  }
+
+  void _syncFrameworkBack() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle == null || lifecycle == AppLifecycleState.detached) return;
+    unawaited(SystemNavigator.setFrameworkHandlesBack(_tvMode || _navigatorCanHandlePop));
+  }
 
   @override
   void initState() {
     super.initState();
+    ref.read(localImportControllerProvider);
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_companionKey);
     // Subscribe before warmup so a Runtime startup failure and later Node
     // lifecycle diagnostics both reach the same root-level fatal boundary.
     ref.read(runtimeFatalErrorObserverProvider);
@@ -70,20 +110,31 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
       );
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_warmAfterLibrary(startup));
+      if (!mounted) return;
+      unawaited(_warmAfterLibrary(startup));
     });
   }
 
   Future<void> _warmAfterLibrary(AppStartupController startup) async {
     await startup.waitForSuccessfulLibraryTerminalFrame();
     if (!mounted || startup.isClosed) return;
+    // Present the uncovered route before scheduling background startup work.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || startup.isClosed) return;
     try {
       final runtimeReady = await _warmPluginRuntime();
       startup.recordStage('runtimeReady', resultState: runtimeReady ? 'ready' : 'failure');
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (mounted && (lifecycle == null || lifecycle == AppLifecycleState.resumed)) {
+        if (!_tvMode) await _updateCompanionRole(false);
+        if (!mounted || !_isAppVisible) return;
         await ref.read(deviceSyncControllerProvider.notifier).start();
-        startup.recordStage('deviceSyncReady', resultState: ref.read(deviceSyncControllerProvider).started ? 'ready' : 'failure');
+        if (!mounted) return;
+        final syncEnabled = ref.read(lanSyncEnabledProvider);
+        startup.recordStage(
+          'deviceSyncReady',
+          resultState: syncEnabled ? (ref.read(deviceSyncControllerProvider).started ? 'ready' : 'failure') : 'skipped',
+        );
       }
     } finally {
       // Retention is maintenance, not startup; it must follow Runtime warmup.
@@ -115,6 +166,9 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
       return false;
     }
   }
+
+  @override
+  void didChangeAccessibilityFeatures() => setState(() {});
 
   void _toggleTheme(Brightness currentBrightness) {
     final AppSettingsManager settings = ref.read(appSettingsProvider);
@@ -157,10 +211,25 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
-        unawaited(ref.read(deviceSyncControllerProvider.notifier).start());
+        final companion = ref.read(companionControllerProvider);
+        companion.setForeground(true);
+        if (_tvMode && companion.receiverEnabled) {
+          unawaited(ref.read(companionNetworkProvider).setReceiverServiceActive(true));
+          unawaited(ref.read(deviceSyncControllerProvider.notifier).setReceiverHostRequested(true));
+        }
+        if (ref.read(appStartupControllerProvider).isInteractive) {
+          unawaited(ref.read(deviceSyncControllerProvider.notifier).start());
+        }
         break;
       case AppLifecycleState.hidden || AppLifecycleState.paused || AppLifecycleState.detached:
-        unawaited(ref.read(deviceSyncControllerProvider.notifier).stop());
+        final companion = ref.read(companionControllerProvider);
+        final keepReceiving = state != AppLifecycleState.detached && _tvMode;
+        companion.setForeground(keepReceiving);
+        if (keepReceiving) {
+          ref.read(deviceSyncControllerProvider.notifier).pauseSyncKeepingPeerServices();
+        } else {
+          unawaited(ref.read(deviceSyncControllerProvider.notifier).stop());
+        }
         break;
       case AppLifecycleState.inactive:
         break;
@@ -172,15 +241,53 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
     _developmentSyncDebounce?.cancel();
     unawaited(_runtimeInitializationSubscription?.cancel());
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_companionKey);
+    unawaited(_tvOrientation.releaseAndClose());
     super.dispose();
+  }
+
+  Future<void> _updateCompanionRole(bool tvMode) async {
+    final service = ref.read(companionControllerProvider);
+    try {
+      await service.setTvMode(tvMode);
+      if (mounted && _tvMode == tvMode && WidgetsBinding.instance.lifecycleState != AppLifecycleState.detached) {
+        await ref.read(deviceSyncControllerProvider.notifier).setReceiverHostRequested(tvMode);
+      }
+    } on Object {
+      // The companion page exposes permission/network failures and retry.
+    }
+  }
+
+  bool get _isAppVisible {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(localImportControllerProvider, (_, controller) {
+      if (!controller.takePendingOpenRequest()) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final router = ref.read(appRouterProvider);
+        if (router.routeInformationProvider.value.uri.path != '/local-import') router.push('/local-import');
+      });
+    });
     // SettingsManager keeps a stable identity, so watch its status stream to
     // rebuild the root when an appearance setting changes.
     ref.watch(appSettingsStatusProvider);
     final AppSettingsManager settings = ref.watch(appSettingsProvider);
+    final bool tvMode = settings.get(AppSettingKeys.tvMode);
+    if (_tvMode != tvMode) {
+      _tvMode = tvMode;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _tvMode == tvMode) {
+          unawaited(tvMode ? _tvOrientation.setMode(SourceMediaSystemUiMode.landscapeEdgeToEdge) : _tvOrientation.release());
+          _syncFrameworkBack();
+          unawaited(_updateCompanionRole(tvMode));
+        }
+      });
+    }
     final AppThemeColor themeColor = AppThemeColor.fromId(settings.get(AppSettingKeys.themeColor));
     final AppDarkThemeColor darkThemeColor = AppDarkThemeColor.fromId(settings.get(AppSettingKeys.darkThemeColor));
     final ThemeMode themeMode = switch (settings.get(AppSettingKeys.themeMode)) {
@@ -192,13 +299,22 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
       next.whenData(_handleDevelopmentChanges);
     });
     final router = ref.watch(appRouterProvider);
+    final noAnimations = settings.get(AppSettingKeys.noAnimations);
+    final disableMotion = noAnimations || WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
+    ThemeData motionTheme(ThemeData theme) => motionThemeData(
+      theme.copyWith(pageTransitionsTheme: AppPageTransitionsBuilder.theme(disabled: disableMotion)),
+      disabled: disableMotion,
+    );
     return MaterialApp.router(
       title: 'MgRead',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(color: themeColor),
-      darkTheme: AppTheme.dark(color: darkThemeColor),
-      themeMode: themeMode,
+      theme: motionTheme(AppTheme.light(color: themeColor)),
+      themeAnimationDuration: disableMotion ? Duration.zero : AppMotion.themeTransition,
+      themeAnimationCurve: AppMotion.standardCurve,
+      darkTheme: motionTheme(tvMode ? appTvTheme(AppTheme.dark(color: darkThemeColor)) : AppTheme.dark(color: darkThemeColor)),
+      themeMode: tvMode ? ThemeMode.dark : themeMode,
       routerConfig: router,
+      onNavigationNotification: _handleNavigationNotification,
       builder: (BuildContext context, Widget? child) {
         final pageBackground = AppThemeTokens.of(context).pageBackground;
         final darkTheme = Theme.of(context).brightness == Brightness.dark;
@@ -207,173 +323,71 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
         final MediaQueryData windowMetrics = AppSpacing.normalizeWindowInsets(MediaQuery.of(context), isOhos: isOhos);
         return MediaQuery(
           data: windowMetrics,
-          child: AnnotatedRegion<SystemUiOverlayStyle>(
-            value: SystemUiOverlayStyle(
-              // Android 15 draws the status bar edge-to-edge. Declare its
-              // contrast here so a platform default color cannot flash above a
-              // loading destination before that page supplies its own chrome.
-              // Page-owned AppSystemUiStyle regions provide the concrete
-              // status-bar color. Keep the root region transparent so it
-              // cannot cover that page-specific declaration.
-              statusBarColor: Colors.transparent,
-              statusBarIconBrightness: contentBrightness,
-              statusBarBrightness: darkTheme ? Brightness.dark : Brightness.light,
-              systemNavigationBarColor: isOhos ? Colors.transparent : pageBackground,
-              systemNavigationBarDividerColor: isOhos ? Colors.transparent : pageBackground,
-              systemNavigationBarIconBrightness: contentBrightness,
-              systemStatusBarContrastEnforced: false,
-              systemNavigationBarContrastEnforced: false,
-            ),
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                _AppStartupGate(
-                  child: DataSourceSystemErrorDialogHost(
-                    reporter: ref.watch(dataSourceSystemErrorReporterProvider),
-                    child: AppFatalErrorDialogHost(
-                      reporter: ref.watch(fatalErrorReporterProvider),
-                      child: AppBottomNavigationMotionScope(
-                        child: AppBackNavigationScope(
-                          onBackRequested: popApplicationRoute,
-                          child: AppThemeModeScope(
-                            themeMode: themeMode,
-                            onToggleTheme: _toggleTheme,
-                            child: child ?? const SizedBox.shrink(),
+          child: AppMotionScope(
+            disabled: noAnimations,
+            child: AnnotatedRegion<SystemUiOverlayStyle>(
+              value: SystemUiOverlayStyle(
+                // Android 15 draws the status bar edge-to-edge. Declare its
+                // contrast here so a platform default color cannot flash above a
+                // loading destination before that page supplies its own chrome.
+                // Page-owned AppSystemUiStyle regions provide the concrete
+                // status-bar color. Keep the root region transparent so it
+                // cannot cover that page-specific declaration.
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: contentBrightness,
+                statusBarBrightness: darkTheme ? Brightness.dark : Brightness.light,
+                systemNavigationBarColor: isOhos ? Colors.transparent : pageBackground,
+                systemNavigationBarDividerColor: isOhos ? Colors.transparent : pageBackground,
+                systemNavigationBarIconBrightness: contentBrightness,
+                systemStatusBarContrastEnforced: false,
+                systemNavigationBarContrastEnforced: false,
+              ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  AppStartupGate(
+                    child: DataSourceSystemErrorDialogHost(
+                      reporter: ref.watch(dataSourceSystemErrorReporterProvider),
+                      child: AppFatalErrorDialogHost(
+                        reporter: ref.watch(fatalErrorReporterProvider),
+                        child: AppBottomNavigationMotionScope(
+                          child: AppTvBackNavigation(
+                            router: router,
+                            enabled: tvMode,
+                            child: AppThemeModeScope(
+                              themeMode: themeMode,
+                              onToggleTheme: _toggleTheme,
+                              child: TvModeScope(
+                                enabled: tvMode,
+                                onChanged: (value) => unawaited(settings.set(AppSettingKeys.tvMode, value)),
+                                child: TvNavigationHandoff(
+                                  child: AppTvSourceNavigation(
+                                    enabled: tvMode,
+                                    router: router,
+                                    child: Listener(
+                                      onPointerDown: tvMode ? (_) => ref.read(companionControllerProvider).localInteraction() : null,
+                                      child: TvRemoteShortcuts(enabled: tvMode, child: child ?? const SizedBox.shrink()),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                const ChapterCacheTaskBar(),
-                SourceAudioPlaybackNavigator(backButtonDispatcher: router.backButtonDispatcher),
-                const OhosBrowserSessionSurface(prewarm: true),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-final class _AppStartupGate extends ConsumerStatefulWidget {
-  const _AppStartupGate({required this.child});
-
-  final Widget child;
-
-  @override
-  ConsumerState<_AppStartupGate> createState() => _AppStartupGateState();
-}
-
-final class _AppStartupGateState extends ConsumerState<_AppStartupGate> {
-  AppStartupStatus? _lastStatus;
-  bool _shellFrameScheduled = false;
-  bool _loadingArmed = false;
-  bool _failureSignalScheduled = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final startup = ref.watch(appStartupControllerProvider);
-    return ValueListenableBuilder<AppStartupState>(
-      valueListenable: startup,
-      builder: (context, state, child) => _buildForState(context, startup, state),
-    );
-  }
-
-  Widget _buildForState(BuildContext context, AppStartupController startup, AppStartupState state) {
-    final previous = _lastStatus;
-    _lastStatus = state.status;
-    if (state.isBooting && previous == AppStartupStatus.retryableFailure) {
-      _loadingArmed = false;
-      _failureSignalScheduled = false;
-      _shellFrameScheduled = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        ref.invalidate(libraryPageControllerProvider);
-        ref.invalidate(privateLibraryPageControllerProvider);
-      });
-    }
-    if (!_shellFrameScheduled) {
-      _shellFrameScheduled = true;
-      final firstFrameState = state.status;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        startup.recordShellFirstFrame(resultState: firstFrameState.name);
-        if (!startup.isInteractive && !_loadingArmed) {
-          setState(() {
-            _loadingArmed = true;
-          });
-        }
-      });
-    }
-    // OHOS currently cannot reliably deliver the first-frame callback while
-    // the routed page is kept Offstage. Let the route own its loading and
-    // failure presentation on that platform; the startup gate still opens
-    // resources and records diagnostics in the background.
-    if (Platform.operatingSystem == 'ohos' || startup.isInteractive) {
-      _loadingArmed = false;
-      return widget.child;
-    }
-    if (state.isBooting || state.isReady) {
-      return Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          IgnorePointer(
-            child: ExcludeSemantics(child: Offstage(child: widget.child)),
-          ),
-          IgnorePointer(
-            child: ExcludeSemantics(
-              child: Overlay(
-                initialEntries: <OverlayEntry>[
-                  OverlayEntry(
-                    builder: (context) => LibraryHomeShell(
-                      data: LibraryHomeViewData.empty(),
-                      onRefresh: () async {},
-                      isRefreshing: false,
-                      showLoading: _loadingArmed,
-                      callbacks: const LibraryHomeCallbacks(),
-                    ),
-                  ),
+                  const AppBackgroundTasks(),
+                  const ChapterCacheTaskBar(),
+                  SourceAudioPlaybackNavigator(backButtonDispatcher: router.backButtonDispatcher),
+                  if (tvMode) CompanionConnectionNotice(connections: ref.watch(companionControllerProvider).receiverConnections),
+                  const OhosBrowserSessionSurface(prewarm: true),
                 ],
               ),
             ),
           ),
-        ],
-      );
-    }
-    // Startup failure uses one fixed message at this boundary.
-    if (!_failureSignalScheduled) {
-      _failureSignalScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          startup.recordStage('libraryFirstUsableFrame', resultState: 'failure');
-        }
-      });
-    }
-    return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const Text('启动失败'),
-            const SizedBox(height: 8),
-            const Text('startup_failed'),
-            const SizedBox(height: 8),
-            Text('诊断代码：${state.errorCode ?? 'startup_failed'}'),
-            const SizedBox(height: 16),
-            FilledButton(key: const Key('startup-retry'), onPressed: () => startup.retry(), child: const Text('重试')),
-            const SizedBox(height: 8),
-            TextButton(
-              key: const Key('startup-diagnostics'),
-              onPressed: () {
-                const DiagnosticsRoute().go(context);
-              },
-              child: const Text('查看诊断'),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

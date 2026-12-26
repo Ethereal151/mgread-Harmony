@@ -395,13 +395,12 @@ function Ensure-OhosLocalPluginOverrides {
 
 function Ensure-FlutterPackageConfig {
   $packageConfig = Join-Path $projectRoot '.dart_tool\package_config.json'
-  if (Test-Path -LiteralPath $packageConfig -PathType Leaf) {
-    return
-  }
-  Write-Host 'Flutter package_config.json is missing; running the pinned Flutter pub get.'
+  # A reused runner can retain the previous checkout's package_config.json.
+  # Refresh before --no-pub even when the old file still exists.
+  Write-Host 'Resolving the checked-out pubspec.lock with the pinned OHOS Flutter SDK.'
   Push-Location $projectRoot
   try {
-    & flutter pub get
+    & $flutter pub get --enforce-lockfile
     if ($LASTEXITCODE -ne 0) {
       throw "Flutter pub get failed with exit code $LASTEXITCODE"
     }

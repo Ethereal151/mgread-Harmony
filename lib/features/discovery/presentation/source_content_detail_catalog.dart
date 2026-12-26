@@ -34,6 +34,7 @@ class _DetailCatalogSection extends StatelessWidget {
     required this.onLoadMore,
     required this.onChapterSelected,
     required this.onOpenUrl,
+    this.tvVideoTitle,
   });
 
   final PluginChaptersResult catalog;
@@ -46,6 +47,7 @@ class _DetailCatalogSection extends StatelessWidget {
   final VoidCallback? onLoadMore;
   final void Function(PluginChapterSummary, PluginChaptersResult) onChapterSelected;
   final Future<void> Function(BuildContext context, Uri? url) onOpenUrl;
+  final String? tvVideoTitle;
 
   @override
   Widget build(BuildContext context) {
@@ -53,12 +55,21 @@ class _DetailCatalogSection extends StatelessWidget {
     final theme = Theme.of(context);
     final hasGroups = catalog.groups.isNotEmpty;
     final isVideo = contentKind == PluginContentKind.video;
+    if (tvVideoTitle != null && hasGroups && !(isRefreshing && catalog.items.isEmpty)) {
+      return _GroupedDetailCatalog(
+        key: ValueKey(contentId),
+        catalog: catalog,
+        gateway: gateway,
+        contentId: contentId,
+        onEpisodeSelected: onChapterSelected,
+        tvVideoTitle: tvVideoTitle,
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SizedBox(height: AppSpacing.section),
-        Divider(color: tokens.divider, height: 1),
-        const SizedBox(height: AppSpacing.comfortable),
+        if (tvVideoTitle == null) const SizedBox(height: AppSpacing.section),
+        if (!TvModeScope.isEnabled(context)) ...[Divider(color: tokens.divider, height: 1), const SizedBox(height: AppSpacing.comfortable)],
         Text(isVideo ? '选集播放' : '目录', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
         if (isRefreshing && catalog.items.isEmpty) ...<Widget>[
           const SizedBox(height: AppSpacing.compact),
@@ -87,9 +98,17 @@ class _DetailCatalogSection extends StatelessWidget {
               onEpisodeSelected: onChapterSelected,
             )
           else ...<Widget>[
-            for (final chapter in catalog.items.take(visibleChapterCount))
-              _ChapterRow(chapter: chapter, onRead: () => onChapterSelected(chapter, catalog), onOpenUrl: onOpenUrl),
-            if (onLoadMore != null)
+            if (TvModeScope.isEnabled(context))
+              _TvUngroupedCatalog(
+                key: ValueKey(contentId),
+                episodes: catalog.items,
+                videoTitle: tvVideoTitle,
+                onSelected: (chapter) => onChapterSelected(chapter, catalog),
+              )
+            else
+              for (final chapter in catalog.items.take(visibleChapterCount))
+                _ChapterRow(chapter: chapter, onRead: () => onChapterSelected(chapter, catalog), onOpenUrl: onOpenUrl),
+            if (onLoadMore != null && !TvModeScope.isEnabled(context))
               Padding(
                 padding: const EdgeInsets.only(top: AppSpacing.regular),
                 child: OutlinedButton(
@@ -112,12 +131,14 @@ class _GroupedDetailCatalog extends StatefulWidget {
     required this.gateway,
     required this.contentId,
     required this.onEpisodeSelected,
+    this.tvVideoTitle,
   });
 
   final PluginChaptersResult catalog;
   List<PluginMediaGroup> get groups => catalog.groups;
   final SourceContentGateway gateway;
   final String contentId;
+  final String? tvVideoTitle;
   final void Function(PluginChapterSummary, PluginChaptersResult) onEpisodeSelected;
 
   @override
@@ -129,6 +150,15 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
 
   late String? _selectedGroupId = widget.groups.firstOrNull?.id;
   var _visibleEpisodeCount = _pageSize;
+  final _expandedEpisodeFocus = FocusNode();
+  String? _expandedEpisodeId;
+
+  @override
+  void dispose() {
+    _expandedEpisodeFocus.dispose();
+    super.dispose();
+  }
+
   final _loaded = <String, PluginMediaGroup>{};
   final _loading = <String>{};
   final _failed = <String>{};
@@ -212,33 +242,45 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
     final group = _selectedGroup;
     final episodes = group?.episodes ?? const <PluginChapterSummary>[];
     final visibleEpisodes = episodes.take(_visibleEpisodeCount).toList(growable: false);
+    final tabs = SingleChildScrollView(
+      key: const Key('source-detail-group-tabs'),
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final item in widget.groups)
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpacing.compact),
+              child: _DetailGroupTab(
+                group: _loaded[item.id] ?? item,
+                selected: item.id == _selectedGroupId,
+                onTap: () => _selectGroup(item.id),
+                videoTab: widget.tvVideoTitle != null,
+              ),
+            ),
+        ],
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SizedBox(height: AppSpacing.regular),
-        SingleChildScrollView(
-          key: const Key('source-detail-group-tabs'),
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: <Widget>[
-              for (final item in widget.groups)
-                Padding(
-                  padding: const EdgeInsets.only(right: AppSpacing.compact),
-                  child: _DetailGroupTab(
-                    group: _loaded[item.id] ?? item,
-                    selected: item.id == _selectedGroupId,
-                    onTap: () => _selectGroup(item.id),
-                  ),
-                ),
+        if (widget.tvVideoTitle != null)
+          Row(
+            children: [
+              Text('选集播放', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(width: 20),
+              Expanded(child: tabs),
             ],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.regular),
+          )
+        else ...[
+          const SizedBox(height: AppSpacing.regular),
+          tabs,
+          const SizedBox(height: AppSpacing.regular),
+        ],
         if (group?.deferred == true)
           Padding(
             padding: const EdgeInsets.all(AppSpacing.regular),
             child: _loading.contains(group!.id)
-                ? const Center(child: CircularProgressIndicator())
+                ? const Center(child: MotionCircularProgressIndicator())
                 : TextButton(onPressed: () => _loadGroup(group.id), child: Text(_failed.contains(group.id) ? '加载失败，点击重试' : '加载该线路')),
           )
         else if (group == null || episodes.isEmpty)
@@ -250,38 +292,39 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: AppThemeTokens.of(context).mutedText),
             ),
           )
+        else if (TvModeScope.isEnabled(context))
+          _TvDetailEpisodes(
+            episodes: visibleEpisodes,
+            groupId: group.id,
+            videoTitle: widget.tvVideoTitle,
+            focusedEpisodeId: _expandedEpisodeId,
+            episodeFocusNode: _expandedEpisodeFocus,
+            onSelected: (episode) => widget.onEpisodeSelected(episode, _catalog),
+          )
         else
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final columns = switch (constraints.maxWidth) {
-                < 360 => 2,
-                < 680 => 3,
-                < 980 => 4,
-                _ => 6,
-              };
-              return GridView.builder(
-                key: ValueKey<String>('source-detail-episode-grid-${group.id}'),
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: visibleEpisodes.length,
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisSpacing: AppSpacing.compact,
-                  crossAxisSpacing: AppSpacing.compact,
-                  childAspectRatio: 2.45,
+          ListView.separated(
+            key: ValueKey<String>('source-detail-episode-list-${group.id}'),
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: visibleEpisodes.length,
+            separatorBuilder: (context, index) => Divider(height: 1, color: AppThemeTokens.of(context).divider),
+            itemBuilder: (context, index) {
+              final episode = visibleEpisodes[index];
+              final tokens = AppThemeTokens.of(context);
+              final theme = Theme.of(context);
+              return MotionListTile(
+                key: ValueKey<String>('source-detail-episode-${group.id}-${episode.id}'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
+                minLeadingWidth: 34,
+                minVerticalPadding: AppSpacing.unit,
+                leading: Text(
+                  '${index + 1}'.padLeft(2, '0'),
+                  style: theme.textTheme.labelMedium?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w600),
                 ),
-                itemBuilder: (context, index) {
-                  final episode = visibleEpisodes[index];
-                  return OutlinedButton(
-                    key: ValueKey<String>('source-detail-episode-${group.id}-${episode.id}'),
-                    onPressed: () => widget.onEpisodeSelected(episode, _catalog),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: Text(episode.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  );
-                },
+                title: Text(episode.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                titleTextStyle: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                trailing: Icon(Icons.play_circle_outline_rounded, color: tokens.accent),
+                onTap: () => widget.onEpisodeSelected(episode, _catalog),
               );
             },
           ),
@@ -290,7 +333,18 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
             padding: const EdgeInsets.only(top: AppSpacing.regular),
             child: OutlinedButton(
               key: const Key('source-detail-load-more-group-episodes'),
-              onPressed: () => setState(() => _visibleEpisodeCount = math.min(_visibleEpisodeCount + _pageSize, episodes.length)),
+              onPressed: () {
+                final nextId = episodes[_visibleEpisodeCount].id;
+                setState(() {
+                  _expandedEpisodeId = nextId;
+                  _visibleEpisodeCount = math.min(_visibleEpisodeCount + _pageSize, episodes.length);
+                });
+                if (TvModeScope.isEnabled(context)) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && _selectedGroupId == group?.id && _expandedEpisodeId == nextId) requestTvFocus(_expandedEpisodeFocus);
+                  });
+                }
+              },
               child: const Text('显示更多选集'),
             ),
           ),
@@ -300,23 +354,42 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
 }
 
 class _DetailGroupTab extends StatelessWidget {
-  const _DetailGroupTab({required this.group, required this.selected, required this.onTap});
+  const _DetailGroupTab({required this.group, required this.selected, required this.onTap, this.videoTab = false});
 
   final PluginMediaGroup group;
   final bool selected;
   final VoidCallback onTap;
+  final bool videoTab;
 
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
     final theme = Theme.of(context);
+    if (TvModeScope.isEnabled(context)) {
+      final count = group.deferred ? '待加载' : '${group.episodes.length}${videoTab ? '集' : ''}';
+      final label = Text('${group.title} · $count', style: theme.textTheme.titleSmall);
+      return TvFocusable(
+        key: ValueKey('source-detail-group-${group.id}'),
+        selected: selected,
+        onPressed: onTap,
+        backgroundColor: videoTab ? Colors.transparent : null,
+        child: videoTab
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: selected ? tokens.accent : Colors.transparent, width: 3)),
+                ),
+                child: Padding(padding: const EdgeInsets.only(bottom: 4), child: label),
+              )
+            : label,
+      );
+    }
     return Semantics(
       button: true,
       selected: selected,
       label: '${group.title}，${group.episodes.length} 集',
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
-        child: Material(
+        child: MotionMaterial(
           key: ValueKey<String>('source-detail-group-${group.id}'),
           color: selected ? tokens.accentSoft : tokens.surface,
           shape: RoundedRectangleBorder(

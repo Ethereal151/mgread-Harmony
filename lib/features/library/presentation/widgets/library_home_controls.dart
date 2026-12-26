@@ -9,6 +9,7 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 
 import 'package:mg_read/app/app_theme.dart';
@@ -63,13 +64,13 @@ class _SectionButton extends StatelessWidget {
       button: true,
       selected: isSelected,
       label: label,
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
           onTap: () => onSelected(section),
           borderRadius: AppRadii.pill,
           child: AnimatedContainer(
-            duration: kThemeAnimationDuration,
+            duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
             height: AppSpacing.sectionControlHeight - AppSpacing.unit,
             constraints: const BoxConstraints(minWidth: 48),
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
@@ -94,7 +95,7 @@ class _SectionButton extends StatelessWidget {
                 Positioned(
                   bottom: 2,
                   child: AnimatedContainer(
-                    duration: kThemeAnimationDuration,
+                    duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
                     width: isSelected ? AppSpacing.comfortable : 0,
                     height: 2,
                     decoration: BoxDecoration(color: tokens.accent, borderRadius: AppRadii.pill),
@@ -177,7 +178,7 @@ class _FilterChip extends StatelessWidget {
       selected: selected,
       label: label,
       key: ValueKey<String>('library-filter-${filter.name}'),
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: Ink(
           height: AppSpacing.sectionControlHeight - AppSpacing.unit,

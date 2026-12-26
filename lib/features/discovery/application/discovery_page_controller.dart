@@ -3,10 +3,14 @@
 /// 职责：
 /// - 维护不可变文档栈、请求世代和逐级返回。
 /// - 为一次文档加载记录唯一诊断终态，并丢弃过期结果。
+/// - 目录刷新失败必须结束被更新取消的加载状态，允许用户重试。
+/// - 分页串行并核对当前游标，重复或过期的列表请求不得取消在途请求。
 ///
 /// 注意：
 /// - 返回或新请求必须先让旧请求失效，不能让旧结果重开子页。
 /// - target 是数据源不透明标识；诊断记录插件 ID 与公开 capability。
+/// - TV 平铺根分类，session 提前准备分类与各组筛选的一跳结果，限并发并在来源变化时取消。
+/// - TV 导航校验独立于前台内容请求；缓存选择优先，后台首页不得覆盖用户内容。
 ///
 library;
 
@@ -21,7 +25,11 @@ import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/features/discovery/application/discovery_page_state.dart';
 import 'package:mg_read/features/discovery/application/discovery_source_selection_store.dart';
 import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'tv_discovery_session.dart';
+import 'tv_discovery_navigation_snapshot.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
+
+part 'discovery_tv_startup.dart';
 
 /// Keeps the first resolved discovery document for the lifetime of the app and
 /// owns cancellation of in-flight category navigation.
@@ -40,14 +48,44 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
   final LinkedHashMap<_DiscoveryDocumentCacheKey, PluginDiscoveryDocumentResult> _documentCache =
       LinkedHashMap<_DiscoveryDocumentCacheKey, PluginDiscoveryDocumentResult>();
   int _latestGeneration = 0;
+  String? _catalogReloadSourceId;
+  int _catalogGeneration = 0;
   int? _pendingCategoryGeneration;
   bool _disposed = false;
   _ActiveDiscoveryLoad? _activeLoad;
   PluginInvocationCancellation? _requestCancellation;
+  bool _readyForTv = false;
+  bool _tvMode = false;
+  TvDiscoverySession? _tvSession;
+  List<_DiscoveryNavigationEntry>? _mobileStack;
+  String? _tvPrimaryTarget;
+  final _tvTabTargets = <String?, String?>{};
+  final _tvStartup = _TvDiscoveryStartup();
+
+  TvDiscoveryNavigation? get tvNavigation => _tvMode ? _tvSession?.navigation : null;
+  String? get tvPrimaryTarget => _tvPrimaryTarget;
+  TvDiscoveryNavigationSnapshot? get tvNavigationSnapshot => _tvMode ? _tvStartup.snapshot : null;
+  int get tvNavigationNotice => _tvStartup.notice;
+  DiscoveryPageState get _startupState => state;
+  void _setStartupState(DiscoveryPageState value) => state = value;
+
+  /// Supplied by the app bridge before initialization, without starting Runtime.
+  void restoreTvNavigation(TvDiscoveryNavigationSnapshot? snapshot) => _tvStartup.snapshot = snapshot;
+
+  /// Leaving source content cancels its pending intent without stopping warming.
+  void cancelPendingTvSelection() {
+    if (_tvStartup.pending != null && state.result == null) _tvPrimaryTarget = null;
+    _tvStartup.pending = null;
+    if (state.status != DiscoveryPageStatus.loadingContent || _activeLoad == null) return;
+    ++_latestGeneration;
+    _cancelActiveRequest();
+    _endActiveLoad(DiagnosticOutcome.cancelled);
+  }
 
   @override
   DiscoveryPageState build() {
-    _gateway = ref.watch(sourceContentGatewayProvider);
+    _readyForTv = true;
+    _gateway = ref.read(sourceContentGatewayProvider);
     _sourceSelectionStore = ref.watch(discoverySourceSelectionStoreProvider);
     _diagnostics = ref.watch(diagnosticsManagerProvider);
     ref.listen(pluginRuntimeCatalogChangeProvider, (_, next) {
@@ -55,6 +93,8 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
     });
     ref.onDispose(() {
       _disposed = true;
+      _stopTvHome();
+      _tvSession?.dispose();
       _cancelActiveRequest();
       _endActiveLoad(DiagnosticOutcome.cancelled);
     });
@@ -64,19 +104,21 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
   }
 
   Future<void> _applyCatalogChange(PluginRuntimeCatalogChange change) async {
-    if (state.status == DiscoveryPageStatus.loadingSources) {
-      // A catalog refresh can arrive while the first source request is still
-      // in flight (for example immediately after an import). Restart that
-      // request against the new provider generation; otherwise the controller
-      // can retain the loading state after the stale request is invalidated.
-      ref.invalidate(availablePluginSourcesProvider);
-      await _initialize(++_latestGeneration);
-      return;
-    }
-    final selected = state.selectedSourceId;
-    final affectsSelected = selected != null && change.affects(selected);
-    final generation = affectsSelected ? ++_latestGeneration : null;
+    final stateBeforeCatalog = state;
+    final catalogGeneration = ++_catalogGeneration;
+    final selected = state.selectedSourceId ?? (_tvMode ? _tvStartup.snapshot?.sourceId : null);
+    final affectsSelected = selected != null && (change.affects(selected) || _catalogReloadSourceId == selected);
+    final generation = affectsSelected ? ++_latestGeneration : _latestGeneration;
     if (affectsSelected) {
+      _stopTvHome(clearPending: false);
+      _tvSession?.dispose();
+      _tvSession = null;
+      _mobileStack = null;
+      if (!_tvMode) {
+        _tvTabTargets.clear();
+        _tvPrimaryTarget = null;
+      }
+      _catalogReloadSourceId = selected;
       _invalidateSourceCache(selected);
       _cancelActiveRequest();
       _endActiveLoad(DiagnosticOutcome.cancelled);
@@ -88,8 +130,11 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
       await Future<void>.value();
       ref.invalidate(availablePluginSourcesProvider);
       final sources = await ref.read(availablePluginSourcesProvider.future);
-      if (_disposed || (generation != null && !_isCurrent(generation))) return;
+      if (!_isCurrent(generation) || catalogGeneration != _catalogGeneration) return;
+      _gateway = ref.read(sourceContentGatewayProvider);
       if (sources.isEmpty) {
+        _stopTvHome(clearSnapshot: true);
+        _catalogReloadSourceId = null;
         ++_latestGeneration;
         _stack.clear();
         state = DiscoveryPageState.noSources();
@@ -97,42 +142,54 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
       }
       if (selected == null || !sources.any((source) => source.id == selected)) {
         final saved = await _loadSavedSourceId();
-        if (_disposed || (generation != null && !_isCurrent(generation))) return;
+        if (!_isCurrent(generation) || catalogGeneration != _catalogGeneration) return;
         final fallback = sources.any((source) => source.id == saved) ? saved! : sources.first.id;
         await _saveSelectedSource(fallback);
+        if (!_isCurrent(generation) || catalogGeneration != _catalogGeneration) return;
         _stack.clear();
-        await _loadDocument(pluginId: fallback, target: null, sources: sources, resetStack: true);
+        if (_tvMode) _stopTvHome(clearSnapshot: true);
+        _catalogReloadSourceId = null;
+        await _loadSourceHome(fallback, sources);
         return;
       }
       if (affectsSelected) {
-        _stack.clear();
-        await _loadDocument(pluginId: selected, target: null, sources: sources, resetStack: true);
+        _catalogReloadSourceId = null;
+        if (!_tvMode) _stack.clear();
+        await _loadSourceHome(selected, sources);
         return;
       }
       state = state.withSources(sources);
     } on Object catch (error) {
-      if (!_disposed && state.status == DiscoveryPageStatus.loadingSources) {
-        state = DiscoveryPageState.failure(
-          sources: const <PluginSourceDescriptor>[],
-          selectedSourceId: null,
-          error: AppError.fromUnknown(error),
-          canNavigateBack: false,
-          navigationDepth: 0,
-          target: null,
-          previousResult: null,
-        );
+      if (_disposed ||
+          (!_tvMode && !identical(state, stateBeforeCatalog)) ||
+          ref.read(pluginRuntimeCatalogChangeProvider).revision != change.revision) {
+        return;
       }
-      // A loaded document remains usable. Runtime diagnostics and the normal
-      // source provider surface the later explicit retry failure.
+      if (!affectsSelected && selected != null) return;
+      _pendingCategoryGeneration = null;
+      _catalogReloadSourceId = null;
+      state = DiscoveryPageState.failure(
+        sources: state.sources,
+        selectedSourceId: selected,
+        error: AppError.fromUnknown(error),
+        canNavigateBack: state.canNavigateBack,
+        navigationDepth: state.navigationDepth,
+        target: state.target,
+        previousResult: state.result ?? state.previousResult,
+        retainedParents: state.retainedParents,
+      );
     }
   }
 
   Future<void> retry() {
+    if (state.error != null) ref.invalidate(pluginRuntimeConnectionProvider);
     if (state.sources.isEmpty) {
+      ref.invalidate(pluginRuntimeConnectionProvider);
       ref.invalidate(availablePluginSourcesProvider);
       return _initialize(++_latestGeneration);
     }
     final selected = state.selectedSourceId ?? state.sources.first.id;
+    if (_tvMode && _tvSession == null) return _loadTvHome(selected, state.sources);
     return _loadDocument(
       pluginId: selected,
       target: state.target ?? _stack.lastOrNull?.target,
@@ -143,22 +200,173 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
   Future<void> refresh() {
     final entry = _stack.lastOrNull;
     final pluginId = state.selectedSourceId;
+    if (_tvMode && pluginId != null && state.target == null) return _loadTvHome(pluginId, state.sources);
+    if (_tvMode && state.status == DiscoveryPageStatus.failure && state.target != entry?.target) return retry();
     if (entry == null || pluginId == null) return retry();
     return _loadDocument(pluginId: pluginId, target: entry.target, replaceCurrent: true);
   }
 
   Future<void> selectSource(String pluginId) async {
     if (!state.sources.any((source) => source.id == pluginId)) return;
+    _stopTvHome(clearSnapshot: true);
+    _tvSession?.dispose();
+    _tvSession = null;
+    _mobileStack = null;
+    _tvTabTargets.clear();
+    _tvPrimaryTarget = null;
+    final generation = ++_latestGeneration;
+    _cancelActiveRequest();
     await _saveSelectedSource(pluginId);
-    await _recordSourceUse(pluginId);
+    if (!_isCurrent(generation)) return;
     _stack.clear();
-    await _loadDocument(pluginId: pluginId, target: null, resetStack: true);
+    await _loadSourceHome(pluginId, state.sources);
   }
 
   Future<void> selectTab(String target) {
     final pluginId = state.selectedSourceId;
     if (pluginId == null) return Future<void>.value();
     return _loadDocument(pluginId: pluginId, target: target, replaceCurrent: true);
+  }
+
+  /// Called by the destination lifecycle, never during widget build.
+  void configureTvMode(bool enabled) {
+    if (!_readyForTv || _disposed || _tvMode == enabled) return;
+    _tvMode = enabled;
+    if (!enabled) {
+      _stopTvHome(clearSnapshot: true);
+      final home = _tvSession?.navigation.home;
+      if (_tvSession != null || _mobileStack?.isNotEmpty == true) {
+        ++_latestGeneration;
+        _cancelActiveRequest();
+        _endActiveLoad(DiagnosticOutcome.cancelled);
+        _pendingCategoryGeneration = null;
+      }
+      _tvSession?.dispose();
+      _tvSession = null;
+      _tvTabTargets.clear();
+      _tvPrimaryTarget = null;
+      final mobile = _mobileStack;
+      _mobileStack = null;
+      if (mobile != null && mobile.isNotEmpty && mobile.last.document.pluginId == state.selectedSourceId) {
+        _stack
+          ..clear()
+          ..addAll(mobile);
+        _publish(_stack.last.document);
+        return;
+      } else if (home != null) {
+        _commitDocument(target: null, document: home, push: false, replaceCurrent: false, resetStack: true);
+        _publish(home);
+        return;
+      } else if (state.selectedSourceId case final pluginId?) {
+        unawaited(_loadDocument(pluginId: pluginId, target: null, resetStack: true));
+        return;
+      }
+    } else {
+      _mobileStack = List.of(_stack);
+      final pluginId = state.selectedSourceId;
+      final root = _stack.firstOrNull;
+      final home = root != null && root.target == null && root.document.pluginId == pluginId
+          ? root.document
+          : pluginId == null
+          ? null
+          : _readCachedDocument(pluginId, null);
+      if (home == null && pluginId != null) {
+        ++_latestGeneration;
+        _cancelActiveRequest();
+        _endActiveLoad(DiagnosticOutcome.cancelled);
+        unawaited(_loadTvHome(pluginId, state.sources));
+        return;
+      }
+      if (home != null) _prepareTvHome(home);
+      if (home != null && (state.navigationDepth > 0 || !_tvSession!.contains(state.target))) {
+        unawaited(selectTvTab(null));
+        return;
+      }
+    }
+    state = state.withSources(state.sources);
+  }
+
+  Future<void> selectTvTab(String? primaryTarget) {
+    final session = _tvSession;
+    final pluginId = state.selectedSourceId;
+    if (session == null || _tvStartup.loading) {
+      final snapshot = _tvStartup.snapshot;
+      if (!_tvMode || snapshot == null || !snapshot.contains(primaryTarget)) return Future.value();
+      _tvStartup.pending = _TvDiscoverySelection(snapshot.sourceId, primaryTarget);
+      _tvPrimaryTarget = primaryTarget;
+      if (pluginId == snapshot.sourceId && (state.result == null || state.target != primaryTarget)) {
+        if (_activeLoad != null) {
+          ++_latestGeneration;
+          _cancelActiveRequest();
+          _endActiveLoad(DiagnosticOutcome.cancelled);
+        }
+        state = DiscoveryPageState.loadingContent(
+          sources: state.sources,
+          selectedSourceId: pluginId!,
+          canNavigateBack: false,
+          navigationDepth: 0,
+          target: primaryTarget,
+        );
+      } else {
+        state = state.withSources(state.sources);
+      }
+      return Future.value();
+    }
+    if (pluginId == null || !session.contains(primaryTarget)) return Future.value();
+    _tvStartup.pending = null;
+    _tvPrimaryTarget = primaryTarget;
+    final target = _tvTabTargets[primaryTarget] ?? primaryTarget;
+    return _selectTvDocument(pluginId, target);
+  }
+
+  Future<void> selectTvFilter(String target) {
+    final pluginId = state.selectedSourceId;
+    if (!_tvMode || _tvSession == null || pluginId == null) return Future.value();
+    _tvTabTargets[_tvPrimaryTarget] = target;
+    return _selectTvDocument(pluginId, target);
+  }
+
+  Future<void> resetTvFilters() {
+    final target = _tvPrimaryTarget;
+    if (target == null) return Future.value();
+    _tvTabTargets.remove(target);
+    return selectTvTab(target);
+  }
+
+  Future<void> _selectTvDocument(String pluginId, String? target) {
+    if (state.target == target && state.navigationDepth == 0 && state.error == null && state.result != null) return Future.value();
+    final cached = _tvSession!.read(target);
+    if (cached == null) return _loadDocument(pluginId: pluginId, target: target, resetStack: true);
+    ++_latestGeneration;
+    _cancelActiveRequest();
+    _endActiveLoad(DiagnosticOutcome.cancelled);
+    _pendingCategoryGeneration = null;
+    _commitDocument(target: target, document: cached, push: false, replaceCurrent: false, resetStack: true);
+    _publish(cached);
+    return Future.value();
+  }
+
+  void _prepareTvHome(PluginDiscoveryDocumentResult home) {
+    final source = state.sources.where((source) => source.id == home.pluginId).firstOrNull;
+    if (source != null) {
+      final next = TvDiscoveryNavigationSnapshot(
+        sourceId: home.pluginId,
+        pluginVersion: source.pluginVersion,
+        tabs: TvDiscoveryNavigation(home).tabs,
+      );
+      final previous = _tvStartup.snapshot;
+      if (previous == null || previous.pluginVersion != next.pluginVersion || !previous.sameNavigation(next)) _tvStartup.snapshot = next;
+    }
+    if (identical(_tvSession?.navigation.home, home)) return;
+    final existing = _tvSession;
+    if (existing != null &&
+        existing.navigation.home.pluginId == home.pluginId &&
+        TvDiscoveryNavigationSnapshot.sameTabs(existing.navigation.tabs, TvDiscoveryNavigation(home).tabs)) {
+      existing.updateHome(home);
+      return;
+    }
+    _tvSession?.dispose();
+    _tvSession = TvDiscoverySession(home: home, gateway: _gateway)..prefetch();
   }
 
   Future<void> openCategory(String target) {
@@ -196,10 +404,20 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
   }
 
   Future<void> loadMore(PluginDiscoveryContentCollectionComponent collection) async {
+    if (state.loadingCollectionId != null || state.status == DiscoveryPageStatus.loadingContent) return;
+    final refreshing = _activeLoad;
+    if (refreshing != null) {
+      final generation = _latestGeneration;
+      await refreshing.finished.future;
+      if (_isCurrent(generation)) await loadMore(collection);
+      return;
+    }
     final continuation = collection.continuation;
     final pluginId = state.selectedSourceId;
     final entry = _stack.lastOrNull;
     if (continuation == null || pluginId == null || entry == null) return;
+    final current = _findCollection(entry.document.document.components, collection.id)?.continuation;
+    if (current?.target != continuation.target || current?.cursor != continuation.cursor) return;
     final generation = ++_latestGeneration;
     final cancellation = _replaceRequestCancellation();
     _endActiveLoad(DiagnosticOutcome.cancelled);
@@ -210,9 +428,8 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
         cancellation,
         () => _gateway.discover(pluginId: pluginId, target: continuation.target, cursor: continuation.cursor, collectionId: collection.id),
       );
-      if (!_isCurrent(generation) || result is! PluginDiscoveryAppendResult) {
-        return;
-      }
+      if (!_isCurrent(generation)) return;
+      if (result is! PluginDiscoveryAppendResult) throw StateError('Source returned a non-append discovery page.');
       if (result.collectionId != collection.id) {
         throw StateError('Source appended a different discovery collection.');
       }
@@ -231,18 +448,25 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
   }
 
   Future<void> _initialize(int generation) async {
+    if (_tvMode) _stopTvHome(clearPending: false);
     state = DiscoveryPageState.loadingSources();
     try {
       final sources = await ref.read(availablePluginSourcesProvider.future);
       if (!_isCurrent(generation)) return;
       if (sources.isEmpty) {
+        _stopTvHome(clearSnapshot: true);
         state = DiscoveryPageState.noSources();
         return;
       }
-      final savedSourceId = await _loadSavedSourceId();
+      final savedSourceId = await _loadSavedSourceId() ?? (_tvMode ? _tvStartup.snapshot?.sourceId : null);
       if (!_isCurrent(generation)) return;
       final selectedSourceId = sources.any((source) => source.id == savedSourceId) ? savedSourceId! : sources.first.id;
-      await _loadDocument(pluginId: selectedSourceId, target: null, sources: sources, generation: generation, resetStack: true);
+      if (_tvMode && savedSourceId != selectedSourceId) {
+        await _saveSelectedSource(selectedSourceId);
+        if (!_isCurrent(generation)) return;
+      }
+      if (_tvMode && _tvStartup.snapshot?.sourceId != selectedSourceId) _stopTvHome(clearSnapshot: true);
+      await _loadSourceHome(selectedSourceId, sources, generation: generation);
     } on Object catch (error) {
       if (!_isCurrent(generation)) return;
       state = DiscoveryPageState.failure(
@@ -276,14 +500,6 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
     }
   }
 
-  Future<void> _recordSourceUse(String sourceId) async {
-    try {
-      await _sourceSelectionStore.recordUse(sourceId);
-    } on Object {
-      // Keep the source selection usable if recency persistence is unavailable.
-    }
-  }
-
   Future<void> _loadDocument({
     required String pluginId,
     required String? target,
@@ -298,7 +514,8 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
     _endActiveLoad(DiagnosticOutcome.cancelled);
     final availableSources = sources ?? state.sources;
     final parent = _stack.lastOrNull;
-    final cachedDocument = _readCachedDocument(pluginId, target);
+    final currentDocument = !push && parent?.target == target && parent?.document.pluginId == pluginId ? parent?.document : null;
+    final cachedDocument = currentDocument ?? _readCachedDocument(pluginId, target);
     final hasCachedDocument = cachedDocument != null;
     final navigationDepth = resetStack || _stack.isEmpty
         ? 0
@@ -347,7 +564,10 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
       );
     }
     try {
-      final result = await runCancellableSourceRequest(_gateway, cancellation, () => _gateway.discover(pluginId: pluginId, target: target));
+      final session = _tvMode ? _tvSession : null;
+      final result = session != null && target != null && (session.contains(target) || !push)
+          ? await session.load(target, refresh: true)
+          : await runCancellableSourceRequest(_gateway, cancellation, () => _gateway.discover(pluginId: pluginId, target: target));
       if (!_isCurrent(requestGeneration) || result is! PluginDiscoveryDocumentResult) {
         _clearPendingCategory(requestGeneration);
         _endLoad(load, DiagnosticOutcome.cancelled);
@@ -372,8 +592,11 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
       _clearPendingCategory(requestGeneration);
       final appError = AppError.fromUnknown(error);
       final current = _stack.lastOrNull;
-      if ((hasCachedDocument || !push) && current != null && state.selectedSourceId == pluginId) {
+      final uncachedTvTab =
+          _tvMode && (_tvSession?.contains(target) == true || resetStack) && !hasCachedDocument && current?.target != target;
+      if (!uncachedTvTab && (hasCachedDocument || !push) && current != null && state.selectedSourceId == pluginId) {
         _publish(current.document);
+        state = state.withRefreshError(appError);
         _endLoad(load, _outcomeFor(appError), error: appError, stackTrace: stackTrace);
         return;
       }
@@ -424,6 +647,7 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
   }
 
   void _cacheDocument(String pluginId, String? target, PluginDiscoveryDocumentResult document) {
+    if (_tvSession?.navigation.home.pluginId == pluginId) _tvSession?.update(target, document);
     final key = _DiscoveryDocumentCacheKey(pluginId, target);
     _documentCache.remove(key);
     _documentCache[key] = document;
@@ -456,6 +680,8 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
     String? selectedSourceId,
     String? loadingCollectionId,
   }) {
+    if (_tvMode && _stack.lastOrNull?.target == null) _prepareTvHome(result);
+    if (_tvMode) _tvSession?.prefetchFilters(result);
     state = DiscoveryPageState.resolved(
       sources: sources ?? state.sources,
       selectedSourceId: selectedSourceId ?? state.selectedSourceId!,
@@ -485,6 +711,7 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
 
   void _endLoad(_ActiveDiscoveryLoad load, DiagnosticOutcome outcome, {int? itemCount, AppError? error, StackTrace? stackTrace}) {
     if (identical(_activeLoad, load)) _activeLoad = null;
+    if (!load.finished.isCompleted) load.finished.complete();
     if (load.span.isEnded) return;
     final fields = load.span.definition.fields;
     final attributes = DiagnosticObjectValue(<String, DiagnosticValue>{
@@ -526,7 +753,7 @@ DiagnosticOutcome _outcomeFor(AppError error) => switch (error.code) {
 };
 
 final class _ActiveDiscoveryLoad {
-  const _ActiveDiscoveryLoad({
+  _ActiveDiscoveryLoad({
     required this.span,
     required this.pluginId,
     required this.capability,
@@ -535,6 +762,7 @@ final class _ActiveDiscoveryLoad {
   });
 
   final DiagnosticSpanHandle span;
+  final finished = Completer<void>();
   final String pluginId;
   final String capability;
   final int requestGeneration;
@@ -578,6 +806,19 @@ int _componentItemCount(PluginDiscoveryComponent component) => switch (component
   PluginDiscoveryGroupComponent(:final children) => children.fold<int>(0, (count, child) => count + _componentItemCount(child)),
   _ => 0,
 };
+
+PluginDiscoveryContentCollectionComponent? _findCollection(Iterable<PluginDiscoveryComponent> components, String id) {
+  for (final component in components) {
+    if (component is PluginDiscoveryContentCollectionComponent && component.id == id) return component;
+    final children = switch (component) {
+      PluginDiscoverySectionComponent(:final children) || PluginDiscoveryGroupComponent(:final children) => children,
+      _ => const <PluginDiscoveryComponent>[],
+    };
+    final found = children.isEmpty ? null : _findCollection(children, id);
+    if (found != null) return found;
+  }
+  return null;
+}
 
 PluginDiscoveryDocumentResult _appendCollection(PluginDiscoveryDocumentResult result, PluginDiscoveryAppendResult append) =>
     PluginDiscoveryDocumentResult(

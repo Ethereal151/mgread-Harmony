@@ -1,37 +1,144 @@
 /// Selection and result dialogs for importing a Node source collection.
+/// TV selection owns one scrollable list and a persistent confirmation footer.
+/// This sheet owns transient type/R18 filters; only visible items are selectable.
+/// Online R18 and unclassified legacy entries stay hidden until explicitly enabled.
+/// Mobile headings scroll with filters on short screens; confirmation stays fixed.
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
-import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
+import 'package:flutter/services.dart';
 
 import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/plugins/application/source_collection_import.dart';
+import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
+import 'source_management_tv.dart';
 
+part 'source_collection_import_tv.dart';
+part 'source_collection_report_tv.dart';
 part 'source_collection_filters.dart';
 
 Future<SourceCollectionSelection?> showSourceCollectionImportSheet(
   BuildContext context,
   List<SourceCollectionCandidate> candidates, {
   bool onlineRepository = false,
-}) => showModalBottomSheet<SourceCollectionSelection>(
+}) => showSourceManagementSheet<SourceCollectionSelection>(
   context: context,
-  isScrollControlled: true,
-  showDragHandle: true,
   builder: (_) => _SourceCollectionSelector(candidates: candidates, onlineRepository: onlineRepository),
 );
+
+Future<bool> showSourceUpdatesConfirmationDialog(BuildContext context, List<SourceCollectionCandidate> updates) async {
+  if (updates.isEmpty) return false;
+  final confirmed = await showSourceManagementDialog<bool>(
+    context: context,
+    builder: (dialogContext) => TvModeScope.isEnabled(context)
+        ? _TvSourceCollectionReview(
+            title: '发现 ${updates.length} 个数据源更新',
+            summary: '${updates.length} 项待更新',
+            message: '确认后覆盖已安装版本。',
+            icon: Icons.system_update_alt,
+            rows: [
+              for (final item in updates)
+                (item.plugin.name, 'v${_displayVersion(item.plan.receiverVersion ?? '--')} → v${_displayVersion(item.plugin.version)}'),
+            ],
+            actions: [
+              TvFocusable(autofocus: true, onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('暂不更新')),
+              TvFocusable(
+                key: const Key('source-updates-confirm-overwrite'),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('确认覆盖更新'),
+              ),
+            ],
+          )
+        : SourceManagementDialog(
+            title: Text('发现 ${updates.length} 个数据源更新'),
+            content: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.55),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const Text('确认后将覆盖已安装版本并更新数据源。'),
+                    const SizedBox(height: AppSpacing.compact),
+                    for (final update in updates)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
+                        child: SourceManagementInfo(
+                          child: Text(
+                            '${update.plugin.name}  v${_displayVersion(update.plan.receiverVersion ?? '--')} → v${_displayVersion(update.plugin.version)}',
+                            style: Theme.of(dialogContext).textTheme.bodyMedium,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: <Widget>[
+              TextButton(
+                autofocus: TvModeScope.isEnabled(context),
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('暂不更新'),
+              ),
+              FilledButton(
+                key: const Key('source-updates-confirm-overwrite'),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('确认覆盖更新'),
+              ),
+            ],
+          ),
+  );
+  return confirmed == true;
+}
 
 Future<void> showSourceCollectionImportResults(
   BuildContext context,
   List<PluginTransferImportResult> results,
   List<SourceCollectionCandidate> candidates, {
   bool onlineRepository = false,
-}) => showDialog<void>(
+  bool updating = false,
+  Set<String> pendingPluginIds = const {},
+}) => showSourceManagementDialog<void>(
   context: context,
   builder: (dialogContext) {
     final failed = results.where((item) => item.status == PluginTransferImportStatus.failed).length;
     final names = <String, String>{for (final item in candidates) item.plugin.id: item.plugin.name};
-    return AlertDialog(
-      title: Text(onlineRepository ? (failed == 0 ? '在线数据源安装完成' : '在线数据源安装部分失败') : (failed == 0 ? '合集导入完成' : '合集导入部分失败')),
+    final title = switch ((onlineRepository, updating, failed == 0)) {
+      (true, true, true) => '数据源更新完成',
+      (true, true, false) => '数据源更新部分失败',
+      (true, false, true) => '在线数据源安装完成',
+      (true, false, false) => '在线数据源安装部分失败',
+      (false, _, true) => '合集导入完成',
+      (false, _, false) => '合集导入部分失败',
+    };
+    if (TvModeScope.isEnabled(context)) {
+      return _TvSourceCollectionReview(
+        title: title,
+        summary: '成功 ${results.length - failed} 项\n失败 $failed 项',
+        message: pendingPluginIds.isEmpty ? '完成后可返回数据源列表。' : '部分更新已保存，重启后生效。',
+        icon: failed == 0 ? Icons.check_circle_outline : Icons.error_outline,
+        rows: [
+          for (final result in results)
+            (
+              names[result.pluginId] ?? result.pluginId,
+              'v${_displayVersion(result.version)} · ${result.status == PluginTransferImportStatus.installed ? (updating ? '已更新' : '已安装') : '失败或已隔离'}',
+            ),
+        ],
+        actions: [
+          TvFocusable(
+            autofocus: true,
+            key: const Key('tv-source-import-result-close'),
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      );
+    }
+    return SourceManagementDialog(
+      title: Text(title),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 360),
         child: SingleChildScrollView(
@@ -40,19 +147,24 @@ Future<void> showSourceCollectionImportResults(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Text('成功 ${results.length - failed} 项，失败 $failed 项。'),
+              if (pendingPluginIds.isNotEmpty) const Text('部分数据源已保存更新，重启后生效。'),
               const SizedBox(height: AppSpacing.compact),
               for (final result in results)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
-                  child: Text(
-                    '${result.status == PluginTransferImportStatus.installed ? '✓' : '×'}  ${names[result.pluginId] ?? result.pluginId}  v${_displayVersion(result.version)}  ${result.status == PluginTransferImportStatus.installed ? '已安装' : '安装失败或已隔离'}',
+                  child: SourceManagementInfo(
+                    child: Text(
+                      '${result.status == PluginTransferImportStatus.installed ? '✓' : '×'}  ${names[result.pluginId] ?? result.pluginId}  v${_displayVersion(result.version)}  ${result.status == PluginTransferImportStatus.installed ? (updating ? '已更新' : '已安装') : (updating ? '更新失败或已隔离' : '安装失败或已隔离')}',
+                    ),
                   ),
                 ),
             ],
           ),
         ),
       ),
-      actions: <Widget>[TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('知道了'))],
+      actions: <Widget>[
+        TextButton(autofocus: TvModeScope.isEnabled(context), onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('知道了')),
+      ],
     );
   },
 );
@@ -107,6 +219,18 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
       showR18: _showR18,
       onR18Changed: (value) => _changeFilters(showR18: value),
     );
+    if (TvModeScope.isEnabled(context)) {
+      return _TvSourceCollectionSelector(
+        candidates: visibleCandidates,
+        online: widget.onlineRepository,
+        filters: filters,
+        selected: _selectedIds,
+        onToggle: (id) => setState(() => _selectedIds.contains(id) ? _selectedIds.remove(id) : _selectedIds.add(id)),
+        onSelectAll: _importableIds.isEmpty ? null : () => setState(() => _selectedIds.addAll(_importableIds)),
+        onClear: _selectedIds.isEmpty ? null : () => setState(_selectedIds.clear),
+        onSubmit: _selectedIds.isEmpty ? null : () => Navigator.of(context).pop(sourceCollectionSelection(visibleCandidates, _selectedIds)),
+      );
+    }
     final selectedInstalled = widget.candidates
         .where((item) => item.requiresOverwriteChoice && _selectedIds.contains(item.plugin.id))
         .length;
@@ -188,7 +312,7 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
                     return Container(
                       key: Key('source-collection-card-${plugin.id}'),
                       margin: const EdgeInsets.only(bottom: AppSpacing.compact),
-                      child: Material(
+                      child: MotionMaterial(
                         color: checked
                             ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.28)
                             : AppThemeTokens.of(context).mutedSurface.withValues(alpha: 0.55),
@@ -201,7 +325,7 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
                           ),
                         ),
                         clipBehavior: Clip.antiAlias,
-                        child: CheckboxListTile(
+                        child: MotionCheckboxListTile(
                           key: Key('source-collection-${plugin.id}'),
                           value: checked,
                           onChanged: enabled
@@ -258,7 +382,7 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
                               try {
                                 Navigator.of(context).pop(sourceCollectionSelection(visibleCandidates, _selectedIds));
                               } on SourceCollectionImportException catch (error) {
-                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+                                ScaffoldMessenger.of(context).showMotionSnackBar(context, SnackBar(content: Text(error.message)));
                               }
                             },
                       child: Text('导入 ${_selectedIds.length} 项'),

@@ -12,6 +12,7 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -23,6 +24,7 @@ import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/lan_sync/application/app_transfer_controller.dart';
 import 'package:mg_read/features/lan_sync/application/device_sync_controller.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_controller.dart';
+import 'package:mg_read/features/lan_sync/application/lan_sync_preference.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 import 'package:mg_read/features/lan_sync/domain/lan_sync_models.dart';
 import 'package:mg_read/features/lan_sync/domain/app_transfer_qr_payload.dart';
@@ -31,6 +33,10 @@ import 'package:mg_read/features/lan_sync/domain/lan_sync_qr_payload.dart';
 import 'package:mg_read/features/lan_sync/domain/paired_device_models.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/app_secondary_page_chrome.dart';
+
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
 import 'lan_sync_qr_scanner_page.dart';
 import 'lan_sync_qr_code.dart';
@@ -70,19 +76,66 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
     if (mounted) widget.onBackRequested();
   }
 
+  Future<void> _setSyncEnabled(bool enabled) async {
+    try {
+      await ref.read(lanSyncEnabledProvider.notifier).setEnabled(enabled);
+    } on Exception {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法保存局域网同步设置')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(lanSyncControllerProvider);
     final appState = ref.watch(appTransferControllerProvider);
     final deviceState = ref.watch(deviceSyncControllerProvider);
+    final syncEnabled = ref.watch(lanSyncEnabledProvider);
     final tokens = AppThemeTokens.of(context);
     final canSendApp = !platformCapabilities.isOhos;
+    final devices = <Widget>[
+      LanSyncOverviewCard(enabled: syncEnabled, onChanged: (value) => unawaited(_setSyncEnabled(value))),
+      if (syncEnabled) ...<Widget>[
+        const SizedBox(height: AppSpacing.section),
+        _DeviceSyncCard(
+          state: deviceState,
+          onAddDevice: _showAddDeviceSheet,
+          onManage: _manageDevice,
+          onSync: (deviceId, operation) =>
+              unawaited(ref.read(deviceSyncControllerProvider.notifier).syncNow(deviceId, operation: operation)),
+          onAppUpdate: (deviceId, force) => unawaited(_confirmPairedAppUpdate(deviceId, force)),
+          onShowAll: _showAllDevicesSheet,
+        ),
+      ],
+    ];
+    final transfers = <Widget>[
+      _CapabilityCard(
+        key: const Key('lan-sync-send-app'),
+        icon: Icons.mobile_friendly_rounded,
+        title: '发送 App',
+        description: canSendApp ? '将当前 App 安装包发送给局域网中的其他设备' : '鸿蒙普通应用无法读取自身安装 HAP，请从电脑或安卓设备发送',
+        actionLabel: '发送 App',
+        onTap: canSendApp && !appState.active ? _showAppTransferSheet : null,
+      ),
+      if (syncEnabled) ...<Widget>[
+        const SizedBox(height: AppSpacing.regular),
+        _CapabilityCard(
+          key: const Key('lan-sync-temporary-transfer'),
+          icon: Icons.send_to_mobile_rounded,
+          title: '临时发送',
+          description: '发送一次书架和插件数据，不建立长期同步关系',
+          actionLabel: '发送数据',
+          onTap: state.busy ? null : _showTemporarySendSheet,
+        ),
+        const SizedBox(height: AppSpacing.section),
+        const LanSyncTipsCard(),
+      ],
+    ];
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) unawaited(_back());
       },
-      child: Scaffold(
+      child: MotionScaffold(
         body: DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -104,53 +157,42 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
                       AppSecondaryPageIconButton(
                         key: const Key('lan-sync-scan'),
                         label: '扫码',
-                        icon: Icons.qr_code_scanner_rounded,
+                        icon: Icons.crop_free_rounded,
                         onPressed: () => unawaited(_scanAndRoute()),
                       ),
                     ],
                   ),
                   Expanded(
-                    child: ListView(
-                      key: const Key('lan-sync-content'),
-                      padding: const EdgeInsets.fromLTRB(
-                        AppDetailMetrics.horizontalPadding,
-                        AppSpacing.compact,
-                        AppDetailMetrics.horizontalPadding,
-                        AppSpacing.page,
-                      ),
-                      children: <Widget>[
-                        LanSyncOverviewCard(networkReady: deviceState.started),
-                        const SizedBox(height: AppSpacing.section),
-                        _DeviceSyncCard(
-                          state: deviceState,
-                          onAddDevice: _showAddDeviceSheet,
-                          onManage: _manageDevice,
-                          onSync: (deviceId, operation) =>
-                              unawaited(ref.read(deviceSyncControllerProvider.notifier).syncNow(deviceId, operation: operation)),
-                          onAppUpdate: (deviceId, force) => unawaited(_confirmPairedAppUpdate(deviceId, force)),
-                          onShowAll: _showAllDevicesSheet,
-                        ),
-                        const SizedBox(height: AppSpacing.section),
-                        _CapabilityCard(
-                          key: const Key('lan-sync-send-app'),
-                          icon: Icons.mobile_friendly_rounded,
-                          title: '发送 App',
-                          description: canSendApp ? '将当前 App 安装包发送给局域网中的其他设备' : '鸿蒙普通应用无法读取自身安装 HAP，请从电脑或安卓设备发送',
-                          actionLabel: '发送 App',
-                          onTap: canSendApp && !appState.active ? _showAppTransferSheet : null,
-                        ),
-                        const SizedBox(height: AppSpacing.regular),
-                        _CapabilityCard(
-                          key: const Key('lan-sync-temporary-transfer'),
-                          icon: Icons.send_to_mobile_rounded,
-                          title: '临时发送',
-                          description: '发送一次书架和插件数据，不建立长期同步关系',
-                          actionLabel: '发送数据',
-                          onTap: state.busy ? null : _showTemporarySendSheet,
-                        ),
-                        const SizedBox(height: AppSpacing.section),
-                        const LanSyncTipsCard(),
-                      ],
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final wide =
+                            TvModeScope.isEnabled(context) && constraints.maxWidth >= 760 * MediaQuery.textScalerOf(context).scale(1);
+                        return ListView(
+                          key: const Key('lan-sync-content'),
+                          padding: const EdgeInsets.fromLTRB(
+                            AppDetailMetrics.horizontalPadding,
+                            AppSpacing.compact,
+                            AppDetailMetrics.horizontalPadding,
+                            AppSpacing.page,
+                          ),
+                          children: <Widget>[
+                            if (wide)
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(flex: 3, child: Column(children: devices)),
+                                  const SizedBox(width: AppSpacing.section),
+                                  Expanded(flex: 2, child: Column(children: transfers)),
+                                ],
+                              )
+                            else ...[
+                              ...devices,
+                              const SizedBox(height: AppSpacing.section),
+                              ...transfers,
+                            ],
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ],
@@ -159,6 +201,35 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
           ),
         ),
       ),
+    );
+  }
+
+  Future<void> _showPanel(WidgetBuilder builder) {
+    if (TvModeScope.isEnabled(context)) {
+      return showDialog<void>(
+        context: context,
+        animationStyle: AppMotion.overlayStyle(context),
+        builder: motionOverlayBuilder(
+          context,
+          (context) => MotionDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
+            child: TvFocusRegion(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: Padding(padding: const EdgeInsets.all(16), child: builder(context)),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      enableDrag: !motionDisabled(context),
+      sheetAnimationStyle: AppMotion.overlayStyle(context),
+      builder: motionOverlayBuilder(context, builder),
     );
   }
 
@@ -207,11 +278,18 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
           onSelectAll: (selected) => ref.read(lanSyncControllerProvider.notifier).chooseAllContent(selected),
           onSelectAllShelfItems: (selected) => ref.read(lanSyncControllerProvider.notifier).chooseAllShelfItems(selected),
           onSelectAllPlugins: (selected) => ref.read(lanSyncControllerProvider.notifier).chooseAllPlugins(selected),
+          onSelectAllLocalDocuments: (selected) => ref.read(lanSyncControllerProvider.notifier).chooseAllLocalDocuments(selected),
           onPluginChanged: (pluginId, selected) => ref.read(lanSyncControllerProvider.notifier).choosePlugin(pluginId, selected),
           onShelfItemChanged: (identity, selected) => ref.read(lanSyncControllerProvider.notifier).chooseShelfItem(identity, selected),
+          onLocalDocumentChanged: (id, selected) => ref.read(lanSyncControllerProvider.notifier).chooseLocalDocument(id, selected),
         ),
         const SizedBox(height: AppSpacing.regular),
         for (final conflict in state.preview!.conflicts) _ConflictCard(conflict: conflict),
+        for (final conflict in state.preview!.localDocumentConflicts)
+          _LocalDocumentConflictCard(
+            conflict: conflict,
+            onChanged: (choice) => ref.read(lanSyncControllerProvider.notifier).chooseLocalDocumentConflict(conflict.documentId, choice),
+          ),
         FilledButton.icon(
           key: const Key('lan-sync-begin-import'),
           onPressed: state.preview!.hasSelection ? () => ref.read(lanSyncControllerProvider.notifier).beginImport() : null,
@@ -223,9 +301,9 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
       ],
       LanSyncPhase.preparing || LanSyncPhase.previewing || LanSyncPhase.transferring || LanSyncPhase.applying => <Widget>[
         if (state.progress case final progress?)
-          LinearProgressIndicator(key: const Key('lan-sync-progress'), value: progress)
+          MotionLinearProgressIndicator(key: const Key('lan-sync-progress'), value: progress)
         else
-          const LinearProgressIndicator(key: Key('lan-sync-progress')),
+          const MotionLinearProgressIndicator(key: Key('lan-sync-progress')),
         const SizedBox(height: AppSpacing.regular),
         _CancelButton(onPressed: _cancel),
       ],
@@ -261,13 +339,17 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
     if (!mounted || payload == null) return;
 
     final pairingOffer = LanPairingQrPayload.decode(payload);
+    final syncOffer = LanSyncQrPayload.decode(payload);
+    if ((pairingOffer != null || syncOffer != null) && !ref.read(lanSyncEnabledProvider)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请先开启局域网同步')));
+      return;
+    }
     if (pairingOffer != null) {
       unawaited(ref.read(deviceSyncControllerProvider.notifier).joinPairing(payload));
       if (mounted) await _showAddDeviceSheet(beginPairing: false);
       return;
     }
 
-    final syncOffer = LanSyncQrPayload.decode(payload);
     if (syncOffer != null) {
       unawaited(_receiveScannedData(syncOffer));
       if (mounted) await _showTemporaryDataSheet(receiving: true);
@@ -284,11 +366,8 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
   }
 
   Future<void> _showTemporaryDataSheet({required bool receiving}) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (sheetContext) => Consumer(
+    await _showPanel(
+      (sheetContext) => Consumer(
         builder: (context, ref, _) => _TemporaryDataSheet(
           state: ref.watch(lanSyncControllerProvider),
           receiving: receiving,
@@ -320,7 +399,7 @@ class LanSyncConnectionQrCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final value = offer;
-    return Card(
+    return MotionCard(
       child: Padding(
         padding: const EdgeInsets.all(AppSpacing.regular),
         child: Column(
@@ -352,7 +431,7 @@ class _PairingCard extends StatelessWidget {
   final String code;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => MotionCard(
     child: Padding(
       padding: const EdgeInsets.all(AppSpacing.section),
       child: Column(
@@ -377,7 +456,7 @@ class _PreviewSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final preview = state.preview!;
-    return Card(
+    return MotionCard(
       child: Padding(
         padding: const EdgeInsets.all(AppSpacing.regular),
         child: Column(
@@ -389,6 +468,7 @@ class _PreviewSummary extends StatelessWidget {
             Text('需要确认：${preview.conflicts.length} 本'),
             Text('缺少可用数据源：${preview.blockedItemCount} 本'),
             Text('已选择：${preview.selectedShelfItemIds.length} 本书，${preview.selectedPluginIds.length} 个数据源'),
+            Text('已选择本地书籍：${preview.selectedLocalDocumentIds.length} 本'),
           ],
         ),
       ),
@@ -406,8 +486,10 @@ class LanSyncContentSelection extends StatelessWidget {
     required this.onSelectAll,
     required this.onSelectAllShelfItems,
     required this.onSelectAllPlugins,
+    required this.onSelectAllLocalDocuments,
     required this.onPluginChanged,
     required this.onShelfItemChanged,
+    required this.onLocalDocumentChanged,
     super.key,
   });
 
@@ -416,14 +498,16 @@ class LanSyncContentSelection extends StatelessWidget {
   final ValueChanged<bool> onSelectAll;
   final ValueChanged<bool> onSelectAllShelfItems;
   final ValueChanged<bool> onSelectAllPlugins;
+  final ValueChanged<bool> onSelectAllLocalDocuments;
   final void Function(String pluginId, bool selected) onPluginChanged;
   final void Function(String identity, bool selected) onShelfItemChanged;
+  final void Function(String documentId, bool selected) onLocalDocumentChanged;
 
   @override
   Widget build(BuildContext context) {
     final selectablePluginCount = manifest.plugins.where((plugin) => _isSelectablePlugin(plugin, preview)).length;
-    final selectedCount = preview.selectedPluginIds.length + preview.selectedShelfItemIds.length;
-    final totalCount = selectablePluginCount + manifest.shelfItems.length;
+    final selectedCount = preview.selectedPluginIds.length + preview.selectedShelfItemIds.length + preview.selectedLocalDocumentIds.length;
+    final totalCount = selectablePluginCount + manifest.shelfItems.length + manifest.localDocuments.length;
     final allSelected = totalCount > 0 && selectedCount == totalCount;
     final noneSelected = selectedCount == 0;
     final selectableShelfIds = <String>{for (final item in manifest.shelfItems) item.identity};
@@ -431,7 +515,7 @@ class LanSyncContentSelection extends StatelessWidget {
       for (final plugin in manifest.plugins)
         if (_isSelectablePlugin(plugin, preview)) plugin.id,
     };
-    return Card(
+    return MotionCard(
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: AppSpacing.compact),
         child: Column(
@@ -441,7 +525,7 @@ class LanSyncContentSelection extends StatelessWidget {
               padding: EdgeInsets.symmetric(horizontal: AppSpacing.regular),
               child: Text('选择同步内容'),
             ),
-            CheckboxListTile(
+            MotionCheckboxListTile(
               key: const Key('lan-sync-select-all'),
               value: allSelected
                   ? true
@@ -490,11 +574,64 @@ class LanSyncContentSelection extends StatelessWidget {
                   onChanged: _isSelectablePlugin(plugin, preview) ? (selected) => onPluginChanged(plugin.id, selected) : null,
                 ),
             ],
+            if (manifest.localDocuments.isNotEmpty) ...<Widget>[
+              const Divider(height: 1),
+              _SelectionSectionTitle(
+                key: const Key('lan-sync-select-all-local-documents'),
+                label: '本地 TXT/EPUB 原书',
+                selectedCount: preview.selectedLocalDocumentIds.length,
+                totalCount: manifest.localDocuments.length,
+                value: _selectionValue(preview.selectedLocalDocumentIds, <String>{
+                  for (final item in manifest.localDocuments) item.documentId,
+                }),
+                onChanged: onSelectAllLocalDocuments,
+              ),
+              for (final document in manifest.localDocuments)
+                MotionCheckboxListTile(
+                  key: Key('lan-sync-local-document-${document.documentId}'),
+                  value: preview.selectedLocalDocumentIds.contains(document.documentId),
+                  onChanged: (value) => onLocalDocumentChanged(document.documentId, value ?? false),
+                  title: Text(document.title),
+                  subtitle: Text('${document.format.toUpperCase()} · ${(document.originalBytes / (1024 * 1024)).toStringAsFixed(1)} MB'),
+                  controlAffinity: ListTileControlAffinity.leading,
+                ),
+            ],
           ],
         ),
       ),
     );
   }
+}
+
+class _LocalDocumentConflictCard extends StatelessWidget {
+  const _LocalDocumentConflictCard({required this.conflict, required this.onChanged});
+  final LanSyncLocalDocumentConflict conflict;
+  final ValueChanged<LanSyncConflictChoice> onChanged;
+
+  @override
+  Widget build(BuildContext context) => MotionCard(
+    child: Padding(
+      padding: const EdgeInsets.all(AppSpacing.regular),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('本地原书已存在：${conflict.senderTitle}', style: Theme.of(context).textTheme.titleSmall),
+          Text('本机书名：${conflict.localTitle}'),
+          MotionDropdownButton<LanSyncConflictChoice>(
+            value: conflict.choice,
+            isExpanded: true,
+            onChanged: (choice) {
+              if (choice != null) onChanged(choice);
+            },
+            items: const <DropdownMenuItem<LanSyncConflictChoice>>[
+              DropdownMenuItem(value: LanSyncConflictChoice.keepLocal, child: Text('保留本机版本')),
+              DropdownMenuItem(value: LanSyncConflictChoice.useSender, child: Text('使用发送方版本')),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _SelectionSectionTitle extends StatelessWidget {
@@ -513,7 +650,7 @@ class _SelectionSectionTitle extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) => CheckboxListTile(
+  Widget build(BuildContext context) => MotionCheckboxListTile(
     value: value,
     tristate: true,
     onChanged: (_) => onChanged(value != true),
@@ -531,7 +668,7 @@ class _ShelfSelectionTile extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) => CheckboxListTile(
+  Widget build(BuildContext context) => MotionCheckboxListTile(
     value: selected,
     onChanged: (value) {
       if (value != null) onChanged(value);
@@ -550,7 +687,7 @@ class _PluginSelectionTile extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) => CheckboxListTile(
+  Widget build(BuildContext context) => MotionCheckboxListTile(
     value: onChanged == null ? false : selected,
     onChanged: onChanged == null
         ? null
@@ -599,7 +736,7 @@ class _ConflictCard extends StatelessWidget {
   final LanSyncBookConflict conflict;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => MotionCard(
     child: Padding(
       padding: const EdgeInsets.all(AppSpacing.regular),
       child: Column(
@@ -623,7 +760,7 @@ class _ResultCard extends StatelessWidget {
   final LanSyncApplyResult result;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => MotionCard(
     child: Padding(
       padding: const EdgeInsets.all(AppSpacing.regular),
       child: Column(
@@ -646,8 +783,8 @@ class _HintCard extends StatelessWidget {
   final bool error;
 
   @override
-  Widget build(BuildContext context) => Card(
-    child: ListTile(leading: Icon(error ? Icons.error_outline_rounded : Icons.info_outline), title: Text(message)),
+  Widget build(BuildContext context) => MotionCard(
+    child: MotionListTile(leading: Icon(error ? Icons.error_outline_rounded : Icons.info_outline), title: Text(message)),
   );
 }
 

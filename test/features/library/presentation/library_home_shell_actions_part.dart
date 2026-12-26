@@ -17,22 +17,22 @@ void _registerLibraryHomeShellActions() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
 
     await tester.drag(find.byType(LibraryBookListItem).first, const Offset(-220, 0));
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
     expect(find.text('隐私'), findsOneWidget);
     await tester.tap(find.text('隐私'));
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
     expect(privateBook?.id, 'fixture-lord-of-mysteries');
     expect(find.textContaining('设为隐私书籍'), findsOneWidget);
     expect(tester.widget<SnackBar>(find.byType(SnackBar)).behavior, SnackBarBehavior.floating);
 
     await tester.tap(find.byTooltip('更多操作'));
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
     expect(find.text('隐私书架'), findsOneWidget);
     await tester.tap(find.text('隐私书架'));
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
     expect(privateShelfOpenCount, 1);
   });
 
@@ -47,7 +47,7 @@ void _registerLibraryHomeShellActions() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
 
     await tester.longPress(find.byKey(const Key('app-nav-home')));
     await tester.pump();
@@ -73,7 +73,7 @@ void _registerLibraryHomeShellActions() {
     await tester.pumpWidget(
       _host(disableAnimations: true, callbacks: LibraryHomeCallbacks(onPrivacyLibraryRequested: () => privateShelfOpenCount++)),
     );
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
 
     await tester.longPress(find.byKey(const Key('app-nav-home')));
     await tester.pump();
@@ -98,25 +98,42 @@ void _registerLibraryHomeShellActions() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
 
     await tester.tap(find.byKey(const Key('continue-reading-cta')));
     expect(continueReadingCount, 1);
 
     await tester.tap(find.text('搜索'));
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
     expect(selectedDestination, AppNavigationDestination.search);
   });
 
-  testWidgets('hides the temporary theme toggle beside search', (WidgetTester tester) async {
+  testWidgets('keeps the theme toggle and opens local import from the bottom menu', (WidgetTester tester) async {
     final SemanticsHandle semantics = tester.ensureSemantics();
+    var importCount = 0;
     await _setViewport(tester, const Size(390, 900));
-    await tester.pumpWidget(_host());
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      _host(
+        onToggleTheme: () {},
+        callbacks: LibraryHomeCallbacks(onImportLocal: () => importCount++),
+      ),
+    );
+    await settleWidgetImages(tester);
 
-    final Finder search = find.byTooltip('搜索书籍');
-    expect(search, findsOneWidget);
-    expect(find.byKey(const Key('theme-mode-toggle')), findsNothing);
+    expect(find.byTooltip('搜索书籍'), findsNothing);
+    expect(find.byTooltip('更多操作'), findsOneWidget);
+    expect(find.byKey(const Key('theme-mode-toggle')), findsOneWidget);
+    expect(find.byTooltip('导入本地书籍'), findsNothing);
+    expect(find.text('导入本地书籍'), findsNothing);
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await settleWidgetImages(tester);
+    expect(tester.getRect(find.byType(BottomSheet)).bottom, 900);
+    expect(find.text('导入本地书籍'), findsOneWidget);
+    await tester.tap(find.text('导入本地书籍'));
+    await settleWidgetImages(tester);
+    expect(importCount, 1);
+    expect(find.byType(BottomSheet), findsNothing);
     semantics.dispose();
   });
 
@@ -132,31 +149,36 @@ void _registerLibraryHomeShellActions() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleWidgetImages(tester);
 
     expect(find.text('开始你的阅读旅程'), findsNothing);
     expect(find.text('当前还没有阅读记录'), findsNothing);
-    expect(find.text('欢迎来到 MgRead'), findsOneWidget);
-    expect(find.text('从一本书开始，\n发现更大的世界'), findsOneWidget);
-    expect(find.text('三步开启阅读'), findsOneWidget);
-    expect(find.text('添加数据源'), findsOneWidget);
-    expect(find.text('发现作品'), findsOneWidget);
-    expect(find.text('开始阅读'), findsOneWidget);
-    expect(find.text('去发现好书'), findsOneWidget);
+    expect(find.text('添加你的\n第一本书'), findsOneWidget);
+    expect(find.text('发现好书'), findsOneWidget);
     expect(find.text('管理数据源'), findsOneWidget);
-    expect(find.byKey(const Key('first-run-discover-cta')), findsOneWidget);
+    expect(find.byKey(const Key('first-run-import-cta')), findsNothing);
     expect(find.textContaining('界面预览'), findsNothing);
     expect(find.byKey(const Key('library-first-run-welcome')), findsOneWidget);
-  });
+    expect(find.byKey(const Key('library-status-filter-bar')), findsNothing);
 
-  testWidgets('keeps the first-run section close to the top actions', (WidgetTester tester) async {
-    await _setViewport(tester, const Size(390, 900));
-    await tester.pumpWidget(_host(data: LibraryHomeViewData.empty(), topInset: 24));
+    await tester.tap(find.text('书架'));
     await tester.pumpAndSettle();
 
-    final Rect topBar = tester.getRect(find.byType(LibraryHomeTopBar));
-    final Rect heading = tester.getRect(find.byKey(const Key('library-list-heading-row')));
-    expect(topBar.top, 24);
-    expect(heading.top - topBar.bottom, AppSpacing.comfortable);
+    expect(find.byKey(const Key('first-run-discover-cta')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('first-run-manage-sources')).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('keeps the empty home heading and actions on the same row below the safe area', (WidgetTester tester) async {
+    await _setViewport(tester, const Size(390, 900));
+    await tester.pumpWidget(_host(data: LibraryHomeViewData.empty(), topInset: 24));
+    await settleWidgetImages(tester);
+
+    final Finder topBar = find.byType(LibraryHomeTopBar);
+    final Rect title = tester.getRect(find.descendant(of: topBar, matching: find.text('首页')));
+    final Rect more = tester.getRect(find.byKey(const Key('library-top-overflow-trigger')));
+    final Rect sections = tester.getRect(find.byKey(const Key('library-list-heading-row')));
+    expect(title.center.dy, closeTo(more.center.dy, 0.1));
+    expect(more.top, greaterThanOrEqualTo(24));
+    expect(sections.top - tester.getRect(topBar).bottom, AppSpacing.compact);
   });
 }

@@ -32,7 +32,9 @@ final class LibraryBookListItemViewData {
     this.coverAssetPath,
     this.subtitle,
     this.activityLabel,
+    this.readingProgress,
     this.hasAttentionIndicator = false,
+    this.unreadChapterCount = 0,
     this.isCoverBlurred = false,
     Iterable<LibraryMetadataTagViewData> tags = const <LibraryMetadataTagViewData>[],
   }) : assert(id != ''),
@@ -47,6 +49,17 @@ final class LibraryBookListItemViewData {
 
   /// Content family used by type-aware local cover artwork and destinations.
   final ContentKind contentKind;
+
+  /// Visible even when a source supplies its own cover artwork.
+  String get contentKindLabel => switch (contentKind) {
+    ContentKind.novel => '小说',
+    ContentKind.manga => '漫画',
+    ContentKind.audio => '音频',
+    ContentKind.video => '视频',
+  };
+
+  /// Full count for tooltips and accessibility; compact badges may use 99+.
+  String get unreadCountLabel => '未读$unreadChapterCount${contentKind == ContentKind.manga ? '话' : '章'}';
 
   /// Optional source cover retained by the app-owned shelf projection.
   final Uri? coverUrl;
@@ -67,6 +80,9 @@ final class LibraryBookListItemViewData {
   /// a shelf timestamp, or a last-read time here without changing the layout.
   final String? activityLabel;
 
+  /// 已保存的真实进度；未知时不显示百分比。
+  final double? readingProgress;
+
   final LibraryCoverVariant coverVariant;
   final LibraryBookStatus status;
 
@@ -75,6 +91,9 @@ final class LibraryBookListItemViewData {
 
   /// Whether an enabled presentation should render the small attention dot.
   final bool hasAttentionIndicator;
+
+  /// Number of catalog chapters after the saved reading position.
+  final int unreadChapterCount;
 
   /// Whether the source cover should be visually hidden for local privacy.
   final bool isCoverBlurred;

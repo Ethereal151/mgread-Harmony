@@ -164,6 +164,26 @@ final class FileObjectStore {
   Future<int> clearMangaImageCache() =>
       _instrument(operation: 'clearMangaImageCache', recordKind: 'mangaImageCache', action: _clearMangaImageCache);
 
+  /// Removes the cached page versions referenced by one chapter's manifests.
+  Future<void> clearMangaChapterImages({
+    required String itemId,
+    required String chapterId,
+    required Iterable<({String pageId, int contentVersion})> pages,
+  }) {
+    final keys = {for (final page in pages) _mangaImageKey(itemId, chapterId, page.pageId, page.contentVersion)};
+    return _instrument(
+      operation: 'clearMangaChapterImages',
+      recordKind: 'mangaImageCache',
+      count: keys.length,
+      action: () async {
+        final files = await _mangaImageFiles();
+        for (final key in keys) {
+          await _removeMangaImageFile(files, key);
+        }
+      },
+    );
+  }
+
   Future<void> deleteMangaAssets(String mangaId) =>
       _instrument(operation: 'deleteMangaAssets', recordKind: 'mangaAsset', count: 1, action: () => _deleteMangaAssets(mangaId));
 
@@ -252,7 +272,7 @@ final class FileObjectStore {
     _ensureOpen();
     _validateOwnerId(itemId);
     final file = File('${_root.path}${Platform.pathSeparator}covers${Platform.pathSeparator}$itemId${Platform.pathSeparator}cover.asset');
-    if (!await file.exists() || await file.length() > 5 * 1024 * 1024) {
+    if (!await file.exists() || await file.length() > ContentLimits.coverBytes) {
       return null;
     }
     return file.readAsBytes();
@@ -262,7 +282,7 @@ final class FileObjectStore {
     _ensureOpen();
     _validateCoverKey(coverKey);
     final file = File('${_root.path}${Platform.pathSeparator}global${Platform.pathSeparator}$coverKey${Platform.pathSeparator}cover.asset');
-    if (!await file.exists() || await file.length() > 5 * 1024 * 1024) {
+    if (!await file.exists() || await file.length() > ContentLimits.coverBytes) {
       return null;
     }
     final bytes = await file.readAsBytes();
@@ -333,7 +353,7 @@ final class FileObjectStore {
     return globalBytes + await _directoryFileBytes(Directory('${_root.path}${Platform.pathSeparator}covers'));
   }
 
-  static const int _mangaImageMaxBytes = 8 * 1024 * 1024;
+  static const int _mangaImageMaxBytes = ContentLimits.imageBytes;
   Future<StoredFileObject> _commitMangaImage({
     required String itemId,
     required String chapterId,
@@ -347,7 +367,7 @@ final class FileObjectStore {
       throw ArgumentError('manga image identity is invalid');
     }
     if (bytes.isEmpty || bytes.length > _mangaImageMaxBytes) {
-      throw ArgumentError('manga image exceeds limit');
+      throw ArgumentError('Manga image is ${bytes.length} bytes; the limit is $_mangaImageMaxBytes bytes.');
     }
     if (!RegExp(r'^image/[A-Za-z0-9.+-]+$').hasMatch(mimeType)) {
       throw ArgumentError.value(mimeType, 'mimeType');
@@ -503,12 +523,24 @@ final class FileObjectStore {
       ..sort((left, right) => left.value.modified.compareTo(right.value.modified));
     for (final entry in entries) {
       if (total <= _mangaImageMaxBytesPerItem) break;
-      await entry.value.file.parent.delete(recursive: true);
-      files.remove(entry.key);
-      _mangaImageLastTouches.remove(entry.key);
+      await _removeMangaImageFile(files, entry.key);
       total -= entry.value.length;
     }
-    _mangaImageBytesByItem[itemId] = total;
+  }
+
+  Future<void> _removeMangaImageFile(Map<String, _MangaImageFile> files, String key) async {
+    final directory = Directory('${_root.path}${Platform.pathSeparator}manga-image-cache${Platform.pathSeparator}$key');
+    if (await directory.exists()) await directory.delete(recursive: true);
+    final removed = files.remove(key);
+    _mangaImageLastTouches.remove(key);
+    final ownerId = removed?.ownerId;
+    if (ownerId == null) return;
+    final remaining = (_mangaImageBytesByItem[ownerId] ?? 0) - removed!.length;
+    if (remaining > 0) {
+      _mangaImageBytesByItem[ownerId] = remaining;
+    } else {
+      _mangaImageBytesByItem.remove(ownerId);
+    }
   }
 
   String _mangaImageKey(String item, String chapter, String page, int version) =>

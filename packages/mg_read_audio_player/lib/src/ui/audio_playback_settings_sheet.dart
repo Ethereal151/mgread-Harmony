@@ -4,12 +4,14 @@
 /// - Present rate, volume and sleep-timer state as one compact control surface.
 /// - Keep controls visually distinct while preserving stable automation keys.
 /// - Forward changes immediately through the public player controller.
+/// - Forward durable position preferences to the host without changing playback.
 ///
 /// Notes:
 /// - This package-private surface owns only optimistic sheet-local presentation.
 /// - Compact phones may scroll the cards, while completion remains reachable.
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -17,10 +19,12 @@ import 'package:flutter/material.dart';
 
 import '../api/audio_controller.dart';
 import '../api/audio_models.dart';
-import 'audio_player_glass.dart';
+import 'audio_player_surface.dart';
 import 'audio_player_theme.dart';
 
 part 'audio_playback_settings_components.dart';
+
+enum AudioSettingsSection { rate, timer }
 
 Future<void> showAudioPlaybackSettingsSheet(
   BuildContext context, {
@@ -28,16 +32,32 @@ Future<void> showAudioPlaybackSettingsSheet(
   required AudioPlayerController controller,
   required bool keepScreenOn,
   Future<void> Function(bool enabled)? onKeepScreenOnChanged,
+  bool rememberPosition = true,
+  AudioSettingsSection? initialSection,
+  Future<void> Function(bool enabled)? onRememberPositionChanged,
 }) => showModalBottomSheet<void>(
+  enableDrag: !motionDisabled(context),
   context: context,
+  sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : null,
   isScrollControlled: true,
   backgroundColor: Colors.transparent,
   barrierColor: AudioPlayerColors.scrim,
-  builder: (sheetContext) => _AudioPlaybackSettingsSheet(
-    snapshot: snapshot,
-    controller: controller,
-    keepScreenOn: keepScreenOn,
-    onKeepScreenOnChanged: onKeepScreenOnChanged,
+  builder: motionOverlayBuilder(
+    context,
+    (sheetContext) => MotionTheme(
+      data: Theme.of(sheetContext),
+      child: _AudioPlaybackSettingsSheet(
+        snapshot: snapshot,
+        controller: controller,
+        keepScreenOn: keepScreenOn,
+        onKeepScreenOnChanged: onKeepScreenOnChanged,
+        rememberPosition: rememberPosition,
+        initialSection: initialSection,
+        onRememberPositionChanged: onRememberPositionChanged,
+      ),
+    ),
   ),
 );
 
@@ -47,12 +67,18 @@ final class _AudioPlaybackSettingsSheet extends StatefulWidget {
     required this.controller,
     required this.keepScreenOn,
     this.onKeepScreenOnChanged,
+    required this.rememberPosition,
+    this.initialSection,
+    this.onRememberPositionChanged,
   });
 
   final AudioPlayerSnapshot snapshot;
   final AudioPlayerController controller;
   final bool keepScreenOn;
   final Future<void> Function(bool enabled)? onKeepScreenOnChanged;
+  final bool rememberPosition;
+  final AudioSettingsSection? initialSection;
+  final Future<void> Function(bool enabled)? onRememberPositionChanged;
 
   @override
   State<_AudioPlaybackSettingsSheet> createState() =>
@@ -71,11 +97,15 @@ final class _AudioPlaybackSettingsSheetState
     Duration(minutes: 90),
   ];
 
+  final _rateAnchor = GlobalKey();
+  final _timerAnchor = GlobalKey();
   late double _rate;
   late double _volume;
   late double _lastAudibleVolume;
   Duration? _timer;
   late bool _keepScreenOn;
+  late bool _rememberPosition;
+  bool _savingRememberPosition = false;
 
   @override
   void initState() {
@@ -85,6 +115,19 @@ final class _AudioPlaybackSettingsSheetState
     _lastAudibleVolume = _volume > 0 ? _volume : 1;
     _timer = widget.snapshot.sleepTimerDuration;
     _keepScreenOn = widget.keepScreenOn;
+    _rememberPosition = widget.rememberPosition;
+    if (widget.initialSection != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final anchor = widget.initialSection == AudioSettingsSection.rate
+            ? _rateAnchor
+            : _timerAnchor;
+        final target = anchor.currentContext;
+        if (target != null) {
+          unawaited(Scrollable.ensureVisible(target, alignment: 0.15));
+        }
+      });
+    }
   }
 
   @override
@@ -101,19 +144,21 @@ final class _AudioPlaybackSettingsSheetState
       child: FractionallySizedBox(
         heightFactor: heightFactor,
         alignment: Alignment.bottomCenter,
-        child: AudioGlassPanel(
+        child: AudioSurfacePanel(
           key: const Key('audio-settings-sheet'),
           borderRadius: const BorderRadius.vertical(
             top: Radius.circular(AudioPlayerMetrics.sheetRadius),
           ),
-          tone: AudioGlassTone.strong,
-          blur: 28,
-          child: Material(
+          tone: AudioSurfaceTone.strong,
+          child: MotionMaterial(
             color: Colors.transparent,
             child: Column(
               children: <Widget>[
                 const _SettingsHandle(),
-                _SettingsHeader(onClose: _close),
+                _SettingsHeader(
+                  onClose: _close,
+                  hasRememberPosition: widget.onRememberPositionChanged != null,
+                ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
                   child: _SessionSummary(
@@ -130,22 +175,12 @@ final class _AudioPlaybackSettingsSheetState
                     child: Column(
                       children: <Widget>[
                         _SettingsCard(
-                          key: const Key('audio-keep-screen-on'),
-                          icon: Icons.light_mode_rounded,
-                          title: '播放时防止自动锁屏',
-                          value: _keepScreenOn ? '已开启' : '已关闭',
-                          child: _KeepScreenOnControl(
-                            enabled: _keepScreenOn,
-                            onChanged: _setKeepScreenOn,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        _SettingsCard(
                           key: const Key('audio-rate'),
                           icon: Icons.speed_rounded,
                           title: '播放速度',
                           value: '${formatAudioRate(_rate)}x',
                           child: _RateTrack(
+                            key: _rateAnchor,
                             rates: _rates,
                             selectedRate: _rate,
                             disableAnimations: disableAnimations,
@@ -173,12 +208,40 @@ final class _AudioPlaybackSettingsSheetState
                           title: '定时停止',
                           value: _timerLabel,
                           child: _TimerSelector(
+                            key: _timerAnchor,
                             timers: _timers,
                             selectedTimer: _timer,
                             disableAnimations: disableAnimations,
                             onSelected: _setTimer,
                           ),
                         ),
+                        const SizedBox(height: 10),
+                        if (widget.onRememberPositionChanged != null) ...[
+                          _SettingsCard(
+                            key: const Key('audio-remember-position'),
+                            icon: Icons.history_rounded,
+                            title: '记住上次播放位置',
+                            value: _rememberPosition ? '已开启' : '已关闭',
+                            child: _RememberPositionControl(
+                              enabled: _rememberPosition,
+                              onChanged: _savingRememberPosition
+                                  ? null
+                                  : _setRememberPosition,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                        _SettingsCard(
+                          key: const Key('audio-keep-screen-on'),
+                          icon: Icons.light_mode_rounded,
+                          title: '播放时防止自动锁屏',
+                          value: _keepScreenOn ? '已开启' : '已关闭',
+                          child: _KeepScreenOnControl(
+                            enabled: _keepScreenOn,
+                            onChanged: _setKeepScreenOn,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
                       ],
                     ),
                   ),
@@ -239,4 +302,19 @@ final class _AudioPlaybackSettingsSheetState
   }
 
   void _close() => Navigator.of(context).pop();
+
+  Future<void> _setRememberPosition(bool value) async {
+    final previous = _rememberPosition;
+    setState(() {
+      _rememberPosition = value;
+      _savingRememberPosition = true;
+    });
+    try {
+      await widget.onRememberPositionChanged!(value);
+    } on Object {
+      if (mounted) setState(() => _rememberPosition = previous);
+    } finally {
+      if (mounted) setState(() => _savingRememberPosition = false);
+    }
+  }
 }

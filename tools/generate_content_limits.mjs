@@ -15,7 +15,7 @@ const targets={
  'packages/mg_read_node_runtime/src/content-limits.ts':ts,
  'lib/core/content_limits.dart':dart('ContentLimits'),
  'packages/mgread_plugin_runtime/lib/src/content_limits.dart':dart('RuntimeContentLimits'),
- // Harmony's frozen reader does not consume this policy yet. Keep its production tree untouched.
+ 'packages/mg_read_reader_ui/lib/src/core/content_limits.dart':dart('ReaderContentLimits'),
  'packages/mg_read_native_runtime/sdk/src/limits.rs':rust,
  'packages/mg_read_native_runtime/src/limits.rs':rust,
  'packages/mgread_plugin_runtime/android/src/main/kotlin/com/mgread/mgread_plugin_runtime/ContentLimits.kt':kotlin,

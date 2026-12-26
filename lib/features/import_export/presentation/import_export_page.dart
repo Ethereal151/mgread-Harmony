@@ -10,6 +10,7 @@
 /// - 开发数据源提示必须明确“先打包、仅导出 artifact”。
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -37,6 +38,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
   ImportExportImportPlan? _importPlan;
   Set<String> _selectedPluginIds = <String>{};
   Set<String> _selectedShelfItemIds = <String>{};
+  Set<String> _selectedLocalDocumentIds = <String>{};
   Map<String, LanSyncConflictChoice> _conflictChoices = <String, LanSyncConflictChoice>{};
   bool _busy = false;
   String? _feedback;
@@ -46,7 +48,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return MotionScaffold(
       body: SafeArea(
         bottom: false,
         child: AppSecondaryPageContent(
@@ -70,7 +72,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
                       const SizedBox(height: AppSpacing.regular),
                     ],
                     if (_busy) ...<Widget>[
-                      const LinearProgressIndicator(key: Key('import-export-progress')),
+                      const MotionLinearProgressIndicator(key: Key('import-export-progress')),
                       const SizedBox(height: AppSpacing.regular),
                     ],
                     if (_exportPlan == null && _importPlan == null) ...<Widget>[
@@ -78,7 +80,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
                         key: const Key('prepare-export'),
                         icon: Icons.upload_file_rounded,
                         title: '导出到文件',
-                        description: '预览本机项目，然后选择要写入备份的数据源、书架和阅读进度。',
+                        description: '预览本机项目，然后选择要写入备份的数据源、书架进度和本地 TXT / EPUB 原文件。',
                         onTap: _busy ? null : _prepareExport,
                       ),
                       const SizedBox(height: AppSpacing.regular),
@@ -108,7 +110,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
       description: '未勾选的项目不会写入文件。不可打包的数据源不会导出。',
       pluginRows: <Widget>[
         for (final plugin in plan.manifest.plugins)
-          CheckboxListTile(
+          MotionCheckboxListTile(
             key: Key('export-plugin-${plugin.id}'),
             value: _selectedPluginIds.contains(plugin.id),
             onChanged: !plugin.transferable || _busy ? null : (value) => _togglePlugin(plugin.id, value),
@@ -122,7 +124,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
       ],
       shelfRows: <Widget>[
         for (final item in plan.manifest.shelfItems)
-          CheckboxListTile(
+          MotionCheckboxListTile(
             key: Key('export-shelf-${item.identity}'),
             value: _selectedShelfItemIds.contains(item.identity),
             onChanged: _busy ? null : (value) => _toggleShelf(item.identity, value),
@@ -130,15 +132,32 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
             subtitle: Text(item.progress == null ? '书架项目' : '书架项目 · 包含阅读进度'),
           ),
       ],
+      localDocumentRows: <Widget>[
+        for (final document in plan.manifest.localDocuments) ...<Widget>[
+          MotionCheckboxListTile(
+            key: Key('export-local-document-${document.documentId}'),
+            value: _selectedLocalDocumentIds.contains(document.documentId),
+            onChanged: _busy ? null : (value) => _toggleLocalDocument(document.documentId, value),
+            title: Text(document.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(_localDocumentSubtitle(document)),
+          ),
+        ],
+      ],
+      selectablePlugins: plan.defaultPluginIds.length,
+      shelfCount: plan.manifest.shelfItems.length,
+      localCount: plan.manifest.localDocuments.length,
       selectedPlugins: _selectedPluginIds.length,
       selectedShelfItems: _selectedShelfItemIds.length,
+      selectedLocalDocuments: _selectedLocalDocumentIds.length,
       onSelectAllPlugins: _busy ? null : (selected) => _selectExportPlugins(plan, selected),
       onSelectAllShelfItems: _busy ? null : (selected) => _selectShelfItems(plan.manifest.shelfItems, selected),
+      onSelectAllLocalDocuments: _busy ? null : (selected) => _selectLocalDocuments(plan.manifest.localDocuments, selected),
       footer: _SelectionActions(
         primaryKey: const Key('export-selected'),
         primaryLabel: '导出所选项目',
         primaryIcon: Icons.save_alt_rounded,
-        primaryEnabled: !_busy && (_selectedPluginIds.isNotEmpty || _selectedShelfItemIds.isNotEmpty),
+        primaryEnabled:
+            !_busy && (_selectedPluginIds.isNotEmpty || _selectedShelfItemIds.isNotEmpty || _selectedLocalDocumentIds.isNotEmpty),
         onPrimary: _exportSelected,
         onCancel: _reset,
       ),
@@ -151,7 +170,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
       description: '相同或更高版本的数据源会保留本机版本；书架冲突默认智能合并。',
       pluginRows: <Widget>[
         for (final plugin in plan.manifest.plugins)
-          CheckboxListTile(
+          MotionCheckboxListTile(
             key: Key('import-plugin-${plugin.id}'),
             value: _selectedPluginIds.contains(plugin.id),
             onChanged: !_canImportPlugin(plan, plugin.id) || _busy ? null : (value) => _togglePlugin(plugin.id, value),
@@ -161,7 +180,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
       ],
       shelfRows: <Widget>[
         for (final item in plan.manifest.shelfItems) ...<Widget>[
-          CheckboxListTile(
+          MotionCheckboxListTile(
             key: Key('import-shelf-${item.identity}'),
             value: _selectedShelfItemIds.contains(item.identity),
             onChanged: _busy ? null : (value) => _toggleShelf(item.identity, value),
@@ -172,7 +191,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
             if (_conflictFor(plan, item.identity) case final conflict?)
               Padding(
                 padding: const EdgeInsets.fromLTRB(AppSpacing.section, 0, AppSpacing.section, AppSpacing.compact),
-                child: DropdownButtonFormField<LanSyncConflictChoice>(
+                child: MotionDropdownButtonFormField<LanSyncConflictChoice>(
                   key: Key('import-conflict-${item.identity}'),
                   initialValue: _conflictChoices[item.identity] ?? LanSyncConflictChoice.smartMerge,
                   decoration: const InputDecoration(labelText: '书架冲突处理'),
@@ -186,15 +205,48 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
               ),
         ],
       ],
+      localDocumentRows: <Widget>[
+        for (final document in plan.manifest.localDocuments) ...<Widget>[
+          MotionCheckboxListTile(
+            key: Key('import-local-document-${document.documentId}'),
+            value: _selectedLocalDocumentIds.contains(document.documentId),
+            onChanged: _busy ? null : (value) => _toggleLocalDocument(document.documentId, value),
+            title: Text(document.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(_localDocumentSubtitle(document)),
+          ),
+          if (_selectedLocalDocumentIds.contains(document.documentId))
+            if (_localConflictFor(plan, document.documentId) case final conflict?)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AppSpacing.section, 0, AppSpacing.section, AppSpacing.compact),
+                child: MotionDropdownButtonFormField<LanSyncConflictChoice>(
+                  key: Key('import-local-document-conflict-${document.documentId}'),
+                  initialValue: _conflictChoices[document.documentId] ?? LanSyncConflictChoice.keepLocal,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: '本地书籍版本冲突', helperText: '同时保留所选版本的阅读进度和书签', helperMaxLines: 2),
+                  items: const <DropdownMenuItem<LanSyncConflictChoice>>[
+                    DropdownMenuItem(value: LanSyncConflictChoice.keepLocal, child: Text('保留本机版本')),
+                    DropdownMenuItem(value: LanSyncConflictChoice.useSender, child: Text('采用备份版本')),
+                  ],
+                  onChanged: _busy ? null : (value) => _setConflictChoice(conflict.documentId, value),
+                ),
+              ),
+        ],
+      ],
+      selectablePlugins: plan.preview.recommendedPluginIds.length,
+      shelfCount: plan.manifest.shelfItems.length,
+      localCount: plan.manifest.localDocuments.length,
       selectedPlugins: _selectedPluginIds.length,
       selectedShelfItems: _selectedShelfItemIds.length,
+      selectedLocalDocuments: _selectedLocalDocumentIds.length,
       onSelectAllPlugins: _busy ? null : (selected) => _selectImportPlugins(plan, selected),
       onSelectAllShelfItems: _busy ? null : (selected) => _selectShelfItems(plan.manifest.shelfItems, selected),
+      onSelectAllLocalDocuments: _busy ? null : (selected) => _selectLocalDocuments(plan.manifest.localDocuments, selected),
       footer: _SelectionActions(
         primaryKey: const Key('import-selected'),
         primaryLabel: '导入所选项目',
         primaryIcon: Icons.download_done_rounded,
-        primaryEnabled: !_busy && (_selectedPluginIds.isNotEmpty || _selectedShelfItemIds.isNotEmpty),
+        primaryEnabled:
+            !_busy && (_selectedPluginIds.isNotEmpty || _selectedShelfItemIds.isNotEmpty || _selectedLocalDocumentIds.isNotEmpty),
         onPrimary: _importSelected,
         onCancel: _reset,
       ),
@@ -209,6 +261,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
         _exportPlan = plan;
         _selectedPluginIds = plan.defaultPluginIds;
         _selectedShelfItemIds = plan.defaultShelfItemIds;
+        _selectedLocalDocumentIds = plan.defaultLocalDocumentIds;
         _feedback = null;
       });
     }, failureMessage: '无法读取可导出的项目，请确认数据源运行环境可用。');
@@ -222,8 +275,10 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
         _importPlan = plan;
         _selectedPluginIds = Set<String>.from(plan.preview.recommendedPluginIds);
         _selectedShelfItemIds = Set<String>.from(plan.preview.selectedShelfItemIds);
+        _selectedLocalDocumentIds = <String>{for (final document in plan.manifest.localDocuments) document.documentId};
         _conflictChoices = <String, LanSyncConflictChoice>{
           for (final conflict in plan.preview.conflicts) conflict.identity: conflict.choice,
+          for (final conflict in plan.preview.localDocumentConflicts) conflict.documentId: conflict.choice,
         };
         _feedback = null;
       });
@@ -234,11 +289,16 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
     final plan = _exportPlan;
     if (plan == null) return;
     await _run(() async {
-      final saved = await _coordinator.exportSelection(plan, pluginIds: _selectedPluginIds, shelfItemIds: _selectedShelfItemIds);
+      final saved = await _coordinator.exportSelection(
+        plan,
+        pluginIds: _selectedPluginIds,
+        shelfItemIds: _selectedShelfItemIds,
+        localDocumentIds: _selectedLocalDocumentIds,
+      );
       if (!mounted || !saved) return;
       setState(() {
         _exportPlan = null;
-        _feedback = '导出完成。文件只包含所选项目和打包后的数据源 artifact。';
+        _feedback = '导出完成。文件只包含所选项目、数据源 artifact 和本地原文件。';
         _feedbackIsError = false;
       });
     }, failureMessage: '导出失败，原有目标文件不会被不完整内容替换。');
@@ -252,6 +312,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
         plan,
         pluginIds: _selectedPluginIds,
         shelfItemIds: _selectedShelfItemIds,
+        localDocumentIds: _selectedLocalDocumentIds,
         conflictChoices: _conflictChoices,
       );
       if (!mounted) return;
@@ -259,7 +320,8 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
       ref.invalidate(profileReadingStatsProvider);
       setState(() {
         _importPlan = null;
-        _feedback = '导入完成：数据源 ${result.pluginInstalled} 个，新增书架 ${result.added} 项，更新 ${result.updated} 项，阻止 ${result.blocked} 项。';
+        _feedback =
+            '导入完成：数据源 ${result.pluginInstalled} 个，本地文档 ${result.localDocumentsImported} 本，新增书架 ${result.added} 项，更新 ${result.updated} 项，阻止 ${result.blocked} 项。';
         _feedbackIsError = result.pluginFailed > 0 || result.blocked > 0;
       });
     }, failureMessage: '导入未完成；已安装版本和未选项目保持不变，可重新选择文件后重试。');
@@ -293,6 +355,10 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
     selected == true ? _selectedShelfItemIds.add(id) : _selectedShelfItemIds.remove(id);
   });
 
+  void _toggleLocalDocument(String id, bool? selected) => setState(() {
+    selected == true ? _selectedLocalDocumentIds.add(id) : _selectedLocalDocumentIds.remove(id);
+  });
+
   void _selectExportPlugins(ImportExportExportPlan plan, bool selected) => setState(() {
     _selectedPluginIds = selected ? plan.defaultPluginIds : <String>{};
   });
@@ -305,6 +371,10 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
     _selectedShelfItemIds = selected ? <String>{for (final item in items) item.identity} : <String>{};
   });
 
+  void _selectLocalDocuments(List<LanSyncLocalDocumentDescriptor> items, bool selected) => setState(() {
+    _selectedLocalDocumentIds = selected ? <String>{for (final item in items) item.documentId} : <String>{};
+  });
+
   void _setConflictChoice(String id, LanSyncConflictChoice? choice) {
     if (choice != null) setState(() => _conflictChoices[id] = choice);
   }
@@ -314,6 +384,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
     _importPlan = null;
     _selectedPluginIds = <String>{};
     _selectedShelfItemIds = <String>{};
+    _selectedLocalDocumentIds = <String>{};
     _conflictChoices = <String, LanSyncConflictChoice>{};
     _feedback = null;
   });
@@ -401,7 +472,7 @@ class _ActionCard extends StatelessWidget {
         border: Border.all(color: tokens.divider),
         boxShadow: <BoxShadow>[BoxShadow(color: tokens.shadow.withValues(alpha: 0.07), blurRadius: 14, offset: const Offset(0, 4))],
       ),
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
@@ -445,20 +516,32 @@ class _SelectionPanel extends StatelessWidget {
     required this.description,
     required this.pluginRows,
     required this.shelfRows,
+    required this.localDocumentRows,
+    required this.selectablePlugins,
+    required this.shelfCount,
+    required this.localCount,
     required this.selectedPlugins,
     required this.selectedShelfItems,
+    required this.selectedLocalDocuments,
     required this.onSelectAllPlugins,
     required this.onSelectAllShelfItems,
+    required this.onSelectAllLocalDocuments,
     required this.footer,
   });
   final String title;
   final String description;
   final List<Widget> pluginRows;
   final List<Widget> shelfRows;
+  final List<Widget> localDocumentRows;
+  final int selectablePlugins;
+  final int shelfCount;
+  final int localCount;
   final int selectedPlugins;
   final int selectedShelfItems;
+  final int selectedLocalDocuments;
   final ValueChanged<bool>? onSelectAllPlugins;
   final ValueChanged<bool>? onSelectAllShelfItems;
+  final ValueChanged<bool>? onSelectAllLocalDocuments;
   final Widget footer;
 
   @override
@@ -469,14 +552,31 @@ class _SelectionPanel extends StatelessWidget {
       const SizedBox(height: AppSpacing.unit),
       Text(description),
       const SizedBox(height: AppSpacing.regular),
-      _GroupCard(title: '数据源插件', count: selectedPlugins, rows: pluginRows, emptyText: '没有可处理的数据源', onSelectAll: onSelectAllPlugins),
+      _GroupCard(
+        title: '数据源插件',
+        total: selectablePlugins,
+        count: selectedPlugins,
+        rows: pluginRows,
+        emptyText: '没有可处理的数据源',
+        onSelectAll: onSelectAllPlugins,
+      ),
       const SizedBox(height: AppSpacing.regular),
       _GroupCard(
         title: '书架与阅读进度',
+        total: shelfCount,
         count: selectedShelfItems,
         rows: shelfRows,
         emptyText: '书架中没有可处理的项目',
         onSelectAll: onSelectAllShelfItems,
+      ),
+      const SizedBox(height: AppSpacing.regular),
+      _GroupCard(
+        title: '本地 TXT / EPUB 原文件',
+        total: localCount,
+        count: selectedLocalDocuments,
+        rows: localDocumentRows,
+        emptyText: '没有可处理的本地文档',
+        onSelectAll: onSelectAllLocalDocuments,
       ),
       const SizedBox(height: AppSpacing.regular),
       footer,
@@ -485,24 +585,32 @@ class _SelectionPanel extends StatelessWidget {
 }
 
 class _GroupCard extends StatelessWidget {
-  const _GroupCard({required this.title, required this.count, required this.rows, required this.emptyText, required this.onSelectAll});
+  const _GroupCard({
+    required this.title,
+    required this.total,
+    required this.count,
+    required this.rows,
+    required this.emptyText,
+    required this.onSelectAll,
+  });
   final String title;
   final int count;
+  final int total;
   final List<Widget> rows;
   final String emptyText;
   final ValueChanged<bool>? onSelectAll;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => MotionCard(
     clipBehavior: Clip.antiAlias,
     child: Column(
       children: <Widget>[
-        ListTile(
+        MotionListTile(
           title: Text(title, style: Theme.of(context).textTheme.titleMedium),
           subtitle: Text('已选择 $count 项'),
           trailing: TextButton(
-            onPressed: rows.isEmpty || onSelectAll == null ? null : () => onSelectAll!(count != rows.length),
-            child: Text(count == rows.length && rows.isNotEmpty ? '取消全选' : '全选'),
+            onPressed: total == 0 || onSelectAll == null ? null : () => onSelectAll!(count != total),
+            child: Text(count == total && total > 0 ? '取消全选' : '全选'),
           ),
         ),
         const Divider(height: 1),
@@ -558,9 +666,12 @@ class _FeedbackCard extends StatelessWidget {
     final tokens = AppThemeTokens.of(context);
     return Semantics(
       liveRegion: true,
-      child: Card(
+      child: MotionCard(
         color: isError ? tokens.warning.withValues(alpha: 0.12) : tokens.accentSoft,
-        child: ListTile(leading: Icon(isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded), title: Text(message)),
+        child: MotionListTile(
+          leading: Icon(isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded),
+          title: Text(message),
+        ),
       ),
     );
   }
@@ -569,6 +680,13 @@ class _FeedbackCard extends StatelessWidget {
 LanSyncBookConflict? _conflictFor(ImportExportImportPlan plan, String identity) {
   for (final conflict in plan.preview.conflicts) {
     if (conflict.identity == identity) return conflict;
+  }
+  return null;
+}
+
+LanSyncLocalDocumentConflict? _localConflictFor(ImportExportImportPlan plan, String documentId) {
+  for (final conflict in plan.preview.localDocumentConflicts) {
+    if (conflict.documentId == documentId) return conflict;
   }
   return null;
 }
@@ -593,4 +711,12 @@ String _formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KiB';
   return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
+}
+
+String _localDocumentSubtitle(LanSyncLocalDocumentDescriptor document) {
+  final isComic = document.readingKind == LanSyncLocalReadingKind.comic;
+  final bookmarkCount = isComic ? document.mangaBookmarks.length : document.bookmarks.length;
+  final hasProgress = isComic ? document.mangaProgress != null : document.progress != null;
+  return '${document.format.toUpperCase()} 原文件 · ${_formatBytes(document.originalBytes)}'
+      '${hasProgress ? ' · 含阅读进度' : ''} · $bookmarkCount 个书签';
 }

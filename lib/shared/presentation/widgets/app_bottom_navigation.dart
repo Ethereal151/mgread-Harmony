@@ -1,24 +1,29 @@
-/// MgRead 底部导航的悬浮式外观与短时选中反馈。
+/// MgRead 手机底部导航与 TV 顶部导航。
 ///
 /// 职责：
-/// - 渲染四个主目的地与共享胶囊。
+/// - 渲染四个主目的地与共享胶囊；选中前后始终保留标签和图标位置。
 /// - 接收页面提供的目的地图标覆盖和显式长按回调。
 /// - 消费 MotionScope 的状态，不拥有跨路由 controller。
 ///
 /// 注意：
 /// - 跨路由移动、减少动态效果和资源释放属于 sibling MotionScope。
 /// - 本模块不处理导航路由或业务状态。
+/// - TV 搜索排最右且需 OK；其余目的地焦点到达即切换。
+/// - TV 顶栏在固定内容高度外预留系统安全区，避免状态栏重叠或压缩导航。
 ///
 library;
 
 export 'package:mg_read/shared/presentation/motion/app_bottom_navigation_motion_scope.dart';
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
 import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_top_navigation.dart';
 import 'package:mg_read/shared/presentation/motion/app_bottom_navigation_motion_scope.dart';
 
 /// Optional icon appearance supplied by a destination page.
@@ -29,8 +34,8 @@ final class AppNavigationIconOverride {
   final IconData selectedIcon;
 }
 
-/// Bottom destinations for the mobile-first root feature surfaces.
-class AppBottomNavigation extends StatelessWidget {
+/// Shared destinations: floating mobile bar or remote-operable TV app bar.
+class AppBottomNavigation extends StatelessWidget implements PreferredSizeWidget {
   /// Creates a navigation bar with one selected destination.
   const AppBottomNavigation({
     required this.selected,
@@ -49,7 +54,19 @@ class AppBottomNavigation extends StatelessWidget {
   final double height;
 
   @override
+  Size get preferredSize => Size.fromHeight(height);
+
+  @override
   Widget build(BuildContext context) {
+    if (TvModeScope.isEnabled(context)) {
+      return SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: height,
+          child: TvTopNavigation(selected: selected, onSelected: onSelected),
+        ),
+      );
+    }
     final AppBottomNavigationMotion? motion = AppBottomNavigationMotionScope.maybeOf(context);
     if (motion == null) {
       return AppBottomNavigationMotionScope(
@@ -239,7 +256,7 @@ class _AppNavigationItem extends StatelessWidget {
       button: true,
       selected: semanticallySelected,
       label: data.label,
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: InkResponse(
           key: ValueKey<String>('app-nav-${destination.name}'),
@@ -249,7 +266,7 @@ class _AppNavigationItem extends StatelessWidget {
           hoverColor: Colors.transparent,
           splashColor: Colors.transparent,
           highlightColor: Colors.transparent,
-          focusColor: tokens.focusRing.withValues(alpha: 0.16),
+          focusColor: AppMotion.disablesAnimations(context) ? Colors.transparent : tokens.focusRing.withValues(alpha: 0.16),
           child: SizedBox.expand(
             child: Stack(
               children: <Widget>[
@@ -257,7 +274,7 @@ class _AppNavigationItem extends StatelessWidget {
                   key: ValueKey<String>('app-nav-icon-motion-${destination.name}'),
                   duration: AppMotion.effectiveDuration(context, AppMotion.bottomNavigationIconResponse),
                   curve: visuallySelected ? AppMotion.navigationCurve : AppMotion.navigationReverseCurve,
-                  alignment: visuallySelected ? Alignment.center : const Alignment(0, AppMotion.bottomNavigationUnselectedIconAlignmentY),
+                  alignment: const Alignment(0, AppMotion.bottomNavigationUnselectedIconAlignmentY),
                   child: AnimatedScale(
                     duration: AppMotion.effectiveDuration(context, AppMotion.bottomNavigationIconResponse),
                     curve: visuallySelected ? AppMotion.navigationCurve : AppMotion.navigationReverseCurve,
@@ -286,15 +303,15 @@ class _AppNavigationItem extends StatelessWidget {
                       key: ValueKey<String>('app-nav-label-motion-${destination.name}'),
                       duration: AppMotion.effectiveDuration(context, AppMotion.bottomNavigationLabelResponse),
                       curve: visuallySelected ? AppMotion.navigationCurve : AppMotion.navigationReverseCurve,
-                      offset: visuallySelected ? const Offset(0, 0.28) : Offset.zero,
+                      offset: Offset.zero,
                       child: AnimatedScale(
                         duration: AppMotion.effectiveDuration(context, AppMotion.bottomNavigationLabelResponse),
                         curve: visuallySelected ? AppMotion.navigationCurve : AppMotion.navigationReverseCurve,
-                        scale: visuallySelected ? 0.82 : 1,
+                        scale: 1,
                         child: AnimatedOpacity(
                           duration: AppMotion.effectiveDuration(context, AppMotion.bottomNavigationLabelResponse),
                           curve: AppMotion.navigationCurve,
-                          opacity: visuallySelected ? 0 : 1,
+                          opacity: 1,
                           child: AnimatedDefaultTextStyle(
                             duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
                             curve: AppMotion.navigationCurve,

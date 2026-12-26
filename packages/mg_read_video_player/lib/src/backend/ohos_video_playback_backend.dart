@@ -73,8 +73,6 @@ final class OhosVideoPlaybackBackend implements VideoPlaybackBackend {
   StreamSubscription<OhosMediaEvent>? _events;
   String? _sessionId;
   int _generation = 0;
-  int _videoWidth = 640;
-  int _videoHeight = 360;
   // ignore: prefer_final_fields
   double _rate = 1;
   // ignore: prefer_final_fields
@@ -108,8 +106,6 @@ final class OhosVideoPlaybackBackend implements VideoPlaybackBackend {
       throw StateError('The selected video episode has no playback resource.');
     }
     final generation = ++_generation;
-    _videoWidth = 640;
-    _videoHeight = 360;
     _emit(
       VideoPlaybackBackendState(
         duration: episode.durationHint ?? Duration.zero,
@@ -209,14 +205,8 @@ final class OhosVideoPlaybackBackend implements VideoPlaybackBackend {
     final milliseconds = value is num ? value.toInt() : 0;
     switch (event.kind) {
       case 'videoSize':
-        final width = event.width;
-        final height = event.height;
-        if (width != null && height != null && width > 0 && height > 0) {
-          _videoWidth = width;
-          _videoHeight = height;
-          // Rebuild the FittedBox with the native stream's real aspect ratio.
-          _emit(_state.value.copyWith());
-        }
+        // Native SCALED_ASPECT owns resizing. Keep the mounted surface stable.
+        return;
       case 'playing':
         _emit(_state.value.copyWith(playing: value == true, buffering: false));
       case 'position':

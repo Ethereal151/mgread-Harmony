@@ -11,6 +11,7 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -26,10 +27,16 @@ import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 import 'package:mg_read/shared/presentation/widgets/app_page_backdrop.dart';
 import 'package:mg_read/shared/presentation/widgets/app_page_title.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
 export 'widgets/discovery_top_action.dart';
 
 part 'discovery_content_sections.dart';
+part 'discovery_carousel.dart';
+part 'discovery_ranking_sections.dart';
+part 'discovery_category_sections.dart';
+part 'discovery_editor_sections.dart';
 
 /// Mobile-first discovery presentation owned by the host UI layer.
 ///
@@ -73,7 +80,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return MotionScaffold(
       extendBody: true,
       body: AppPageBackdrop(
         style: AppPageBackdropStyle.discover,
@@ -88,7 +95,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                 return Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: AppSpacing.contentMaxWidth),
-                    child: Scrollbar(
+                    child: MotionScrollbar(
                       controller: _scrollController,
                       child: ListView(
                         key: const Key('discovery-page-content'),
@@ -106,6 +113,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                             onSourcePressed: widget.onSourcePressed ?? _showUnavailableMessage,
                             onSearchPressed: () => _handleDestinationSelected(AppNavigationDestination.search),
                             onToggleTheme: () => _handleToggleTheme(context),
+                            showThemeToggle: false,
                           ),
                           const SizedBox(height: 10),
                           DiscoveryTabs(tabs: _data.tabs, selectedTabId: _data.selectedTabId, onSelected: _handleTabSelected),
@@ -211,7 +219,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
     messenger
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('此操作尚未接入真实数据，可由后续功能替换。')));
+      ..showMotionSnackBar(context, const SnackBar(content: Text('此操作尚未接入真实数据，可由后续功能替换。')));
   }
 }
 
@@ -252,6 +260,35 @@ class DiscoveryTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    if (TvModeScope.isEnabled(context)) {
+      return Wrap(
+        key: barKey,
+        spacing: AppSpacing.regular,
+        runSpacing: AppSpacing.compact,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (onBackPressed != null)
+            DiscoveryTopAction(key: backButtonKey, tooltip: '返回上一级', icon: Icons.arrow_back_rounded, onPressed: onBackPressed!),
+          AppPageTitle(key: titleKey, title: title),
+          if (showSourceSelector) DiscoverySourceSelector(sourceName: sourceName, onPressed: onSourcePressed),
+          ...trailingActions,
+          if (onRefreshPressed != null)
+            DiscoveryTopAction(
+              key: const Key('discovery-refresh-action'),
+              tooltip: '刷新发现内容',
+              icon: Icons.refresh_rounded,
+              onPressed: onRefreshPressed!,
+            ),
+          if (showSearchAction)
+            DiscoveryTopAction(
+              key: const Key('discovery-search-action'),
+              tooltip: '搜索影视',
+              icon: Icons.search_rounded,
+              onPressed: onSearchPressed,
+            ),
+        ],
+      );
+    }
     return SizedBox(
       key: barKey,
       height: AppSpacing.discoveryHeaderHeight,
@@ -332,12 +369,32 @@ class DiscoverySourceSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
+    if (TvModeScope.isEnabled(context)) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: TvFocusable(
+          key: selectorKey ?? const Key('discovery-source-selector'),
+          label: label,
+          onPressed: onPressed,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(sourceName, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleMedium),
+              ),
+              const SizedBox(width: AppSpacing.unit),
+              const Icon(Icons.arrow_drop_down_rounded),
+            ],
+          ),
+        ),
+      );
+    }
     return Semantics(
       button: true,
       label: label,
-      child: Tooltip(
+      child: MotionTooltip(
         message: label,
-        child: Material(
+        child: MotionMaterial(
           color: Colors.transparent,
           child: InkWell(
             key: selectorKey ?? const Key('discovery-source-selector'),
@@ -420,7 +477,7 @@ class DiscoveryTab extends StatelessWidget {
       button: true,
       selected: selected,
       label: label,
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: InkResponse(
           key: ValueKey<String>('discovery-tab-$label'),
@@ -467,7 +524,7 @@ class DiscoveryHeroCard extends StatelessWidget {
     return Semantics(
       button: true,
       label: '打开书籍：${data.title}',
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
           key: const Key('discovery-hero-card'),

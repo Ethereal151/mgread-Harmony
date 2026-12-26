@@ -8,9 +8,12 @@
 /// - 不读取书架、封面缓存或持久化；封面继续使用共享请求组件。
 /// - 卡片模式必须保留列表模式已有的书籍操作，不建立第二套业务回调。
 /// - 图片解码前使用来源方向作为占位比例；解码后高度跟随原图像素比例。
+/// - 更新数量使用主题表面色胶囊，避免封面上的高饱和色圆点；超过 99 显示 99+。
+/// - 更多菜单与列表共用锚点弹层，卡片只拥有触发按钮的悬停/焦点外观。
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 
@@ -18,8 +21,10 @@ import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/features/library/presentation/library_book_list_view_data.dart';
 import 'package:mg_read/features/library/presentation/library_home_view_data.dart';
+import 'package:mg_read/features/library/presentation/widgets/library_anchored_menu.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_cover.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_list_action.dart';
+import 'package:mg_read/features/library/presentation/widgets/library_book_menu_action.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_removal_transition.dart';
 
 typedef LibraryBookGridActionSelected = void Function(LibraryBookListItemViewData book, LibraryBookListAction action);
@@ -130,7 +135,7 @@ class LibraryBookGridItem extends StatelessWidget {
       button: true,
       liveRegion: isPreparing,
       label: isPreparing ? '${data.title}，正在准备阅读内容' : _semanticLabel,
-      child: Material(
+      child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
           key: ValueKey<String>('library-book-card-${data.id}'),
@@ -167,17 +172,36 @@ class LibraryBookGridItem extends StatelessWidget {
                       ),
                     ),
                     if (metadataMode == LibraryHomeCoverMetadataMode.insideCover) Positioned.fill(child: _CoverMetadataOverlay(data: data)),
-                    if (data.hasAttentionIndicator)
+                    if (data.unreadChapterCount > 0 || data.hasAttentionIndicator)
                       Positioned(
                         left: AppSpacing.compact,
                         top: AppSpacing.compact,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
-                            color: tokens.notification,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: tokens.surface, width: 1.5),
+                            color: data.unreadChapterCount > 0 ? theme.colorScheme.surfaceContainerHigh : tokens.accent,
+                            borderRadius: AppRadii.pill,
+                            border: Border.all(color: theme.colorScheme.outlineVariant),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(color: tokens.shadow.withValues(alpha: 0.12), blurRadius: 4, offset: const Offset(0, 1)),
+                            ],
                           ),
-                          child: const SizedBox.square(dimension: AppSpacing.unreadDotSize + 2),
+                          child: data.unreadChapterCount > 0
+                              ? Container(
+                                  constraints: const BoxConstraints(minWidth: 26, minHeight: 22),
+                                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
+                                  child: Center(
+                                    child: Text(
+                                      data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
+                                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                        color: theme.colorScheme.onSurface,
+                                        fontSize: 11,
+                                        height: 1,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.square(dimension: AppSpacing.unreadDotSize + 2),
                         ),
                       ),
                     if (!isPreparing && showMenu)
@@ -191,7 +215,10 @@ class LibraryBookGridItem extends StatelessWidget {
                         child: DecoratedBox(
                           decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.22), borderRadius: AppRadii.bookCover),
                           child: const Center(
-                            child: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                            child: SizedBox.square(
+                              dimension: 24,
+                              child: MotionCircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            ),
                           ),
                         ),
                       ),
@@ -199,6 +226,7 @@ class LibraryBookGridItem extends StatelessWidget {
                 ),
                 if (metadataMode == LibraryHomeCoverMetadataMode.belowCover) ...<Widget>[
                   const SizedBox(height: AppSpacing.compact),
+                  _BookReadingLabel(data: data),
                   Text(
                     data.title,
                     maxLines: 2,
@@ -226,6 +254,32 @@ class LibraryBookGridItem extends StatelessWidget {
   String get _semanticLabel {
     final String? subtitle = data.subtitle;
     return subtitle == null || subtitle.isEmpty ? data.title : '${data.title}，$subtitle';
+  }
+}
+
+/// 内容类型和真实阅读进度共享一行，不占用封面角上的更新与菜单位置。
+class _BookReadingLabel extends StatelessWidget {
+  const _BookReadingLabel({required this.data, this.onCover = false});
+  final LibraryBookListItemViewData data;
+  final bool onCover;
+  @override
+  Widget build(BuildContext context) {
+    final kind = switch (data.contentKind) {
+      ContentKind.novel => '小说',
+      ContentKind.manga => '漫画',
+      ContentKind.audio => '音频',
+      ContentKind.video => '视频',
+    };
+    final progress = data.readingProgress;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.unit),
+      child: Text(
+        progress == null ? kind : '$kind · ${(progress.clamp(0, 1) * 100).round()}%',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onCover ? Colors.white : AppThemeTokens.of(context).accent),
+      ),
+    );
   }
 }
 
@@ -270,6 +324,7 @@ class _CoverMetadataOverlay extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
+                  _BookReadingLabel(data: data, onCover: true),
                   Text(
                     data.title,
                     key: Key('library-grid-book-overlay-title-${data.id}'),
@@ -355,36 +410,34 @@ class _GridBookMenuState extends State<_GridBookMenu> {
 
     final Widget button;
     if (widget.actions.isNotEmpty && widget.onAction != null) {
-      button = PopupMenuButton<LibraryBookListAction>(
+      button = LibraryAnchoredMenu(
         key: Key('library-grid-book-overflow-menu-${widget.book.id}'),
         tooltip: '书籍更多操作',
-        position: PopupMenuPosition.under,
-        shape: RoundedRectangleBorder(borderRadius: AppRadii.surface),
-        elevation: 4,
-        onOpened: () => setState(() => _isMenuOpen = true),
-        onCanceled: () => setState(() => _isMenuOpen = false),
-        onSelected: (LibraryBookListAction action) {
-          setState(() => _isMenuOpen = false);
-          widget.onAction!(action);
-        },
-        itemBuilder: (BuildContext context) => <PopupMenuEntry<LibraryBookListAction>>[
+        menuKey: Key('library-grid-book-popup-${widget.book.id}'),
+        onOpenChanged: (bool open) => setState(() => _isMenuOpen = open),
+        actions: <LibraryAnchoredMenuAction>[
           for (final LibraryBookListAction action in widget.actions)
-            PopupMenuItem<LibraryBookListAction>(
+            action.toMenuAction(
+              widget.book,
               key: Key('library-grid-book-action-${widget.book.id}-${action.id}'),
-              value: action,
-              child: Text(action.labelFor(widget.book)),
+              onSelected: () => widget.onAction!(action),
             ),
         ],
-        child: trigger,
+        triggerBuilder: (BuildContext context, VoidCallback onPressed) => MotionTooltip(
+          message: '书籍更多操作',
+          child: InkWell(onTap: onPressed, customBorder: const CircleBorder(), child: trigger),
+        ),
       );
     } else {
-      button = IconButton(
-        tooltip: '书籍更多操作',
-        onPressed: widget.onMore,
-        padding: EdgeInsets.zero,
-        iconSize: 17,
-        style: IconButton.styleFrom(minimumSize: const Size.square(32), fixedSize: const Size.square(32)),
-        icon: trigger,
+      button = MotionIconButtonSurface(
+        child: IconButton(
+          tooltip: '书籍更多操作',
+          onPressed: widget.onMore,
+          padding: EdgeInsets.zero,
+          iconSize: 17,
+          style: IconButton.styleFrom(minimumSize: const Size.square(32), fixedSize: const Size.square(32)),
+          icon: trigger,
+        ),
       );
     }
 

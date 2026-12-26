@@ -3,6 +3,7 @@
 /// Responsibilities:
 /// - Compose the backend surface with package-owned dark video presentation.
 /// - Route pointer, keyboard and back intents to the session coordinator.
+/// - Keep host actions inside adaptive chrome so they share visibility and locking.
 ///
 /// Notes:
 /// - System text scaling is preserved; child controls own narrow-layout safety.
@@ -13,6 +14,7 @@ library;
 // library-level public naming rules.
 // ignore_for_file: public_member_api_docs
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -29,6 +31,8 @@ import 'video_player_completion_layer.dart';
 import 'video_player_gestures.dart';
 import 'video_player_status_layer.dart';
 import 'video_player_visuals.dart';
+import 'video_player_tv_chrome.dart';
+import 'video_tv_shortcuts.dart';
 
 final _videoPlayerSystemUiStyle = Platform.operatingSystem == 'ohos'
     ? const SystemUiOverlayStyle(
@@ -59,6 +63,10 @@ final class VideoPlayerStage extends StatelessWidget {
     required this.snapshot,
     required this.activeEpisode,
     required this.focusNode,
+    this.tvMode = false,
+    this.topRightAction,
+    this.tvAction,
+    this.tvPlayFocus,
     required this.exitAuthorized,
     required this.onPopAttempt,
     required this.onKeyEvent,
@@ -81,6 +89,7 @@ final class VideoPlayerStage extends StatelessWidget {
     this.supportsSystemVolume = true,
     required this.onInteractionStart,
     required this.onInteractionEnd,
+    required this.onControlsHoverChanged,
     required this.onFit,
     required this.onEpisodes,
     required this.onFullscreen,
@@ -94,6 +103,10 @@ final class VideoPlayerStage extends StatelessWidget {
   final VideoPlayerSnapshot snapshot;
   final VideoEpisode? activeEpisode;
   final FocusNode focusNode;
+  final bool tvMode;
+  final Widget? topRightAction;
+  final VideoPlayerTvAction? tvAction;
+  final FocusNode? tvPlayFocus;
   final bool exitAuthorized;
   final VoidCallback onPopAttempt;
   final KeyEventResult Function(FocusNode, KeyEvent) onKeyEvent;
@@ -116,6 +129,7 @@ final class VideoPlayerStage extends StatelessWidget {
   final bool supportsSystemVolume;
   final VoidCallback onInteractionStart;
   final VoidCallback onInteractionEnd;
+  final ValueChanged<bool> onControlsHoverChanged;
   final Future<void> Function() onFit;
   final Future<void> Function() onEpisodes;
   final Future<void> Function(bool) onFullscreen;
@@ -127,116 +141,141 @@ final class VideoPlayerStage extends StatelessWidget {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: _videoPlayerSystemUiStyle,
-      child: Theme(
+      child: MotionTheme(
         data: videoPlayerTheme(),
-        child: PopScope<void>(
-          canPop: exitAuthorized,
-          onPopInvokedWithResult: (bool didPop, void result) {
-            if (!didPop) onPopAttempt();
-          },
-          child: Focus(
-            focusNode: focusNode,
-            autofocus: true,
-            onKeyEvent: onKeyEvent,
-            child: Listener(
-              // OHOS touch input can report transient hover events while a
-              // finger is landing. Treat hover as a desktop-mouse affordance
-              // only; otherwise one touch can repeatedly show and reschedule
-              // the controls, producing a visible flash.
-              onPointerHover: (event) {
-                if (event.kind != PointerDeviceKind.mouse) return;
-                onInteractionStart();
-                onInteractionEnd();
-              },
-              child: Scaffold(
-                backgroundColor: const Color(0xFF050607),
-                body: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    Stack(
-                      key: const Key('video-player-surface'),
-                      fit: StackFit.expand,
-                      children: <Widget>[
-                        backend.buildSurface(
-                          key: const Key('video-player-engine-surface'),
-                          fit: videoBoxFit(snapshot.fitMode),
+        child: VideoTvShortcuts(
+          enabled: tvMode,
+          child: PopScope<void>(
+            canPop: exitAuthorized,
+            onPopInvokedWithResult: (bool didPop, void result) {
+              if (!didPop) onPopAttempt();
+            },
+            child: Focus(
+              focusNode: focusNode,
+              autofocus: true,
+              skipTraversal: tvMode,
+              onKeyEvent: onKeyEvent,
+              child: Listener(
+                onPointerHover: (event) {
+                  if (event.kind != PointerDeviceKind.mouse) return;
+                  onInteractionStart();
+                  onInteractionEnd();
+                },
+                child: MotionScaffold(
+                  backgroundColor: videoPlayerBackground,
+                  body: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      Stack(
+                        key: const Key('video-player-surface'),
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          backend.buildSurface(
+                            key: const Key('video-player-engine-surface'),
+                            fit: videoBoxFit(snapshot.fitMode),
+                          ),
+                        ],
+                      ),
+                      if (!snapshot.firstFrameReady ||
+                          snapshot.status != VideoPlayerStatus.ready)
+                        VideoSessionStatusLayer(
+                          snapshot: snapshot,
+                          onRetry: onRetry,
+                          onExit: onExit,
+                          onEpisodes: onEpisodes,
                         ),
-                      ],
-                    ),
-                    if (!snapshot.firstFrameReady ||
-                        snapshot.status != VideoPlayerStatus.ready)
-                      VideoSessionStatusLayer(
-                        snapshot: snapshot,
-                        onRetry: onRetry,
-                        onExit: onExit,
-                        onEpisodes: onEpisodes,
-                      ),
-                    if (snapshot.status == VideoPlayerStatus.ready)
-                      _VideoPlayerInteractionLayer(
-                        controller: controller,
-                        snapshot: snapshot,
-                        activeEpisode: activeEpisode,
-                        reduceMotion: reduceMotion,
-                        onToggleControls: onToggleControls,
-                        onExit: onExit,
-                        onPlayOrPause: onPlayOrPause,
-                        onSeek: onSeek,
-                        onRate: onRate,
-                        onEnhancementMode: onEnhancementMode,
-                        onReadSystemVolume: onReadSystemVolume,
-                        onSystemVolume: onSystemVolume,
-                        supportsBufferedPosition: supportsBufferedPosition,
-                        supportsEnhancement: supportsEnhancement,
-                        supportsSystemVolume: supportsSystemVolume,
-                        onPreviousEpisode: onPreviousEpisode,
-                        onNextEpisode: onNextEpisode,
-                        onAutoAdvance: onAutoAdvance,
-                        onInteractionStart: onInteractionStart,
-                        onInteractionEnd: onInteractionEnd,
-                        onFit: onFit,
-                        onEpisodes: onEpisodes,
-                        onFullscreen: onFullscreen,
-                        onReadBrightness: onReadBrightness,
-                        onBrightness: onBrightness,
-                      ),
-                    if (snapshot.status == VideoPlayerStatus.ready)
-                      VideoPlayerBufferingIndicator(
-                        buffering: snapshot.buffering && !snapshot.completed,
-                      ),
-                    if (snapshot.status == VideoPlayerStatus.ready &&
-                        snapshot.completed &&
-                        (!snapshot.autoAdvance || !snapshot.hasNextEpisode))
-                      VideoPlayerCompletionLayer(
-                        snapshot: snapshot,
-                        onReplay: () => unawaited(onReplay()),
-                        onNextEpisode: () => unawaited(onNextEpisode()),
-                      ),
-                    if (snapshot.fullscreenRequested &&
-                        snapshot.controlsVisible)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: SafeArea(
-                          minimum: const EdgeInsets.only(left: 8),
-                          child: IconButton.filledTonal(
-                            key: const Key('video-player-controls-lock'),
-                            tooltip: snapshot.controlsLocked ? '解锁手势' : '锁定手势',
-                            onPressed: () => unawaited(
-                              onControlsLocked(!snapshot.controlsLocked),
-                            ),
-                            style: IconButton.styleFrom(
-                              backgroundColor: const Color(0xA305070A),
-                              foregroundColor: videoPlayerForeground,
-                            ),
-                            icon: Icon(
-                              snapshot.controlsLocked
-                                  ? Icons.lock_rounded
-                                  : Icons.lock_open_rounded,
-                              size: 20,
+                      if (snapshot.status == VideoPlayerStatus.ready && tvMode)
+                        VideoPlayerTvChrome(
+                          snapshot: snapshot,
+                          playFocus: tvPlayFocus!,
+                          onPlay: onPlayOrPause,
+                          onSeek: onSeek,
+                          onEpisodes: onEpisodes,
+                          onNext: onNextEpisode,
+                          onPrevious: onPreviousEpisode,
+                          onRate: onRate,
+                          onFit: onFit,
+                          onExit: onExit,
+                          onReveal: onToggleControls,
+                          onInteractionStart: onInteractionStart,
+                          onInteractionEnd: onInteractionEnd,
+                          hostAction: tvAction,
+                        ),
+                      if (snapshot.status == VideoPlayerStatus.ready && !tvMode)
+                        _VideoPlayerInteractionLayer(
+                          supportsBufferedPosition: supportsBufferedPosition,
+                          supportsEnhancement: supportsEnhancement,
+                          supportsSystemVolume: supportsSystemVolume,
+                          controller: controller,
+                          snapshot: snapshot,
+                          activeEpisode: activeEpisode,
+                          topRightAction: topRightAction,
+                          onControlsHoverChanged: onControlsHoverChanged,
+                          reduceMotion: reduceMotion,
+                          onToggleControls: onToggleControls,
+                          onExit: onExit,
+                          onPlayOrPause: onPlayOrPause,
+                          onSeek: onSeek,
+                          onRate: onRate,
+                          onEnhancementMode: onEnhancementMode,
+                          onReadSystemVolume: onReadSystemVolume,
+                          onSystemVolume: onSystemVolume,
+                          onPreviousEpisode: onPreviousEpisode,
+                          onNextEpisode: onNextEpisode,
+                          onAutoAdvance: onAutoAdvance,
+                          onInteractionStart: onInteractionStart,
+                          onInteractionEnd: onInteractionEnd,
+                          onFit: onFit,
+                          onEpisodes: onEpisodes,
+                          onFullscreen: onFullscreen,
+                          onReadBrightness: onReadBrightness,
+                          onBrightness: onBrightness,
+                        ),
+                      if (snapshot.status == VideoPlayerStatus.ready)
+                        VideoPlayerBufferingIndicator(
+                          buffering: snapshot.buffering && !snapshot.completed,
+                        ),
+                      if (snapshot.status == VideoPlayerStatus.ready &&
+                          snapshot.completed &&
+                          (!snapshot.autoAdvance || !snapshot.hasNextEpisode))
+                        VideoPlayerCompletionLayer(
+                          snapshot: snapshot,
+                          onReplay: () => unawaited(onReplay()),
+                          onNextEpisode: () => unawaited(onNextEpisode()),
+                        ),
+                      if (!tvMode &&
+                          !videoPlayerUsesPointerControls(context) &&
+                          snapshot.fullscreenRequested &&
+                          snapshot.controlsVisible)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SafeArea(
+                            minimum: const EdgeInsets.only(left: 8),
+                            child: MotionIconButtonSurface(
+                              child: IconButton.filledTonal(
+                                key: const Key('video-player-controls-lock'),
+                                tooltip: snapshot.controlsLocked
+                                    ? '解锁手势'
+                                    : '锁定手势',
+                                onPressed: () => unawaited(
+                                  onControlsLocked(!snapshot.controlsLocked),
+                                ),
+                                style: IconButton.styleFrom(
+                                  backgroundColor: const Color(0xA305070A),
+                                  foregroundColor: videoPlayerForeground,
+                                ),
+                                icon: Icon(
+                                  snapshot.controlsLocked
+                                      ? Icons.lock_rounded
+                                      : Icons.lock_open_rounded,
+                                  size: 20,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -252,6 +291,7 @@ final class _VideoPlayerInteractionLayer extends StatefulWidget {
     required this.controller,
     required this.snapshot,
     required this.activeEpisode,
+    required this.topRightAction,
     required this.reduceMotion,
     required this.onToggleControls,
     required this.onExit,
@@ -266,6 +306,7 @@ final class _VideoPlayerInteractionLayer extends StatefulWidget {
     required this.onAutoAdvance,
     required this.onInteractionStart,
     required this.onInteractionEnd,
+    required this.onControlsHoverChanged,
     required this.onFit,
     required this.onEpisodes,
     required this.onFullscreen,
@@ -279,6 +320,7 @@ final class _VideoPlayerInteractionLayer extends StatefulWidget {
   final VideoPlayerController controller;
   final VideoPlayerSnapshot snapshot;
   final VideoEpisode? activeEpisode;
+  final Widget? topRightAction;
   final bool reduceMotion;
   final Future<void> Function() onToggleControls;
   final Future<void> Function() onExit;
@@ -293,6 +335,7 @@ final class _VideoPlayerInteractionLayer extends StatefulWidget {
   final Future<void> Function(bool) onAutoAdvance;
   final VoidCallback onInteractionStart;
   final VoidCallback onInteractionEnd;
+  final ValueChanged<bool> onControlsHoverChanged;
   final Future<void> Function() onFit;
   final Future<void> Function() onEpisodes;
   final Future<void> Function(bool) onFullscreen;
@@ -350,26 +393,36 @@ final class _VideoPlayerInteractionLayerState
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        VideoPlayerGestureLayer(
-          snapshot: snapshot,
-          onToggleControls: () => unawaited(widget.onToggleControls()),
-          onPlayOrPause: () => unawaited(widget.onPlayOrPause()),
-          onSeekPreviewChanged: _updateSeekPreview,
-          onSeekPreviewEnded: (position) =>
-              unawaited(_commitSeekPreview(position)),
-          onSeekPreviewCanceled: _cancelSeekPreview,
-          onRate: (value) => unawaited(widget.onRate(value)),
-          onReadSystemVolume: widget.onReadSystemVolume,
-          onSystemVolume: widget.onSystemVolume,
-          supportsSystemVolume: widget.supportsSystemVolume,
-          onReadBrightness: widget.onReadBrightness,
-          onBrightness: (value) => unawaited(widget.onBrightness(value)),
-          locked: snapshot.controlsLocked,
-          onInteractionStart: widget.onInteractionStart,
-          onInteractionEnd: widget.onInteractionEnd,
-        ),
+        if (videoPlayerUsesPointerControls(context))
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: () => unawaited(widget.onPlayOrPause()),
+            onDoubleTap: () =>
+                unawaited(widget.onFullscreen(!snapshot.fullscreenRequested)),
+          )
+        else
+          VideoPlayerGestureLayer(
+            snapshot: snapshot,
+            onToggleControls: () => unawaited(widget.onToggleControls()),
+            onPlayOrPause: () => unawaited(widget.onPlayOrPause()),
+            onSeekPreviewChanged: _updateSeekPreview,
+            onSeekPreviewEnded: (position) =>
+                unawaited(_commitSeekPreview(position)),
+            onSeekPreviewCanceled: _cancelSeekPreview,
+            onRate: (value) => unawaited(widget.onRate(value)),
+            onReadSystemVolume: widget.onReadSystemVolume,
+            onSystemVolume: widget.onSystemVolume,
+            supportsSystemVolume: widget.supportsSystemVolume,
+            onReadBrightness: widget.onReadBrightness,
+            onBrightness: (value) => unawaited(widget.onBrightness(value)),
+            locked: snapshot.controlsLocked,
+            onInteractionStart: widget.onInteractionStart,
+            onInteractionEnd: widget.onInteractionEnd,
+          ),
         if (!snapshot.controlsLocked)
           VideoPlayerChrome(
+            topRightAction: widget.topRightAction,
+            onControlsHoverChanged: widget.onControlsHoverChanged,
             controller: widget.controller,
             snapshot: snapshot,
             activeEpisode: widget.activeEpisode,
@@ -392,26 +445,6 @@ final class _VideoPlayerInteractionLayerState
             supportsBufferedPosition: widget.supportsBufferedPosition,
             onInteractionStart: widget.onInteractionStart,
             onInteractionEnd: widget.onInteractionEnd,
-          ),
-        if (!snapshot.controlsLocked &&
-            !snapshot.playing &&
-            !snapshot.completed &&
-            _seekPreviewPosition == null)
-          Center(
-            child: IconButton(
-              key: const Key('video-player-paused-play'),
-              tooltip: '播放',
-              onPressed: () => unawaited(widget.onPlayOrPause()),
-              iconSize: 34,
-              style: IconButton.styleFrom(
-                fixedSize: const Size.square(58),
-                backgroundColor: const Color(0x38FFFFFF),
-                foregroundColor: Colors.white,
-                side: const BorderSide(color: Color(0x52FFFFFF)),
-                shape: const CircleBorder(),
-              ),
-              icon: const Icon(Icons.play_arrow_rounded),
-            ),
           ),
         if (_seekPreviewPosition case final position?)
           _SeekPreviewOverlay(position: position, duration: snapshot.duration),

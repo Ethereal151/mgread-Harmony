@@ -10,6 +10,7 @@
 ///
 library;
 
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -33,7 +34,7 @@ class LibraryBookSwipeActions extends StatefulWidget {
 
 class _LibraryBookSwipeActionsState extends State<LibraryBookSwipeActions> with SingleTickerProviderStateMixin {
   static const double _buttonWidth = 84;
-  static const Duration _animationDuration = Duration(milliseconds: 220);
+  static const Duration _animationDuration = AppMotion.contentChange;
 
   late final AnimationController _animationController;
   Animation<double>? _animation;
@@ -49,6 +50,12 @@ class _LibraryBookSwipeActionsState extends State<LibraryBookSwipeActions> with 
         if (!mounted || _animation == null) return;
         setState(() => _offset = _animation!.value);
       });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AppMotion.disablesAnimations(context) && _animationController.isAnimating) _animationController.value = 1;
   }
 
   @override
@@ -90,7 +97,7 @@ class _LibraryBookSwipeActionsState extends State<LibraryBookSwipeActions> with 
                           for (final action in widget.actions)
                             SizedBox(
                               width: _buttonWidth,
-                              child: Material(
+                              child: MotionMaterial(
                                 color: _actionColor(theme, tokens, action),
                                 child: InkWell(
                                   key: ValueKey<String>('library-book-swipe-action-${action.id}'),

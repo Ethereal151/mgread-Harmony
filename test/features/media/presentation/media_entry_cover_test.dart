@@ -16,6 +16,48 @@ import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/media/presentation/media_entry_cover.dart';
 
 void main() {
+  testWidgets('short video failure screen keeps retry and back clear of artwork', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(640, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var retries = 0;
+    var exits = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaEntryCoverSurface(
+          kind: MediaEntryKind.video,
+          title: '短屏播放',
+          coverBytes: null,
+          failureMessage: '无法连接到播放服务',
+          onRetry: () => retries++,
+          onExit: () => exits++,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('default-cover-kind-video')), findsNothing);
+    final back = find.byKey(const Key('media-entry-back'));
+    expect(tester.getBottomLeft(back).dy, lessThan(tester.getTopLeft(find.text('视频暂时无法打开')).dy));
+    await tester.tap(find.byKey(const Key('media-entry-retry')));
+    await tester.tap(back);
+    expect((retries, exits), (1, 1));
+  });
+  testWidgets('corrupt artwork keeps a visible fallback and cover failure state', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaEntryCoverSurface(kind: MediaEntryKind.audio, title: '坏封面', coverBytes: const [0], onExit: () {}),
+      ),
+    );
+    await tester.runAsync(() async {
+      final image = tester.widget<Image>(find.byKey(const Key('media-entry-cover-image')));
+      await precacheImage(image.image, tester.element(find.byType(MediaEntryCoverSurface)), onError: (_, _) {});
+    });
+    await tester.pump();
+    expect(find.byKey(const Key('cover-load-failed')), findsOneWidget);
+    expect(find.byKey(const ValueKey('default-cover-kind-audio')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('shows the local novel cover immediately while audio prepares', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -25,7 +67,10 @@ void main() {
     );
 
     expect(find.byKey(const Key('media-entry-cover-image')), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+      find.descendant(of: find.byKey(const Key('media-entry-status')), matching: find.byType(CircularProgressIndicator)),
+      findsOneWidget,
+    );
     expect(find.text('正在准备音频'), findsOneWidget);
     expect(tester.getSemantics(find.byKey(const Key('media-entry-status'))).label, contains('正在准备音频'));
     final region = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(find.byType(AnnotatedRegion<SystemUiOverlayStyle>));
@@ -102,18 +147,28 @@ void main() {
     expect(exits, 1);
   });
 
-  testWidgets('shows video artwork in the player viewport without stretching it', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: MediaEntryCoverSurface(kind: MediaEntryKind.video, title: '横屏视频', coverBytes: _onePixelPng, onExit: () {}),
-      ),
-    );
+  for (final kind in MediaEntryKind.values) {
+    testWidgets('fills the ${kind.name} viewport with artwork behind safe insets without stretching it', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: MediaQuery(
+            data: const MediaQueryData(size: Size(800, 600), padding: EdgeInsets.fromLTRB(24, 48, 24, 32)),
+            child: MediaEntryCoverSurface(kind: kind, title: '测试媒体', coverBytes: _onePixelPng, onExit: () {}),
+          ),
+        ),
+      );
 
-    final image = tester.widget<Image>(find.byKey(const Key('media-entry-cover-image')));
-    expect(image.fit, BoxFit.contain);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
-  });
+      final image = tester.widget<Image>(find.byKey(const Key('media-entry-cover-image')));
+      expect(image.fit, BoxFit.contain);
+      expect(tester.getRect(find.byKey(const Key('media-entry-cover-image'))), const Rect.fromLTWH(0, 0, 800, 600));
+      expect(tester.getTopLeft(find.byKey(const Key('media-entry-back'))).dy, 48);
+      expect(
+        find.descendant(of: find.byKey(const Key('media-entry-status')), matching: find.byType(CircularProgressIndicator)),
+        findsOneWidget,
+      );
+    });
+  }
 
   testWidgets('turns setup failure into a visible retry action', (tester) async {
     var retries = 0;

@@ -1,3 +1,7 @@
+/// Host-neutral comic metadata and persisted semantic reading state.
+/// Preferences normalize presentation values; hosts own their serialization.
+library;
+
 import 'package:flutter/foundation.dart';
 
 import 'models.dart';
@@ -457,6 +461,7 @@ class ComicReaderPreferences {
     this.readingMode = ComicReadingMode.verticalScroll,
     this.singleHandMode = false,
     this.imageSpacing = 0,
+    this.contentWidthFraction = 1,
   });
 
   /// Default settings used when the host has no saved value.
@@ -490,8 +495,12 @@ class ComicReaderPreferences {
   final bool singleHandMode;
 
   /// Legacy setting retained for persistence compatibility. Comic pages always
-  /// render edge-to-edge, so normalized values are zero.
+  /// render without vertical gaps, so normalized values are zero.
   final double imageSpacing;
+
+  /// Centered image width as a fraction of available reader width (0.1–1.0).
+  /// One uses the full width without an additional fixed pixel limit.
+  final double contentWidthFraction;
 
   /// Returns preferences constrained to safe layout ranges.
   ComicReaderPreferences normalized() => ComicReaderPreferences(
@@ -506,6 +515,9 @@ class ComicReaderPreferences {
     readingMode: readingMode,
     singleHandMode: singleHandMode,
     imageSpacing: 0,
+    contentWidthFraction: contentWidthFraction.isFinite
+        ? contentWidthFraction.clamp(.1, 1).toDouble()
+        : defaults.contentWidthFraction,
   );
 
   static double _nearestPageTurnFraction(double value) {
@@ -530,6 +542,7 @@ class ComicReaderPreferences {
     ComicReadingMode? readingMode,
     bool? singleHandMode,
     double? imageSpacing,
+    double? contentWidthFraction,
   }) => ComicReaderPreferences(
     brightness: brightness ?? this.brightness,
     keepScreenOn: keepScreenOn ?? this.keepScreenOn,
@@ -540,6 +553,7 @@ class ComicReaderPreferences {
     readingMode: readingMode ?? this.readingMode,
     singleHandMode: singleHandMode ?? this.singleHandMode,
     imageSpacing: imageSpacing ?? this.imageSpacing,
+    contentWidthFraction: contentWidthFraction ?? this.contentWidthFraction,
   );
 
   @override
@@ -553,7 +567,8 @@ class ComicReaderPreferences {
       pageTurnLayout == other.pageTurnLayout &&
       readingMode == other.readingMode &&
       singleHandMode == other.singleHandMode &&
-      imageSpacing == other.imageSpacing;
+      imageSpacing == other.imageSpacing &&
+      contentWidthFraction == other.contentWidthFraction;
 
   @override
   int get hashCode => Object.hash(
@@ -566,6 +581,7 @@ class ComicReaderPreferences {
     readingMode,
     singleHandMode,
     imageSpacing,
+    contentWidthFraction,
   );
 }
 
