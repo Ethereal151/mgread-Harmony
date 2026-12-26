@@ -42,6 +42,34 @@ void main() {
     expect(find.byKey(const Key('source-collection-import-selected')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('online catalog selector labels versions as install or update choices', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async => await showSourceCollectionImportSheet(context, _candidates(), onlineRepository: true),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('在线插件仓库'), findsOneWidget);
+    final newSource = tester.widget<CheckboxListTile>(find.byKey(const Key('source-collection-org.example.new')));
+    expect(((newSource.subtitle! as Padding).child as Text).data, '仓库版本 v1.0.0');
+    final installedSource = tester.widget<CheckboxListTile>(find.byKey(const Key('source-collection-org.example.same')));
+    expect(((installedSource.subtitle! as Padding).child as Text).data, contains('已是最新版本'));
+    expect(find.text('有更新'), findsOneWidget);
+    expect(find.text('未安装'), findsOneWidget);
+    expect(find.textContaining('devsync'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 List<SourceCollectionCandidate> _candidates() {
@@ -54,6 +82,7 @@ List<SourceCollectionCandidate> _candidates() {
     byteLength: bytes.length,
     checksum: '00000000',
     openBytes: () => Stream<List<int>>.value(bytes),
+    r18: false,
   );
   return <SourceCollectionCandidate>[
     SourceCollectionCandidate(
@@ -74,6 +103,16 @@ List<SourceCollectionCandidate> _candidates() {
         version: '1.0.0',
       ),
       installedName: 'same',
+    ),
+    SourceCollectionCandidate(
+      plugin: plugin('org.example.upgrade', '2.0.0-devsync.1790432259114.6a91949aea'),
+      plan: const PluginTransferPlanItem(
+        action: PluginTransferPlanAction.upgrade,
+        pluginId: 'org.example.upgrade',
+        receiverVersion: '1.0.0',
+        version: '2.0.0-devsync.1790432259114.6a91949aea',
+      ),
+      installedName: 'upgrade',
     ),
     SourceCollectionCandidate(
       plugin: plugin('org.example.old', '1.0.0'),

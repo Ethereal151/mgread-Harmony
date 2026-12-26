@@ -427,6 +427,16 @@ final pluginRuntimeStatusProvider = FutureProvider<PluginRuntimeStatus>((Ref ref
   }
 });
 
+/// Startup and on-demand connections use the same platform and ABI checks.
+/// The OHOS x64 emulator may register the channel with only a stub host.
+/// Delegate caching to PlatformCapabilities so a refreshed probe takes effect.
+final pluginRuntimeHostProbeProvider = Provider<Future<bool> Function()>(
+  (ref) => () async {
+    if (!PluginRuntime.isPlatformSupported || !platformCapabilities.supportsPluginRuntimeNode) return false;
+    return !platformCapabilities.isOhos || (await platformCapabilities.probe()).supportsOhosRuntime.available;
+  },
+);
+
 /// Process-wide Runtime readiness shared by app startup and every feature.
 ///
 /// The app warms this after its first frame. Keeping the result alive avoids
@@ -434,10 +444,8 @@ final pluginRuntimeStatusProvider = FutureProvider<PluginRuntimeStatus>((Ref ref
 /// consumers still share the Runtime Facade's one startup operation.
 final pluginRuntimeConnectionProvider = FutureProvider<PluginRuntimeConnection>((Ref ref) async {
   ref.watch(pluginRuntimeCatalogChangeProvider);
-  if (!PluginRuntime.isPlatformSupported) {
-    return const PluginRuntimeConnection(isHealthy: false, nodeVersion: '', runtimeVersion: '', plugins: <PluginRuntimePlugin>[]);
-  }
-  if (platformCapabilities.isOhos && !(await platformCapabilities.probe()).supportsOhosRuntime.available) {
+  final available = await ref.watch(pluginRuntimeHostProbeProvider)();
+  if (!available || !ref.mounted) {
     return const PluginRuntimeConnection(isHealthy: false, nodeVersion: '', runtimeVersion: '', plugins: <PluginRuntimePlugin>[]);
   }
   final gateway = ref.watch(pluginRuntimeGatewayProvider);
@@ -604,9 +612,12 @@ final class PluginRuntimeSourceImportController extends Notifier<PluginSourceImp
 
   /// Keeps the import lock active across collection selection, planning,
   /// confirmation and the single Runtime batch handoff.
-  Future<List<PluginTransferImportResult>?> importSourceCollection(Future<List<PluginTransferImportResult>?> Function() operation) async {
+  Future<List<PluginTransferImportResult>?> importSourceCollection(
+    Future<List<PluginTransferImportResult>?> Function() operation, {
+    String initialMessage = '正在准备数据源合集',
+  }) async {
     if (state.isImporting) return null;
-    state = const PluginSourceImportState(isImporting: true, message: '正在准备数据源合集', logs: <String>['正在准备数据源合集']);
+    state = PluginSourceImportState(isImporting: true, message: initialMessage, logs: <String>[initialMessage]);
     try {
       final results = await operation();
       if (results != null && results.isNotEmpty) {
