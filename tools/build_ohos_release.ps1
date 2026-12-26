@@ -395,20 +395,29 @@ function Ensure-OhosLocalPluginOverrides {
 
 function Ensure-FlutterPackageConfig {
   $packageConfig = Join-Path $projectRoot '.dart_tool\package_config.json'
-  # A reused runner can retain the previous checkout's package_config.json.
-  # Refresh before --no-pub even when the old file still exists.
-  Write-Host 'Resolving the checked-out pubspec.lock with the pinned OHOS Flutter SDK.'
+  # Refresh Dart resolution on every checkout. On provisioned OHOS runners
+  # Flutter's post-get plugin scan resolves integration_test before the local
+  # native overrides can be applied. Dart pub respects the same lockfile and
+  # leaves that manifest for Repair-OhosFlutterPluginDependencies below.
+  $plugins = Join-Path $projectRoot '.flutter-plugins-dependencies'
+  $pinnedDart = Join-Path $toolchain.Flutter.Root 'bin\dart.bat'
   Push-Location $projectRoot
   try {
-    & $flutter pub get --enforce-lockfile
+    if (Test-Path -LiteralPath $plugins -PathType Leaf) {
+      Write-Host 'Refreshing the Dart package graph with the pinned Flutter SDK.'
+      & $pinnedDart pub get --enforce-lockfile
+    } else {
+      Write-Host 'Bootstrapping Flutter plugin metadata on a clean OHOS host.'
+      & $flutter pub get --enforce-lockfile
+    }
     if ($LASTEXITCODE -ne 0) {
-      throw "Flutter pub get failed with exit code $LASTEXITCODE"
+      throw "Pinned pub get failed with exit code $LASTEXITCODE"
     }
   } finally {
     Pop-Location
   }
   if (-not (Test-Path -LiteralPath $packageConfig -PathType Leaf)) {
-    throw "Flutter pub get completed without producing: $packageConfig"
+    throw "Pinned pub get completed without producing: $packageConfig"
   }
 }
 
