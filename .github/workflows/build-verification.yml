@@ -7,6 +7,11 @@ on:
       - "**/*.md"
       - "docs/**"
   workflow_dispatch:
+    inputs:
+      install_test:
+        description: Install this signed build on the selected arm64 test device and check startup
+        type: boolean
+        default: false
 
 run-name: OHOS arm64 release @ ${{ github.sha }}
 
@@ -214,7 +219,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: mgread-ohos-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/mgread-ohos-release
+          path: ${{ runner.temp }}/mgread-ohos-release/MgRead-${{ steps.package.outputs.version }}-ohos-arm64.hap
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -227,6 +232,16 @@ jobs:
           if (Test-Path -LiteralPath $signingRoot) {
             Remove-Item -LiteralPath $signingRoot -Recurse -Force
           }
+
+      - name: Install signed HAP and check startup on a connected arm64 test device
+        if: success() && (inputs.install_test == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[ohos-install-test]')))
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          $hap = Join-Path $env:RUNNER_TEMP "mgread-ohos-release/MgRead-$env:APP_VERSION-ohos-arm64.hap"
+          & ./tools/test_ohos_signed_hap.ps1 -HapPath $hap -Version $env:APP_VERSION
 
   publish:
     if: github.ref == 'refs/heads/main'
