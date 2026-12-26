@@ -11,6 +11,7 @@ import {
   assertInlineJsonSize,
   assertStandardSourceContract,
   collectDiscoveryContinuations,
+  collectDiscoveryInputs,
   collectDiscoveryTargets,
   createSourceTestHarness,
   parseSourceTestArguments,
@@ -48,6 +49,17 @@ function fakePlugin(overrides = {}) {
     ...overrides,
   };
 }
+
+test('input-only discovery requires explicit search and follows the standard reading flow', async () => {
+  const input = { type: 'searchInput', id: 'link', label: '链接', placeholder: 'https://…', submitLabel: '读取' };
+  const discovery = { kind: 'document', document: { components: [{ type: 'section', children: [input] }] } };
+  assert.deepEqual(collectDiscoveryInputs(discovery), [input]);
+  assert.deepEqual(collectDiscoveryInputs({ kind: 'document', document: { components: [{ ...input, label: null }] } }), []);
+  const plugin = fakePlugin({ async discover() { return discovery; } });
+  await assert.rejects(runReadingSourceFlow({ plugin, discoverRequest: {} }), { code: 'source_discovery_empty' });
+  const flow = await runReadingSourceFlow({ plugin, discoverRequest: {}, searchRequest: { query: 'fixture' } });
+  assert.equal(flow.detail.id, 'novel:1');
+});
 
 test('asserts standard exports and package metadata with stable failures', () => {
   const plugin = fakePlugin();
@@ -106,6 +118,18 @@ test('creates an isolated host and records bounded resource metadata', async (t)
   assert.equal(fetchHeaders[1].get('user-agent'), 'source-specific');
   assert.deepEqual(harness.summary(), { resources: 1, logs: 1 });
   const webview = await activatedContext.webview.open();
+  let scoped;
+  await activatedContext.webview.withPage(async page => {
+    scoped = page;
+    await assert.rejects(activatedContext.webview.withPage(() => {}), { code: 'invalid_request' });
+    await assert.rejects(page.close(), { code: 'invalid_request' });
+    await page.navigate('https://fixture.invalid/test');
+    assert.equal(await page.getHtml(), 'ok');
+  });
+  await assert.rejects(scoped.getHtml(), { code: 'cancelled' });
+  await assert.rejects(activatedContext.webview.withPage({ timeoutMs: 20 }, () => new Promise(() => {})), { code: 'timeout' });
+  assert.equal(await activatedContext.webview.withPage(() => 'next'), 'next');
+  assert.equal((await activatedContext.browser.session.fetch({ url: 'https://fixture.invalid/data' })).body, 'ok');
   const boundaries = [
     [() => webview.executeJavaScript('return document.title;'), 'source_webview_script_unsupported', 'webview.evaluate'],
     [() => webview.cdp('Page.enable'), 'source_webview_cdp_unsupported', 'webview.cdp'],
@@ -113,6 +137,7 @@ test('creates an isolated host and records bounded resource metadata', async (t)
     [() => webview.inputText('fixture'), 'source_webview_interaction_required', 'webview.inputText'],
     [() => webview.key({ key: 'Enter' }), 'source_webview_interaction_required', 'webview.key'],
     [() => webview.waitForText({ text: 'ready', timeoutMs: 1_000 }), 'source_webview_wait_unsupported', 'webview.waitText'],
+    [() => webview.waitForSelector('main'), 'source_webview_wait_unsupported', 'webview.waitSelector'],
     [() => webview.show(), 'source_webview_interaction_required', 'webview.show'],
   ];
   for (const [operation, code, stage] of boundaries) {
@@ -175,6 +200,35 @@ test('reports a temporary WebView capability boundary as partial', async (t) => 
     summary: {},
   });
   assert.equal('failure' in report.sources[0], false);
+});
+
+test('checks a standalone JS source without a project or build script', async (t) => {
+  const repositoryRoot = await mkdtemp(join(tmpdir(), 'mgread-direct-source-cli-'));
+  t.after(() => rm(repositoryRoot, { force: true, recursive: true }));
+  const sourcesRoot = join(repositoryRoot, 'plugins', 'sources');
+  await mkdir(sourcesRoot, { recursive: true });
+  const file = join(sourcesRoot, 'fixture.mgplugin.js');
+  const metadata = { id: 'org.mgread.direct-fixture', version: '1.0.0', displayName: 'Fixture', pluginApi: 1,
+    sourceUrl: 'https://fixture.example/', contentKinds: ['novel'] };
+  await writeFile(file, `/* @mgread-source-v1\n${JSON.stringify(metadata)}\n*/\n
+    export function activate() {}
+    export function discover() {
+      const input = { type: 'searchInput', id: 'link', label: '链接', placeholder: 'URL', submitLabel: '读取' };
+      return { kind: 'document', document: { components: [{ type: 'section', children: [input] }] } };
+    }
+    export function search({ query }) { return { items: query === 'fixture' ? [{ id: 'novel:1' }] : [] }; }
+    export function getDetail({ id }) { return { id, title: 'fixture', contentKind: 'novel' }; }
+    export function getChapters() { return { items: [{ id: 'chapter:1' }] }; }
+    export function getContent({ chapterId }) { return { chapterId, contentKind: 'novel', text: 'fixture', pages: [] }; }
+  `);
+  const report = await runSourceProjects(parseSourceTestArguments(['--source-file', file, '--search-query', 'fixture'], {
+    cwd: repositoryRoot,
+  }));
+  assert.equal(report.sources[0].pluginId, metadata.id);
+  assert.equal(report.sources[0].summary?.chapterItems, 1);
+  const all = await runSourceProjects(parseSourceTestArguments(['--all'], { cwd: repositoryRoot }));
+  assert.equal(all.sources[0].pluginId, metadata.id);
+  assert.equal(all.sources[0].failure?.code, 'source_search_query_missing');
 });
 
 test('runtime-like fetch routes direct requests outside the configured fetch', async () => {

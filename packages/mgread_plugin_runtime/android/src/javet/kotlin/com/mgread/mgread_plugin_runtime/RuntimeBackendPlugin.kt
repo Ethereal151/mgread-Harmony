@@ -26,6 +26,8 @@ class JavetRuntimeBackendPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     private var channel: MethodChannel? = null
     private var applicationContext: Context? = null
     private var progressChannel: EventChannel? = null
+    private var proxyChannel: EventChannel? = null
+    private var proxyObserver: AndroidSystemProxyObserver? = null
     private var progressSink: EventChannel.EventSink? = null
     private var runtime: AndroidRuntimeHost? = null
     private var nodeBridge: AndroidNodeFlutterBridge? = null
@@ -71,7 +73,7 @@ class JavetRuntimeBackendPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         val assetRoot = binding.flutterAssets.getAssetFilePathByName(
             "packages/mgread_plugin_runtime/assets/runtime/android",
         )
-        runtime = AndroidRuntimeHost(context, assetRoot) { progress ->
+        if (android.os.Process.is64Bit()) runtime = AndroidRuntimeHost(context, assetRoot) { progress ->
             mainHandler.post {
                 progressSink?.success(
                     mapOf(
@@ -95,6 +97,9 @@ class JavetRuntimeBackendPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             binding.binaryMessenger,
             "mgread_plugin_runtime/android/progress",
         ).also { it.setStreamHandler(this) }
+        proxyObserver = AndroidSystemProxyObserver(context, ::readSystemProxyEnvironment)
+        proxyChannel = EventChannel(binding.binaryMessenger, "mgread_plugin_runtime/android/system_proxy")
+            .also { it.setStreamHandler(proxyObserver) }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -112,6 +117,10 @@ class JavetRuntimeBackendPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             return
         }
         when (call.method) {
+            "configureReaderProxy" -> {
+                host.configureReaderProxy(call.argument<String>("proxyUrl"))
+                result.success(null)
+            }
             "invoke" -> {
                 val requestId = call.argument<String>("requestId")
                 val method = call.argument<String>("method")
@@ -159,20 +168,14 @@ class JavetRuntimeBackendPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "pickAndImportLocalPlugin" -> {
                 openPluginPicker(result)
             }
-            "beginPluginTransfer" -> {
-                val pluginId = call.argument<String>("pluginId")
-                val version = call.argument<String>("version")
-                val bytes = call.argument<Number>("bytes")?.toLong()
-                val checksum = call.argument<String>("checksum")
-                val format = call.argument<String>("format")
-                if (pluginId.isNullOrBlank() || version.isNullOrBlank() || bytes == null || checksum.isNullOrBlank() || format.isNullOrBlank()) {
-                    result.error("invalid_request", "The plugin transfer metadata is invalid.", null)
+            "beginPluginTransferBatch" -> {
+                val artifacts = call.argument<List<Map<String, Any?>>>("artifacts")
+                if (artifacts.isNullOrEmpty()) {
+                    result.error("invalid_request", "The plugin transfer batch is invalid.", null)
                     return
                 }
-                host.beginPluginTransfer(pluginId, version, bytes, checksum, format) { error, id ->
-                    mainHandler.post {
-                        if (error == null) result.success(id) else result.error(error.code, error.message, null)
-                    }
+                host.beginPluginTransferBatch(artifacts) { error, batch ->
+                    mainHandler.post { if (error == null) result.success(batch) else result.error(error.code, error.message, null) }
                 }
             }
             "beginPluginTransferExport" -> {
@@ -210,38 +213,34 @@ class JavetRuntimeBackendPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 host.cancelPluginTransferExport(id)
                 result.success(null)
             }
-            "writePluginTransferChunk" -> {
-                val id = call.argument<String>("id")
-                val chunk = call.argument<ByteArray>("chunk")
-                if (id.isNullOrBlank() || chunk == null) {
-                    result.error("invalid_request", "The plugin transfer chunk is invalid.", null)
-                    return
-                }
-                host.writePluginTransferChunk(id, chunk) { error ->
-                    mainHandler.post {
-                        if (error == null) result.success(null) else result.error(error.code, error.message, null)
-                    }
-                }
-            }
             "finishPluginTransferBatch" -> {
-                val ids = call.argument<List<String>>("ids")
-                if (ids.isNullOrEmpty()) {
+                val id = call.argument<String>("id")
+                if (id.isNullOrEmpty()) {
                     result.error("invalid_request", "The plugin transfer batch is invalid.", null)
                     return
                 }
-                host.finishPluginTransferBatch(ids) { error ->
+                host.finishPluginTransferBatch(id) { error ->
                     mainHandler.post {
                         if (error == null) result.success(null) else result.error(error.code, error.message, null)
                     }
                 }
             }
             "cancelPluginTransferBatch" -> {
-                val ids = call.argument<List<String>>("ids")
-                if (ids.isNullOrEmpty()) {
+                val id = call.argument<String>("id")
+                if (id.isNullOrEmpty()) {
                     result.error("invalid_request", "The plugin transfer batch is invalid.", null)
                     return
                 }
-                host.cancelPluginTransferBatch(ids) { error ->
+                host.cancelPluginTransferBatch(id) { error ->
+                    mainHandler.post {
+                        if (error == null) result.success(null) else result.error(error.code, error.message, null)
+                    }
+                }
+            }
+            "stagePluginUpdateBatch" -> {
+                val id = call.argument<String>("id")
+                if (id.isNullOrEmpty()) result.error("invalid_request", "Missing source update batch.", null)
+                else host.stagePluginUpdateBatch(id) { error ->
                     mainHandler.post {
                         if (error == null) result.success(null) else result.error(error.code, error.message, null)
                     }
@@ -256,6 +255,10 @@ class JavetRuntimeBackendPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        proxyObserver?.dispose()
+        proxyObserver = null
+        proxyChannel?.setStreamHandler(null)
+        proxyChannel = null
         backendSettings?.dispose()
         backendSettings = null
         activityBinding?.removeActivityResultListener(activityResultListener)

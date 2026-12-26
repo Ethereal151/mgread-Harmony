@@ -10,7 +10,7 @@
     "npm": "11.19.1"
   },
   "scripts": {
-    "check:toolchain": "node probes/assert-toolchain.mjs",
+    "check:toolchain": "node probes/assert-toolchain.mjs && node ../../tools/generate_content_limits.mjs --check",
     "build": "npm run check:toolchain && node tools/clean-dist.mjs && tsc -p tsconfig.json && node tools/bundle-plugin-http-client.mjs && node tools/copy-debug-ui-assets.mjs && node tools/stage-flutter-android-runtime.mjs",
     "build:ohos-node": "bash tools/build-ohos-node.sh",
     "stage:ohos-node": "node tools/stage-ohos-node-runtime.mjs",
@@ -19,11 +19,16 @@
     "stage:flutter-windows": "npm run build && node tools/stage-flutter-windows-runtime.mjs",
     "stage:flutter-macos": "npm run build && node tools/stage-flutter-macos-runtime.mjs",
     "typecheck": "npm run check:toolchain && tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && npm run test:compiled",
+    "test:compiled": "npm run check:toolchain && node --test test/*.test.mjs",
     "test:flutter-desktop": "npm run build && cd ../mgread_plugin_runtime && flutter pub get && flutter test",
+    "verify:staged-windows": "node --test tools/verify-staged-windows-runtime.mjs",
     "check:no-native-addons": "npm run check:toolchain && node probes/check-no-native-addons.mjs",
     "verify": "npm run typecheck && npm test && npm run check:no-native-addons",
-    "verify:desktop": "npm run verify && npm run test:flutter-desktop"
+    "verify:desktop": "npm run verify && npm run test:flutter-desktop",
+    "test:bun": "npm run build && npm run test:bun:compiled",
+    "test:bun:compiled": "npm run check:toolchain && node tools/test-bun-runtime.mjs",
+    "verify:staged-bun": "node --test tools/verify-staged-bun-runtime.mjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",

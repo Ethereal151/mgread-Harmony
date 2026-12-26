@@ -327,12 +327,17 @@ function encodeRecord(record: InstalledPluginCatalogRecord): Readonly<Record<str
       name: descriptor.name,
       packageMode: descriptor.packageMode,
       pluginApi: descriptor.pluginApi,
+      ...(descriptor.r18 === undefined ? {} : { r18: descriptor.r18 }),
+      ...(descriptor.sourceUrl === undefined ? {} : { sourceUrl: descriptor.sourceUrl }),
+      ...(descriptor.sourceState === undefined ? {} : { sourceState: descriptor.sourceState }),
+      ...(descriptor.sourceStateReason === undefined ? {} : { sourceStateReason: descriptor.sourceStateReason }),
       version: descriptor.version,
     },
     enabled: record.snapshot.enabled,
     id: record.snapshot.id,
     pendingVersion: record.snapshot.pendingVersion,
     status: record.snapshot.status,
+    sourceUrl: record.snapshot.sourceUrl,
     uninstallPending: record.uninstallPending,
   });
 }
@@ -373,6 +378,8 @@ function decodeDescriptor(value: unknown, pluginId: string, dataRoot: string): P
       (value.packageMode !== "archive" && value.packageMode !== "single-file") ||
       !Array.isArray(value.contentKinds) ||
       (value.description !== undefined && typeof value.description !== "string") ||
+      (value.r18 !== undefined && typeof value.r18 !== "boolean") ||
+      (value.sourceUrl !== undefined && typeof value.sourceUrl !== "string") ||
       (value.icon !== undefined && typeof value.icon !== "string")) {
     throw new Error("plugin_catalog_invalid");
   }
@@ -388,6 +395,10 @@ function decodeDescriptor(value: unknown, pluginId: string, dataRoot: string): P
       ...(value.icon === undefined ? {} : { icon: value.icon }),
       packageMode: value.packageMode,
       pluginApi: value.pluginApi,
+      ...(value.r18 === undefined ? {} : { r18: value.r18 }),
+      ...(value.sourceUrl === undefined ? {} : { sourceUrl: value.sourceUrl }),
+      ...(value.sourceState === undefined ? {} : { sourceState: value.sourceState }),
+      ...(value.sourceStateReason === undefined ? {} : { sourceStateReason: value.sourceStateReason }),
       schemaVersion: 1,
     },
     name: value.name,

@@ -5,9 +5,18 @@
 `packages/mg_read_node_runtime`、数据源 typecheck、直接测试和 `mgread-source-development` 技能文档。
 数据源通过 `@mgread/source-api` 的 `import type` 引用，禁止在来源目录复制 Context 或 WebView 子集。
 
+页面回调 `withPage` 的句柄只在回调内有效。兼容旧宿主的来源通过方法存在性判断选择原有路径，
+不得在新接口抛错后重新执行旧路径。`browser.session.fetch` 由宿主管理 HTTPS 会话，无页面导航。
+`network: "source"` 仅供 `withPage` 的隐藏匿名阅读任务使用。Android 跟随显式来源 HTTP 网络配置，
+桌面沿用默认页面网络。来源不能提供代理端点，不能同时申请可见页面、原生输入或原始 CDP。
+
 `PluginChaptersRequest` 定义可选视频整组加载；源导出 `deferredGroups = true` 后由 Node Runtime 协商
 `supportsDeferredGroups`。未协商时保持完整目录；缺省 deferred 等同 false，禁止把普通空组当作待加载。
 
 独立原生模式的公开边界见 `native-source-contract.md`；C ABI 唯一定义属于同级
 `mg_read_native_runtime/abi`。上述 TypeScript Context 规则适用于 JS 来源，原生来源直接消费 ABI crate，
 不复制 Node Context，也不通过 JS 适配器执行。公开内容语义仍与 Flutter `PluginRuntime` 保持一致。
+
+来源维护状态 `PluginSourceState` 的元数据缺省为 available；disabled/invalid 仅拦截发现、搜索与建议，已缓存内容归主应用所有。
+
+`PluginHlsAdFilter` 为可选的声明式 VOD 差异分析策略。Runtime 在清单数据面做统计筛选和有界 TS 时钟复核；不增加媒体字节回调，不允许来源提交任意匹配代码。旧宿主可忽略该可选描述，只有包含对应 Runtime 支持的宿主才会实际过滤。

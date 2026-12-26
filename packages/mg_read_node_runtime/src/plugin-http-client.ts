@@ -9,6 +9,8 @@
  * - supply the Runtime-owned reduced desktop Chrome user-agent unless a
  *   source explicitly overrides it;
  * - switch future requests without mutating process environment or global fetch.
+ * - bypass the system proxy for literal loopback targets on every dispatch,
+ *   including redirects; explicit source proxies keep their configured route.
  *
  * Notes:
  * - the app supplies the upstream HTTP, HTTPS or SOCKS5 URL;
@@ -20,7 +22,9 @@
  *   proxy tunnel until upstream supports omitting SNI for IP destinations.
  */
 import { isIP } from "node:net";
+import { httpDiagnosticOrigin, withHttpFailureContext } from "./plugin-http-diagnostics.js";
 import {
+  fetch as undiciFetch,
   Agent,
   EnvHttpProxyAgent,
   ProxyAgent,
@@ -42,6 +46,12 @@ import type {
 
 /** Chrome Stable 152.0.7977.64 reduced desktop UA, verified on 2026-08-31. */
 export const defaultPluginUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
+
+// Bun's native fetch ignores Undici's dispatcher. Use our bundled Fetch
+// implementation there so source proxies, loopback bypass, cancellation and
+// connection diagnostics retain exactly the same transport contract.
+const runtimeFetch: typeof fetch = process.versions.bun
+  ? undiciFetch as unknown as typeof fetch : fetch;
 
 const http2TlsOptions = Object.freeze({ allowH2: true as const });
 
@@ -69,14 +79,30 @@ export class ConfigurablePluginHttpClient implements PluginRuntimeHttpClient {
   #proxyUrl: string | undefined;
   #proxyNoProxy: string | undefined;
   readonly #retiring = new Map<Dispatcher, Promise<void>>();
+  readonly #systemProxySnapshot: Readonly<Record<string, string | undefined>>;
 
-  constructor(environmentProxy: PluginHttpEnvironmentProxyOptions = {}) {
+  constructor(
+    environmentProxy: PluginHttpEnvironmentProxyOptions = {},
+    private readonly runtimeKind: () => string = () => "unknown",
+  ) {
+    const httpProxy = environmentProxy.httpProxy ?? process.env.http_proxy ?? process.env.HTTP_PROXY;
+    const httpsProxy = environmentProxy.httpsProxy ?? process.env.https_proxy ?? process.env.HTTPS_PROXY ?? httpProxy;
+    this.#systemProxySnapshot = Object.freeze({
+      systemHttpProxy: httpDiagnosticOrigin(httpProxy), systemHttpsProxy: httpDiagnosticOrigin(httpsProxy),
+    });
     this.#environmentProxy = environmentProxy;
     this.#directAgent = new Agent(http2TlsOptions);
     this.#systemProxyAgent = new EnvHttpProxyAgent({
       allowH2: true,
       requestTls: http2TlsOptions,
       ...environmentProxy,
+    }).compose((dispatch) => (options, handler) => {
+      // Undici 7 NO_PROXY matches hostnames, not CIDR ranges or 127.*.
+      // Check each dispatched origin, rather than only the initial fetch URL.
+      const hostname = options.origin === undefined ? "" : new URL(options.origin).hostname;
+      return isLoopbackHostname(hostname)
+        ? this.#directAgent.dispatch(options, handler)
+        : dispatch(options, handler);
     });
   }
 
@@ -101,11 +127,14 @@ export class ConfigurablePluginHttpClient implements PluginRuntimeHttpClient {
   fetch(
     input: string | URL,
     init: RequestInit,
-    _trace?: PluginRuntimeTraceContext,
+    trace?: PluginRuntimeTraceContext,
     proxyMode?: PluginRuntimeHttpProxyMode,
   ): Promise<Response> {
-    if (this.#proxyUrl?.startsWith("socks5:") && process.versions.node.startsWith("26.")) {
-      const url = input instanceof URL ? input : URL.canParse(input) ? new URL(input) : undefined;
+    const url = new URL(input.toString());
+    const explicitProxy = this.#proxyUrl;
+    const noProxy = this.#proxyNoProxy;
+    const direct = proxyMode === "direct" || (explicitProxy !== undefined && matchesNoProxy(url, noProxy));
+    if (!direct && explicitProxy?.startsWith("socks5:") && process.versions.node.startsWith("26.")) {
       const hostname = url?.hostname.replace(/^\[|\]$/g, "");
       if (url?.protocol === "https:" && hostname !== undefined && isIP(hostname) !== 0) {
         return Promise.reject(new TypeError(
@@ -113,26 +142,36 @@ export class ConfigurablePluginHttpClient implements PluginRuntimeHttpClient {
         ));
       }
     }
-    const url = new URL(input.toString());
     const requestInit = withBrowserFetchMetadata(input, withDefaultUserAgent({ ...init, signal: init.signal == null
       ? this.#shutdown.signal : AbortSignal.any([init.signal, this.#shutdown.signal]) }));
-    const bypassExplicitProxy = this.#proxyUrl !== undefined && matchesNoProxy(url, this.#proxyNoProxy);
     // HarmonyOS runs the embedded Node host with --jitless because its W^X
     // policy rejects V8's executable JIT range. That build also omits the
     // WebAssembly global, while Undici's llhttp parser requires it. Keep the
     // public fetch contract alive with Node's native HTTP parser on that
     // platform; desktop and Android retain the negotiated Undici path.
-    if ((globalThis as { readonly WebAssembly?: unknown }).WebAssembly === undefined) {
-      const fallbackProxy = proxyMode === "direct" || bypassExplicitProxy
-        ? undefined
-        : this.#proxyUrl ?? fallbackSystemProxy(new URL(input.toString()), this.#environmentProxy);
-      return fetchWithoutWebAssembly(input, requestInit, 0, fallbackProxy);
-    }
-    const dispatcher = proxyMode === "direct" || bypassExplicitProxy
-      ? this.#directAgent
-      : this.#proxyAgent ?? this.#systemProxyAgent;
+    const native = (globalThis as { readonly WebAssembly?: unknown }).WebAssembly === undefined;
+    // Resolve every redirect against the original proxy settings. A redirect
+    // can cross into or out of NO_PROXY while a new app setting takes effect.
+    const proxyFor = (target: URL): string | undefined => {
+      if (proxyMode === "direct") return undefined;
+      if (explicitProxy === undefined) return fallbackSystemProxy(target, this.#environmentProxy);
+      return matchesNoProxy(target, noProxy) ? undefined : explicitProxy;
+    };
+    const dispatcher = direct ? this.#directAgent : this.#proxyAgent ?? this.#systemProxyAgent;
     const proxiedInit = { ...requestInit, dispatcher } as RequestInit & { readonly dispatcher: Dispatcher };
-    return fetch(input, proxiedInit);
+    return withHttpFailureContext({
+      ...(proxyMode !== "direct" && this.#proxyAgent === undefined ? this.#systemProxySnapshot : {}),
+      runtimeKind: this.runtimeKind(),
+      targetOrigin: httpDiagnosticOrigin(input),
+      route: direct ? "source-direct" : this.#proxyAgent === undefined ? "system-default" : "configured-proxy",
+      configuredProxy: httpDiagnosticOrigin(this.#proxyUrl),
+      requestTraceId: trace?.traceId,
+      runtimeHttpStateAtStart: this.#shutdown.signal.aborted ? "closed" : "open",
+    }, () => native
+      ? fetchWithoutWebAssembly(url, requestInit, proxyFor)
+      : runtimeFetch(input, proxiedInit), () => ({
+      runtimeHttpStateAtFailure: this.#shutdown.signal.aborted ? "closed" : "open",
+    }));
   }
 
   async close(): Promise<void> {
@@ -157,12 +196,12 @@ export class ConfigurablePluginHttpClient implements PluginRuntimeHttpClient {
 const fallbackMaximumRedirects = 10;
 
 function fetchWithoutWebAssembly(
-  input: string | URL,
+  url: URL,
   init: RequestInit,
+  proxyFor: (target: URL) => string | undefined,
   redirectCount = 0,
-  proxyUrl?: string,
 ): Promise<Response> {
-  const url = new URL(input.toString());
+  const proxyUrl = proxyFor(url);
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return Promise.reject(new TypeError(`Unsupported URL protocol: ${url.protocol}`));
   }
@@ -194,7 +233,11 @@ function fetchWithoutWebAssembly(
     request = transport.request((response) => {
       const chunks: Buffer[] = [];
       const contentEncoding = (String(response.headers["content-encoding"] ?? "").split(",", 1)[0] ?? "").trim().toLowerCase();
-      const decoded = contentEncoding === "gzip"
+      const noBody = method === "HEAD" || [204, 205, 304].includes(response.statusCode ?? 0);
+      // Pipe errors from a truncated compressed response do not propagate to
+      // the decompressor automatically.
+      response.once("error", error => finish(reject, error));
+      const decoded = noBody ? response : contentEncoding === "gzip"
         ? response.pipe(createGunzip())
         : contentEncoding === "deflate"
           ? response.pipe(createInflate())
@@ -206,16 +249,29 @@ function fetchWithoutWebAssembly(
       decoded.once("end", () => {
         const status = response.statusCode ?? 0;
         const location = response.headers.location;
-        if (location !== undefined && status >= 300 && status < 400 && init.redirect !== "manual") {
+        if (location !== undefined && [301, 302, 303, 307, 308].includes(status) && init.redirect !== "manual") {
           if (init.redirect === "error" || redirectCount >= fallbackMaximumRedirects) {
             finish(reject, new TypeError("The HTTP redirect limit was exceeded."));
             return;
           }
+          const next = URL.parse(location, url.href);
+          if (next === null || next.username || next.password) {
+            finish(reject, new TypeError("Invalid redirect target."));
+            return;
+          }
+          if (url.origin !== next.origin) {
+            for (const name of ["authorization", "cookie", "proxy-authorization", "host"]) headers.delete(name);
+            headers.set("sec-fetch-site", "cross-site");
+          }
           let nextInit: RequestInit = { ...init, headers };
-          if (status === 301 || status === 302 || status === 303) {
+          if (((status === 301 || status === 302) && method === "POST") ||
+              (status === 303 && method !== "HEAD" && method !== "GET")) {
+            for (const name of ["content-length", "content-type", "content-encoding", "content-language", "content-location"]) {
+              headers.delete(name);
+            }
             nextInit = { ...nextInit, method: "GET", body: null };
           }
-          fetchWithoutWebAssembly(new URL(location, url), nextInit, redirectCount + 1, proxyUrl).then(
+          fetchWithoutWebAssembly(next, nextInit, proxyFor, redirectCount + 1).then(
             (value) => finish(resolve, value),
             (error: unknown) => finish(reject, error),
           );
@@ -224,10 +280,19 @@ function fetchWithoutWebAssembly(
         const responseHeaders = new Headers();
         for (const [name, value] of Object.entries(response.headers)) {
           if (value === undefined) continue;
-          if (name === "content-encoding" || name === "content-length") continue;
+          if (decoded !== response && (name === "content-encoding" || name === "content-length")) continue;
           responseHeaders.set(name, Array.isArray(value) ? value.join(", ") : value);
         }
-        finish(resolve, new Response(Buffer.concat(chunks), { status, headers: responseHeaders }));
+        try {
+          const result = new Response(noBody ? null : Buffer.concat(chunks), { status, headers: responseHeaders });
+          Object.defineProperties(result, {
+            url: { value: url.href },
+            redirected: { value: redirectCount > 0 },
+          });
+          finish(resolve, result);
+        } catch (error) {
+          finish(reject, error);
+        }
       });
     });
     init.signal?.addEventListener("abort", onAbort, { once: true });
@@ -260,7 +325,7 @@ function parseFallbackProxy(proxyUrl: string): FallbackProxy {
 }
 
 function fallbackSystemProxy(url: URL, environment: PluginHttpEnvironmentProxyOptions): string | undefined {
-  if (matchesNoProxy(url, environment.noProxy)) return undefined;
+  if (isLoopbackHostname(url.hostname) || matchesNoProxy(url, environment.noProxy)) return undefined;
   return url.protocol === "https:"
     ? environment.httpsProxy ?? environment.httpProxy
     : environment.httpProxy;
@@ -306,7 +371,7 @@ function createFallbackTransport(url: URL, proxy: FallbackProxy | undefined, hea
     return {
       request: (callback) => (url.protocol === "https:" ? httpsRequest : httpRequest)({
         protocol: url.protocol,
-        hostname: url.hostname,
+        hostname: url.hostname.replace(/^\[|\]$/g, ""),
         ...(url.port.length === 0 ? {} : { port: Number(url.port) }),
         path: `${url.pathname || "/"}${url.search}`,
         method,
@@ -321,7 +386,7 @@ function createFallbackTransport(url: URL, proxy: FallbackProxy | undefined, hea
     return {
       request: (callback) => (url.protocol === "https:" ? httpsRequest : httpRequest)({
         protocol: url.protocol,
-        hostname: url.hostname,
+        hostname: url.hostname.replace(/^\[|\]$/g, ""),
         ...(url.port.length === 0 ? {} : { port: Number(url.port) }),
         path: `${url.pathname || "/"}${url.search}`,
         method,
@@ -349,7 +414,7 @@ function createFallbackTransport(url: URL, proxy: FallbackProxy | undefined, hea
   return {
     request: (callback) => httpsRequest({
       protocol: url.protocol,
-      hostname: url.hostname,
+      hostname: url.hostname.replace(/^\[|\]$/g, ""),
       ...(url.port.length === 0 ? {} : { port: Number(url.port) }),
       path: `${url.pathname || "/"}${url.search}`,
       method,
@@ -517,4 +582,9 @@ function withBrowserFetchMetadata(input: string | URL, init: RequestInit): Reque
     headers.set("sec-fetch-site", site);
   }
   return { ...init, headers };
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "[::1]" ||
+    (isIP(hostname) === 4 && hostname.startsWith("127."));
 }

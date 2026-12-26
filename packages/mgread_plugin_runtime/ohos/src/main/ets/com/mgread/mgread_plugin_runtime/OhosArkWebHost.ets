@@ -83,6 +83,7 @@ export class OhosArkWebSessionStreamHandler implements StreamHandler {
 export default class OhosArkWebHost implements MethodCallHandler {
   private readonly sessions = new Map<string, OhosArkWebPlatformView>()
   private readonly pendingPluginIds = new Array<string>()
+  private readonly pendingJobs = new Set<string>()
   private readonly cancelled = new Set<string>()
   private readonly activeJobs = new Map<string, OhosArkWebPlatformView>()
   private readonly stream = new OhosArkWebSessionStreamHandler()
@@ -196,35 +197,51 @@ export default class OhosArkWebHost implements MethodCallHandler {
     if (pluginId.length === 0 || (operation.startsWith('page.') && pluginName.length === 0)) {
       throw new OhosArkWebError('plugin_execution_failed')
     }
-    const deadline = this.deadline(raw)
-    const page = await this.pageFor(pluginId, pluginName, jobId, deadline)
-    if (operation === 'debug') {
-      await page.setVisible(true)
-      return {version: 1, accepted: true, action: this.stringValue(raw, 'action')}
+    // The Node scheduler owns the lease. A late release must not create,
+    // hide or close the next user's page. OHOS has no native headless input.
+    if (operation === 'page.release') return {}
+    if (operation === 'page.close' && !this.sessions.has(pluginId)) return {}
+    if (operation === 'page.open' && this.stringValue(raw, 'input') === 'headless') {
+      throw new OhosArkWebError('unsupported')
     }
-    if (jobId.length > 0) this.activeJobs.set(jobId, page)
+    const deadline = this.deadline(raw)
+    if (jobId.length > 0) {
+      if (this.pendingJobs.has(jobId)) throw new OhosArkWebError('overloaded')
+      this.pendingJobs.add(jobId)
+    }
     try {
-      let response: Any
-      if (operation.startsWith('page.')) {
-        // The Runtime serializes ordinary calls, but the platform bridge can
-        // still deliver requests from separate loopback consumers while a
-        // previous call is finishing. ArkWeb has one mutable document per
-        // page; navigation, script injection, and fetch must therefore share
-        // one host-side transaction boundary as well.
-        response = isPageControlOperation(operation)
-          ? await this.pageOperation(page, raw, jobId)
-          : await page.runExclusive(() => this.pageOperation(page, raw, jobId))
+      const page = await this.pageFor(pluginId, pluginName, jobId, deadline)
+      const run = async (): Promise<Any> => {
+        // Recheck after both mounting and queueing. A foreground page can
+        // become visible while a download waits for the previous operation.
+        this.ensureNotCancelled(jobId, deadline)
+        if (this.sessions.get(pluginId) !== page) throw new OhosArkWebError('cancelled')
+        if (page.visible && this.booleanValue(raw, 'background')) {
+          throw new OhosArkWebError('interaction_required')
+        }
+        if (operation === 'debug') {
+          await page.setVisible(true)
+          return {version: 1, accepted: true, action: this.stringValue(raw, 'action')}
+        }
+        if (jobId.length > 0 && (operation === 'page.navigate' || operation === 'request')) {
+          this.activeJobs.set(jobId, page)
+        }
+        if (operation.startsWith('page.')) return await this.pageOperation(page, raw, jobId, deadline)
+        if (operation === 'interaction') return await this.interaction(page, raw, jobId, deadline)
+        return await this.legacyRequest(page, raw, jobId, deadline)
       }
-      else if (operation === 'interaction') response = await this.interaction(page, raw, jobId)
-      else response = await this.legacyRequest(page, raw, jobId)
+      const response: Any = isPageControlOperation(operation) || operation === 'debug'
+        ? await run() : await page.runExclusive(run)
+      this.ensureNotCancelled(jobId, deadline)
       return response
     } catch (error) {
+      this.ensureNotCancelled(jobId, deadline)
       if (error instanceof OhosArkWebError) throw error
       throw new OhosArkWebError('plugin_execution_failed')
     } finally {
-      if (jobId.length > 0 && this.activeJobs.get(jobId) === page) {
-        this.activeJobs.delete(jobId)
-      }
+      this.pendingJobs.delete(jobId)
+      this.cancelled.delete(jobId)
+      this.activeJobs.delete(jobId)
     }
   }
 
@@ -276,9 +293,8 @@ export default class OhosArkWebHost implements MethodCallHandler {
     return ''
   }
 
-  private async pageOperation(page: OhosArkWebPlatformView, raw: Map<string, Any>, jobId: string): Promise<Any> {
+  private async pageOperation(page: OhosArkWebPlatformView, raw: Map<string, Any>, jobId: string, deadline: number): Promise<Any> {
     const operation = this.stringValue(raw, 'operation')
-    const deadline = this.deadline(raw)
     if (operation === 'page.open') {
       await page.setVisible(this.booleanValue(raw, 'visible'))
       return {}
@@ -296,17 +312,17 @@ export default class OhosArkWebHost implements MethodCallHandler {
       return {}
     }
     if (operation === 'page.navigate') {
-      await page.load(this.stringValue(raw, 'url'), this.headers(raw.get('headers')))
-      await this.ensureNotCancelled(jobId, deadline)
+      await page.load(this.stringValue(raw, 'url'), this.headers(raw.get('headers')), () => this.ensureNotCancelled(jobId, deadline))
+      this.ensureNotCancelled(jobId, deadline)
       await this.waitReady(page, jobId, deadline, this.stringValue(raw, 'url'))
       return {}
     }
     if (operation === 'page.evaluate') {
-      await this.ensureNotCancelled(jobId, deadline)
-      return await page.evaluate(this.stringValue(raw, 'code'))
+      this.ensureNotCancelled(jobId, deadline)
+      return await page.evaluate(this.stringValue(raw, 'code'), () => this.ensureNotCancelled(jobId, deadline))
     }
     if (operation === 'page.html') {
-      await this.ensureNotCancelled(jobId, deadline)
+      this.ensureNotCancelled(jobId, deadline)
       return await page.html()
     }
     if (operation === 'page.fetch') {
@@ -314,32 +330,31 @@ export default class OhosArkWebHost implements MethodCallHandler {
     }
     if (operation === 'page.click') {
       await this.ensureVisible(page)
-      await this.ensureNotCancelled(jobId, deadline)
+      this.ensureNotCancelled(jobId, deadline)
       return await page.click(this.numberValue(raw, 'x'), this.numberValue(raw, 'y'))
     }
     if (operation === 'page.input') {
       await this.ensureVisible(page)
-      await this.ensureNotCancelled(jobId, deadline)
+      this.ensureNotCancelled(jobId, deadline)
       return await page.input(this.stringValue(raw, 'text'))
     }
     if (operation === 'page.key') {
       await this.ensureVisible(page)
-      await this.ensureNotCancelled(jobId, deadline)
+      this.ensureNotCancelled(jobId, deadline)
       return await page.key(this.stringValue(raw, 'key'), this.stringList(raw.get('modifiers')))
     }
     if (operation === 'page.waitText') {
       return await this.waitText(page, raw, jobId, deadline)
     }
     if (operation === 'page.getUrl') {
-      await this.ensureNotCancelled(jobId, deadline)
+      this.ensureNotCancelled(jobId, deadline)
       return {url: page.url()}
     }
     throw new OhosArkWebError('unsupported')
   }
 
-  private async legacyRequest(page: OhosArkWebPlatformView, raw: Map<string, Any>, jobId: string): Promise<Any> {
+  private async legacyRequest(page: OhosArkWebPlatformView, raw: Map<string, Any>, jobId: string, deadline: number): Promise<Any> {
     const transport = this.stringValue(raw, 'transport')
-    const deadline = this.deadline(raw)
     const presentation = this.stringValue(raw, 'presentation')
     await page.setVisible(presentation === 'visible')
     // ArkWeb fetch uses the same page Cookie jar, redirect policy and user
@@ -347,8 +362,8 @@ export default class OhosArkWebHost implements MethodCallHandler {
     // host HTTP transport; do not navigate the page for this branch.
     if (transport === 'http') return await this.fetch(page, raw, jobId, deadline)
     const url = this.stringValue(raw, 'url')
-    await page.load(url, this.headers(raw.get('headers')))
-    await this.ensureNotCancelled(jobId, deadline)
+    await page.load(url, this.headers(raw.get('headers')), () => this.ensureNotCancelled(jobId, deadline))
+    this.ensureNotCancelled(jobId, deadline)
     await this.waitReady(page, jobId, deadline, url)
     if (transport === 'html') {
       const body: HtmlPayload = await page.html() as HtmlPayload
@@ -360,9 +375,8 @@ export default class OhosArkWebHost implements MethodCallHandler {
     return await this.fetch(page, raw, jobId, deadline)
   }
 
-  private async interaction(page: OhosArkWebPlatformView, raw: Map<string, Any>, jobId: string): Promise<Any> {
-    const deadline = this.deadline(raw)
-    await this.ensureNotCancelled(jobId, deadline)
+  private async interaction(page: OhosArkWebPlatformView, raw: Map<string, Any>, jobId: string, deadline: number): Promise<Any> {
+    this.ensureNotCancelled(jobId, deadline)
     if (this.stringValue(raw, 'presentation') !== 'visible') throw new OhosArkWebError('interaction_required')
     const action = this.stringValue(raw, 'action')
     const selector = this.stringValue(raw, 'selector')
@@ -384,7 +398,7 @@ export default class OhosArkWebHost implements MethodCallHandler {
   }
 
   private async fetch(page: OhosArkWebPlatformView, raw: Map<string, Any>, jobId: string, deadline: number): Promise<Any> {
-    await this.ensureNotCancelled(jobId, deadline)
+    this.ensureNotCancelled(jobId, deadline)
     const url = this.stringValue(raw, 'url')
     const method = this.stringValue(raw, 'method') || 'GET'
     const headers = this.fetchHeaders(raw.get('headers'))
@@ -392,11 +406,11 @@ export default class OhosArkWebHost implements MethodCallHandler {
     const responseType = this.stringValue(raw, 'responseType') || 'text'
     const maxResponseBytes = this.numberValue(raw, 'maxResponseBytes') || MAX_RESPONSE_BYTES
     const script = `const c=new AbortController();const t=setTimeout(()=>c.abort(),${Math.max(1, deadline - Date.now())});try{return await fetch(${JSON.stringify(url)},{method:${JSON.stringify(method)},headers:${JSON.stringify(headers)},body:${body === null || body === undefined ? 'null' : JSON.stringify(body)},credentials:'include',redirect:'follow',signal:c.signal}).then(async r=>{const source=new URL(${JSON.stringify(url)});const finalUrl=new URL(r.url);if(source.origin!==finalUrl.origin)throw new Error('cross_origin');const bytes=await r.arrayBuffer();if(bytes.byteLength>${maxResponseBytes})throw new Error('overloaded');const h={};for(const k of ['cache-control','content-type','etag','expires','last-modified']){const v=r.headers.get(k);if(v!==null)h[k]=v.slice(0,1024)};const text=new TextDecoder().decode(bytes);let b;${responseType === 'json' ? "b=JSON.parse(text)" : responseType === 'base64' ? "b=btoa(Array.from(new Uint8Array(bytes),x=>String.fromCharCode(x)).join(''))" : "b=text"};return {status:r.status,url:r.url,headers:h,body:b}})}catch(error){return {__mgreadBrowserSessionError:error?.message==='overloaded'?'overloaded':'plugin_execution_failed'}}finally{clearTimeout(t)}`
-     const evaluated: Any = await page.evaluate(script)
+     const evaluated: Any = await page.evaluate(script, () => this.ensureNotCancelled(jobId, deadline))
      const payload: FetchPayload | null = evaluated !== null && typeof evaluated === 'object'
        ? (evaluated as Record<string, Any>)['value'] as FetchPayload | null
        : null
-     await this.ensureNotCancelled(jobId, deadline)
+     this.ensureNotCancelled(jobId, deadline)
      if (payload !== null && payload.__mgreadBrowserSessionError !== undefined) throw new OhosArkWebError(payload.__mgreadBrowserSessionError)
      if (payload === null) throw new OhosArkWebError('plugin_execution_failed')
      return responseType === 'text' ? {version: 1, status: payload.status, finalUrl: payload.url, headers: payload.headers, body: payload.body} : payload
@@ -406,7 +420,7 @@ export default class OhosArkWebHost implements MethodCallHandler {
     const text = this.stringValue(raw, 'text')
     const scope = this.stringValue(raw, 'scope') || 'text'
     while (true) {
-      await this.ensureNotCancelled(jobId, deadline)
+      this.ensureNotCancelled(jobId, deadline)
       const value = await page.script(scope === 'html' ? 'document.documentElement?.outerHTML??""' : 'document.documentElement?.innerText??""')
       if (value.includes(text)) return {url: page.url()}
       await this.delay(POLL_MS)
@@ -417,7 +431,7 @@ export default class OhosArkWebHost implements MethodCallHandler {
     let previousFingerprint = ''
     let stableSamples = 0
     while (true) {
-      await this.ensureNotCancelled(jobId, deadline)
+      this.ensureNotCancelled(jobId, deadline)
       try {
         const state = (await page.script('document.readyState')).replace(/"/g, '')
         if (targetUrl === 'about:blank') return
@@ -459,9 +473,8 @@ export default class OhosArkWebHost implements MethodCallHandler {
     if (!page.visible) throw new OhosArkWebError('interaction_required')
   }
 
-  private async ensureNotCancelled(jobId: string, deadline: number): Promise<void> {
-    if (jobId.length > 0 && this.cancelled.has(jobId)) {
-      this.cancelled.delete(jobId)
+  private ensureNotCancelled(jobId: string, deadline: number): void {
+    if (jobId.length > 0 && (!this.pendingJobs.has(jobId) || this.cancelled.has(jobId))) {
       throw new OhosArkWebError('cancelled')
     }
     if (Date.now() >= deadline) throw new OhosArkWebError('timeout')
@@ -469,11 +482,10 @@ export default class OhosArkWebHost implements MethodCallHandler {
 
   private cancel(args: Map<string, Any> | null): void {
     const jobId = this.stringValue(args ?? new Map<string, Any>(), 'jobId')
-    if (jobId.length === 0) return
+    if (!this.pendingJobs.has(jobId)) return
     this.cancelled.add(jobId)
-    // stop() is the only ArkWeb primitive that releases an in-flight
-    // load/script/fetch promptly on the supported API surface.  The job set
-    // remains authoritative so a late Promise cannot publish a result.
+    // WebviewController.stop() only stops loading. Never stop an unrelated
+    // navigation for a queued job. Script polling observes cancellation itself.
     this.activeJobs.get(jobId)?.stop()
   }
 
@@ -490,7 +502,9 @@ export default class OhosArkWebHost implements MethodCallHandler {
   }
 
   dispose(): void {
+    this.pendingJobs.clear()
     this.cancelled.clear()
+    this.pendingPluginIds.length = 0
     this.activeJobs.clear()
     this.sessions.forEach((page: OhosArkWebPlatformView, pluginId: string): void => {
       page.close()
@@ -506,7 +520,7 @@ export default class OhosArkWebHost implements MethodCallHandler {
       ? timeoutValue
       : 30_000
     const now = Date.now()
-    const parsed = Number.isFinite(supplied) && supplied > now ? supplied : now + timeout
+    const parsed = supplied > 0 ? Math.min(supplied, now + timeout) : now + timeout
     if (!Number.isFinite(parsed) || parsed <= now) throw new OhosArkWebError('timeout')
     return Math.min(parsed, now + MAX_WAIT_MS)
   }
@@ -685,10 +699,11 @@ export class OhosArkWebPlatformView extends PlatformView {
     return wrapBuilder(buildOhosArkWeb)
   }
 
-  async load(url: string, headers: Array<webview.WebHeader>): Promise<void> {
+  async load(url: string, headers: Array<webview.WebHeader>, check: () => void): Promise<void> {
     if (this.disposed) throw new OhosArkWebError('unsupported')
     let lastError: Object | null = null
     for (let attempt = 0; attempt < 75; attempt++) {
+      check()
       try {
         this.explicitNavigationUrl = url
         this.pageEndUrl = ''
@@ -705,6 +720,7 @@ export class OhosArkWebPlatformView extends PlatformView {
         this.navigationMarker = ''
         this.controller.loadUrl(url, headers)
         for (let waitAttempt = 0; waitAttempt < 75; waitAttempt++) {
+          check()
           try {
             const current = this.controller.getUrl()
             if (current.length > 0 && current !== 'about:blank' && this.pageEndUrl.length > 0) {
@@ -747,7 +763,7 @@ export class OhosArkWebPlatformView extends PlatformView {
     }
   }
 
-  async evaluate(source: string): Promise<Any> {
+  async evaluate(source: string, check: () => void): Promise<Any> {
     let release: () => void = (): void => {}
     const turn = new Promise<void>((resolve): void => {
       release = resolve
@@ -756,7 +772,8 @@ export class OhosArkWebPlatformView extends PlatformView {
     this.evaluateTail = previous.then((): Promise<void> => turn)
     await previous
     try {
-      return await this.evaluateUnlocked(source)
+      check()
+      return await this.evaluateUnlocked(source, check)
     } finally {
       release()
     }
@@ -777,7 +794,8 @@ export class OhosArkWebPlatformView extends PlatformView {
     }
   }
 
-  private async evaluateUnlocked(source: string): Promise<Any> {
+  private async evaluateUnlocked(source: string, check: () => void): Promise<Any> {
+    let cleanup = ''
     try {
       const trimmed = source.trim()
       if (!trimmed.includes(';') && !/\breturn\b/.test(trimmed)) {
@@ -788,12 +806,26 @@ export class OhosArkWebPlatformView extends PlatformView {
       const keyLiteral = JSON.stringify(key)
       const navigationBaseLiteral = JSON.stringify(this.url())
       const injected = `(()=>{
+        const token=window[key]
         const originalFetch=window.fetch
-        const restore=()=>{window.fetch=originalFetch}
-        const publish=(value)=>{window[${keyLiteral}]=JSON.stringify(value)}
-        const finish=(value)=>{publish({value:value===undefined?null:value});restore()}
-        const fail=(error)=>{publish({error:'plugin_execution_failed',detail:String(error)});restore()}
+        const requests=new Set()
+        const restore=()=>{if(window.fetch===asyncFetch)window.fetch=originalFetch}
+        const publish=(value)=>{
+          if(window[key]!==token)return
+          try{window[key]=JSON.stringify(value)}
+          catch(_){window[key]=JSON.stringify({error:'plugin_execution_failed'})}
+          finally{restore()}
+        }
+        const finish=(value)=>publish({value:value===undefined?null:value})
+        const fail=()=>publish({error:'plugin_execution_failed'})
+        token.cancel=()=>{
+          delete window[key]
+          restore()
+          for(const xhr of requests)xhr.abort()
+          requests.clear()
+        }
         const asyncFetch=(input,init={})=>new Promise((resolve,reject)=>{
+          if(window[key]!==token||init.signal?.aborted){reject(new Error('aborted'));return}
           const navigationBase=${navigationBaseLiteral}
           const request=new URL(typeof input==='string'?input:input?.url||String(input),navigationBase)
           const navigationOrigin=/^https?:\\/\\//.test(navigationBase)?new URL(navigationBase).origin:''
@@ -822,10 +854,9 @@ export class OhosArkWebPlatformView extends PlatformView {
           xhr.onload=complete
           xhr.onerror=()=>reject(new Error('network_error'))
           xhr.onabort=()=>reject(new Error('aborted'))
-          if(init.signal){
-            if(init.signal.aborted){xhr.abort()}
-            else init.signal.addEventListener('abort',()=>xhr.abort(),{once:true})
-          }
+          requests.add(xhr)
+          xhr.onloadend=()=>requests.delete(xhr)
+          if(init.signal)init.signal.addEventListener('abort',()=>xhr.abort(),{once:true})
           try{xhr.send(init.body===undefined||init.body===null?null:String(init.body))}catch(error){reject(error)}
         })
         window.fetch=asyncFetch
@@ -841,6 +872,9 @@ export class OhosArkWebPlatformView extends PlatformView {
         ;(${injected})
         return 'started'
       })()`
+      // The injected promise can outlive the host deadline. Revoke its slot
+      // and any in-flight requests before allowing the next evaluation to run.
+      cleanup = `(()=>{const key=${keyLiteral};const slot=window[key];if(slot&&typeof slot.cancel==='function')slot.cancel();delete window[key]})()`
       await this.script(expression)
       await new Promise<void>((resolve): void => {
         setTimeout((): void => resolve(), EVALUATE_POLL_MS)
@@ -848,6 +882,7 @@ export class OhosArkWebPlatformView extends PlatformView {
       const deadline = Date.now() + MAX_WAIT_MS
       let decoded: Any = null
       while (Date.now() < deadline) {
+        check()
         const pending = await this.script(`JSON.stringify(window[${keyLiteral}]??null)`)
         decoded = this.parseScriptResult(pending)
         const unresolved = decoded === null || (
@@ -859,8 +894,10 @@ export class OhosArkWebPlatformView extends PlatformView {
           setTimeout((): void => resolve(), EVALUATE_POLL_MS)
         })
       }
-      await this.script(`delete window[${keyLiteral}]`)
-      if (decoded === null) throw new OhosArkWebError('timeout')
+      check()
+      if (decoded === null || (typeof decoded === 'object' && (decoded as Record<string, Any>)['pending'] === true)) {
+        throw new OhosArkWebError('timeout')
+      }
       if (decoded !== null && typeof decoded === 'object') {
         const error = (decoded as Record<string, string>)['error']
         if (error === 'plugin_execution_failed') {
@@ -870,7 +907,12 @@ export class OhosArkWebPlatformView extends PlatformView {
       }
       return {value: decoded}
     } catch (error) {
-      throw new OhosArkWebError(`plugin_execution_failed:${String(error)}`)
+      if (error instanceof OhosArkWebError) throw error
+      throw new OhosArkWebError('plugin_execution_failed')
+    } finally {
+      if (cleanup.length > 0) {
+        try { await this.script(cleanup) } catch (_) { /* Page already detached or navigated. */ }
+      }
     }
   }
 

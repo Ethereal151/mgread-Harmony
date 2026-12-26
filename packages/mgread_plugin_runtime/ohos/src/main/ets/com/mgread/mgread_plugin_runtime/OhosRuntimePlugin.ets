@@ -279,6 +279,22 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
     const inboxRoot = `${context.filesDir}/mgread-runtime/import-inbox`
     this.makeDirectory(dataRoot)
     this.makeDirectory(inboxRoot)
+    // runtimePaths starts the VM, so the Dart importer cannot promote queued
+    // updates early enough. A Core restart within this host skips this step.
+    const entries: Array<string> = fs.listFileSync(inboxRoot)
+    for (const name of entries) {
+      if (!/^update-[a-f0-9]{32}$/.test(name)) continue
+      const batchName = `batch-${name.substring(7)}`
+      if (entries.includes(batchName)) continue
+      const path = `${inboxRoot}/${name}`
+      try {
+        if (fs.statSync(path).isDirectory()) fs.renameSync(path, `${inboxRoot}/${batchName}`)
+      } catch (_) {
+        // A single damaged update must not prevent installed sources loading.
+        // Keep it for the next launch, without publishing a partial batch.
+        console.warn('MgRead: deferred source update could not be promoted')
+      }
+    }
     mgreadNodeHost.setProgressCallback((payload: string): void => {
       try { this.progressHandler.emit(JSON.parse(payload) as Any) } catch (_) { /* diagnostic only */ }
     })

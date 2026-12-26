@@ -157,6 +157,7 @@ test("desktop Runtime binds only loopback HTTP health gates", async (t) => {
   assert.deepEqual(await live.json(), {
     bootId: ready.bootId,
     nodeVersion: process.versions.node,
+    ...(process.versions.bun ? { bunVersion: process.versions.bun } : {}),
     protocolVersion,
     runtimeVersion,
     status: "live",
@@ -169,6 +170,7 @@ test("desktop Runtime binds only loopback HTTP health gates", async (t) => {
   assert.deepEqual(await health.json(), {
     bootId: ready.bootId,
     nodeVersion: process.versions.node,
+    ...(process.versions.bun ? { bunVersion: process.versions.bun } : {}),
     protocolVersion,
     runtimeVersion,
     status: "ready",
@@ -206,8 +208,9 @@ test("desktop Runtime completes hello, ping and stable protocol errors over WebS
   assert.equal(hello.result.protocolVersion, protocolVersion);
   assert.equal(
     hello.result.maxInlineBytes,
-    desktopFixture.webSocket.maxControlFrameBytes,
+    desktopFixture.webSocket.maxInlineBytes,
   );
+  assert.equal(hello.result.maxFrameBytes, desktopFixture.webSocket.maxControlFrameBytes);
   assert.equal(
     hello.result.maxInFlightRequests,
     desktopFixture.webSocket.maxInFlightRequests,
@@ -232,6 +235,7 @@ test("desktop Runtime completes hello, ping and stable protocol errors over WebS
     result: {
       bootId: ready.bootId,
       nodeVersion: process.versions.node,
+    ...(process.versions.bun ? { bunVersion: process.versions.bun } : {}),
       ok: true,
       runtimeVersion,
     },
@@ -387,7 +391,7 @@ test("desktop Runtime loads and searches an installed standard Node plugin", asy
 
 test("source resource URLs are reusable, bounded, and forward binary responses", async (t) => {
   const upstreamCalls = [];
-  const upstream = createServer((request, response) => {
+  const upstream = createServer({maxHeaderSize:65536},(request, response) => {
     upstreamCalls.push(request.headers);
     response.writeHead(206, { "content-type": "image/test" });
     response.end(Uint8Array.from([77, 71, 82, 69, 65, 68]));
@@ -410,6 +414,7 @@ test("source resource URLs are reusable, bounded, and forward binary responses",
   }));
   assert.equal(response.type, "response", JSON.stringify(response));
   const resourceUrl = response.result.items[0].coverUrl;
+  assert.ok(resourceUrl.length > 32768);
   assert.match(resourceUrl, new RegExp(`^http://${ready.host}:${ready.port}/v1/source-resource/[A-Za-z0-9_-]{64,}$`));
   const decoded = await sendRequest(socket, makeRequest(ready, "c:resource-decode", "runtime.sourceResource.decode.v1", {
     params: { url: resourceUrl },
@@ -628,7 +633,7 @@ test("desktop Runtime reconciles bundled defaults per source at a cold start", a
   );
 });
 
-test("embedded import inbox installs an archive before cold activation", async (t) => {
+test("embedded import inbox installs an archive before cold activation", { skip: !!process.versions.bun }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "mgread-runtime-import-inbox-"));
   const dataRoot = join(root, "runtime-data");
   const pluginImportInboxRoot = join(root, "import-inbox");

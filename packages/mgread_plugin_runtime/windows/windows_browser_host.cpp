@@ -4,133 +4,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <utility>
 #include <vector>
 
+#include "windows_browser_host_helpers.h"
+
 namespace mgread_plugin_runtime {
-namespace {
-
-constexpr wchar_t kWindowClass[] = L"MgReadBrowserSessionWindow";
-constexpr int kToolbarHeight = 62;
-constexpr COLORREF kHeaderColor = RGB(255, 255, 255);
-constexpr COLORREF kAddressColor = RGB(244, 247, 251);
-constexpr COLORREF kBorderColor = RGB(226, 232, 240);
-constexpr COLORREF kBodyColor = RGB(71, 85, 105);
-
-std::wstring Utf8ToWide(const std::string& value) {
-  if (value.empty()) return {};
-  const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                        value.data(), static_cast<int>(value.size()),
-                                        nullptr, 0);
-  if (count <= 0) return {};
-  std::wstring output(count, L'\0');
-  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
-                      static_cast<int>(value.size()), output.data(), count);
-  return output;
-}
-
-std::string WideToUtf8(const wchar_t* value) {
-  if (value == nullptr || *value == L'\0') return {};
-  const int length = static_cast<int>(wcslen(value));
-  const int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value,
-                                        length, nullptr, 0, nullptr, nullptr);
-  if (count <= 0) return {};
-  std::string output(count, '\0');
-  WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, length,
-                      output.data(), count, nullptr, nullptr);
-  return output;
-}
-
-const flutter::EncodableValue* Find(const flutter::EncodableMap& map,
-                                    const char* key) {
-  const auto found = map.find(flutter::EncodableValue(key));
-  return found == map.end() ? nullptr : &found->second;
-}
-
-const std::string* FindString(const flutter::EncodableMap& map,
-                              const char* key) {
-  const auto* value = Find(map, key);
-  return value == nullptr ? nullptr : std::get_if<std::string>(value);
-}
-
-const flutter::EncodableMap* FindMap(const flutter::EncodableMap& map,
-                                    const char* key) {
-  const auto* value = Find(map, key);
-  return value == nullptr ? nullptr : std::get_if<flutter::EncodableMap>(value);
-}
-
-const flutter::EncodableList* FindList(const flutter::EncodableMap& map,
-                                      const char* key) {
-  const auto* value = Find(map, key);
-  return value == nullptr ? nullptr : std::get_if<flutter::EncodableList>(value);
-}
-
-bool FindBool(const flutter::EncodableMap& map, const char* key,
-              bool fallback = false) {
-  const auto* value = Find(map, key);
-  const auto* result = value == nullptr ? nullptr : std::get_if<bool>(value);
-  return result == nullptr ? fallback : *result;
-}
-
-int64_t FindInt64(const flutter::EncodableMap& map, const char* key,
-                  int64_t fallback = -1) {
-  const auto* value = Find(map, key);
-  if (value == nullptr) return fallback;
-  if (const auto* number = std::get_if<int64_t>(value)) return *number;
-  if (const auto* number = std::get_if<int32_t>(value)) return *number;
-  return fallback;
-}
-
-double FindDouble(const flutter::EncodableMap& map, const char* key,
-                  double fallback = -1.0) {
-  const auto* value = Find(map, key);
-  if (value == nullptr) return fallback;
-  if (const auto* number = std::get_if<double>(value)) return *number;
-  if (const auto* number = std::get_if<int64_t>(value)) {
-    return static_cast<double>(*number);
-  }
-  if (const auto* number = std::get_if<int32_t>(value)) {
-    return static_cast<double>(*number);
-  }
-  return fallback;
-}
-
-std::string NewSessionId() {
-  GUID guid{};
-  if (FAILED(CoCreateGuid(&guid))) return {};
-  wchar_t value[40]{};
-  if (StringFromGUID2(guid, value, 40) <= 0) return {};
-  return WideToUtf8(value);
-}
-
-void SafeError(const std::shared_ptr<MethodResult>& result,
-               const std::string& code) {
-  result->Error(code, "The Windows browser session could not complete the operation.");
-}
-
-template <typename T>
-Microsoft::WRL::ComPtr<T> Query(Microsoft::WRL::ComPtr<ICoreWebView2> webview) {
-  Microsoft::WRL::ComPtr<T> result;
-  if (webview != nullptr) webview.As(&result);
-  return result;
-}
-
-HWND FindWebViewWindow(HWND parent) {
-  for (HWND child = GetWindow(parent, GW_CHILD); child != nullptr;
-       child = GetWindow(child, GW_HWNDNEXT)) {
-    wchar_t class_name[128]{};
-    GetClassName(child, class_name, ARRAYSIZE(class_name));
-    if (wcsstr(class_name, L"Chrome_WidgetWin") != nullptr) return child;
-    if (const HWND nested = FindWebViewWindow(child); nested != nullptr) {
-      return nested;
-    }
-  }
-  return nullptr;
-}
-
-}  // namespace
 
 struct WindowsBrowserHost::Session {
   std::string plugin_id;
@@ -138,6 +20,7 @@ struct WindowsBrowserHost::Session {
   std::string session_id;
   std::wstring profile_path;
   HWND window = nullptr;
+  bool disposed = false;
   HWND url_text = nullptr;
   HWND input_window = nullptr;
   UINT dpi = 96;
@@ -147,6 +30,62 @@ struct WindowsBrowserHost::Session {
   Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment;
   Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller;
   Microsoft::WRL::ComPtr<ICoreWebView2> webview;
+  struct HiddenInput {
+    std::shared_ptr<MethodResult> result;
+    std::shared_ptr<MethodResult> stop;
+    int64_t deadline;
+    std::wstring method;
+    std::wstring release;
+    bool failed = false;
+  };
+  std::shared_ptr<HiddenInput> hidden_input;
+
+  void FinishHiddenInput(const char* error = nullptr) {
+    auto action = std::move(hidden_input);
+    if (!action) return;
+    KillTimer(window, kHiddenInputTimer);
+    // A lost press callback must not leave a held button on a live page.
+    // The normal path takes release before submitting it, so it cannot repeat.
+    if (!disposed && !action->release.empty() && webview) {
+      webview->CallDevToolsProtocolMethod(
+          action->method.c_str(), action->release.c_str(),
+          Microsoft::WRL::Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+              [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }).Get());
+    }
+    if (action->stop) error = "cancelled";
+    if (error) SafeError(action->result, error);
+    else if (action->failed) SafeError(action->result, "plugin_execution_failed");
+    else action->result->Success();
+    if (action->stop) action->stop->Success();
+  }
+
+  // WebView2 can process CDP messages out of order. Chain the two callbacks
+  // on the owning STA without waiting on Flutter or pumping a nested loop.
+  static void SendHiddenStep(const SessionPtr& session, const std::wstring& params) {
+    const auto action = session->hidden_input;
+    const auto callback = Microsoft::WRL::Callback<
+        ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+        [weak = std::weak_ptr<Session>(session), action](
+            HRESULT error, LPCWSTR value) -> HRESULT {
+          const auto owner = weak.lock();
+          if (!owner || owner->hidden_input != action) return S_OK;
+          if (FAILED(error) || !value) action->failed = true;
+          if (!action->release.empty()) {
+            const auto up = std::exchange(action->release, std::wstring());
+            SendHiddenStep(owner, up);
+          } else {
+            owner->FinishHiddenInput(UnixMillis() >= action->deadline ? "timeout" : nullptr);
+          }
+          return S_OK;
+        });
+    if (FAILED(session->webview->CallDevToolsProtocolMethod(
+            action->method.c_str(), params.c_str(), callback.Get())) &&
+        session->hidden_input == action) {
+      // A synchronous failure did not enqueue a press.
+      action->release.clear();
+      session->FinishHiddenInput("plugin_execution_failed");
+    }
+  }
 
   ~Session() {
     if (body_font != nullptr) DeleteObject(body_font);
@@ -246,6 +185,12 @@ struct WindowsBrowserHost::Session {
                        reinterpret_cast<LONG_PTR>(session));
     }
     switch (message) {
+      case WM_TIMER:
+        if (wparam == kHiddenInputTimer && session && session->hidden_input &&
+            UnixMillis() >= session->hidden_input->deadline) {
+          session->FinishHiddenInput("timeout");
+        }
+        return 0;
       case WM_CLOSE:
         ShowWindow(window, SW_HIDE);
         return 0;
@@ -335,9 +280,18 @@ void WindowsBrowserHost::Handle(
   } else if (call.method_name() == "hide") {
     ShowWindow(session->window, SW_HIDE);
     result->Success();
+  } else if (call.method_name() == "isVisible") {
+    // WM_CLOSE and switching sources hide HWNDs outside the Dart event loop.
+    result->Success(flutter::EncodableValue(IsWindowVisible(session->window) != FALSE));
   } else if (call.method_name() == "stop") {
     if (session->webview != nullptr) session->webview->Stop();
-    result->Success();
+    // Drain an accepted pair before acknowledging stop. The STA stays free
+    // to handle other profiles, disposal and the input deadline.
+    if (session->hidden_input && !session->hidden_input->stop) {
+      session->hidden_input->stop = result;
+    } else {
+      result->Success();
+    }
   } else if (call.method_name() == "load") {
     const auto* url = FindString(*arguments, "url");
     const auto wide = url == nullptr ? std::wstring() : Utf8ToWide(*url);
@@ -352,6 +306,21 @@ void WindowsBrowserHost::Handle(
     ExecuteScript(session, *arguments, result);
   } else if (call.method_name() == "callDevToolsProtocolMethod") {
     CallDevToolsProtocolMethod(session, *arguments, result);
+  } else if (call.method_name() == "checkHiddenTarget") {
+    if (IsWindowVisible(session->window)) {
+      SafeError(result, "interaction_required");
+      return;
+    }
+    ExecuteScript(session, {{flutter::EncodableValue("script"),
+                             flutter::EncodableValue(HiddenTargetScript(*arguments))}}, result);
+  } else if (call.method_name() == "dispatchHiddenInput") {
+    DispatchHiddenInput(session, *arguments, result);
+  } else if ((call.method_name() == "dispatchMouseInput" ||
+              call.method_name() == "insertText" ||
+              call.method_name() == "dispatchKey") &&
+             (!IsWindowVisible(session->window) || IsIconic(session->window) ||
+              GetForegroundWindow() != session->window)) {
+    SafeError(result, "interaction_required");
   } else if (call.method_name() == "dispatchMouseInput") {
     DispatchMouseInput(session, *arguments, result);
   } else if (call.method_name() == "insertText") {
@@ -426,6 +395,12 @@ void WindowsBrowserHost::Create(const flutter::EncodableMap& arguments,
           ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [this, session, result](HRESULT environment_result,
                                   ICoreWebView2Environment* environment) -> HRESULT {
+            // STA teardown may still deliver completions for a closed window.
+            // Check the retained session before touching the host or its HWND.
+            if (session->disposed) {
+              SafeError(result, "cancelled");
+              return S_OK;
+            }
             if (FAILED(environment_result) || environment == nullptr) {
               DisposeSession(session->session_id);
               SafeError(result, "unsupported");
@@ -438,6 +413,11 @@ void WindowsBrowserHost::Create(const flutter::EncodableMap& arguments,
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                     [this, session, result](HRESULT controller_result,
                                             ICoreWebView2Controller* controller) -> HRESULT {
+                      if (session->disposed) {
+                        if (controller) controller->Close();
+                        SafeError(result, "cancelled");
+                        return S_OK;
+                      }
                       if (FAILED(controller_result) || controller == nullptr) {
                         DisposeSession(session->session_id);
                         SafeError(result, "unsupported");
@@ -551,19 +531,99 @@ void WindowsBrowserHost::Create(const flutter::EncodableMap& arguments,
   }
 }
 
+void WindowsBrowserHost::DispatchHiddenInput(
+    const SessionPtr& session, const flutter::EncodableMap& arguments,
+    std::shared_ptr<MethodResult> result) {
+  if (session->disposed || !session->webview || !IsWindow(session->window)) {
+    SafeError(result, "cancelled");
+    return;
+  }
+  // The controller is enabled inside a hidden top-level HWND. Only the HWND
+  // reflects whether the user may be interacting with this page.
+  if (IsWindowVisible(session->window)) {
+    SafeError(result, "interaction_required");
+    return;
+  }
+  const auto* method = FindString(arguments, "method");
+  const auto* params = FindString(arguments, "paramsJson");
+  const auto* release = FindString(arguments, "releaseParamsJson");
+  // These compact objects are generated by Dart, never supplied by a plugin.
+  // Check the expected phases before submitting either half of an action.
+  const auto starts = [](const std::string* json, const char* prefix) {
+    return json && json->size() <= 512 * 1024 && json->rfind(prefix, 0) == 0 &&
+           json->back() == '}' && json->find('\0') == std::string::npos;
+  };
+  const bool valid = method && (
+      (*method == "Input.insertText" && starts(params, R"({"text":")") &&
+       !Find(arguments, "releaseParamsJson")) ||
+      (*method == "Input.dispatchMouseEvent" &&
+       starts(params, R"({"type":"mousePressed",)") &&
+       starts(release, R"({"type":"mouseReleased",)")) ||
+      (*method == "Input.dispatchKeyEvent" &&
+       (starts(params, R"({"type":"rawKeyDown",)") ||
+        starts(params, R"({"type":"keyDown",)")) &&
+       starts(release, R"({"type":"keyUp",)")));
+  if (!valid) {
+    SafeError(result, "plugin_execution_failed");
+    return;
+  }
+  const auto name = Utf8ToWide(*method);
+  const auto down = Utf8ToWide(*params);
+  const auto up = release ? Utf8ToWide(*release) : std::wstring();
+  if (down.empty() || (release && up.empty())) {
+    SafeError(result, "plugin_execution_failed");
+    return;
+  }
+
+  const auto deadline = FindInt64(arguments, "deadlineUnixMs");
+  const auto now = UnixMillis();
+  if (deadline <= now) {
+    SafeError(result, "timeout");
+    return;
+  }
+  if (session->hidden_input) {
+    SafeError(result, "overloaded");
+    return;
+  }
+  if (!SetTimer(session->window, kHiddenInputTimer,
+                static_cast<UINT>(std::min<int64_t>(deadline - now, USER_TIMER_MAXIMUM)),
+                nullptr)) {
+    SafeError(result, "plugin_execution_failed");
+    return;
+  }
+  auto action = std::make_shared<Session::HiddenInput>();
+  action->result = result;
+  action->deadline = deadline;
+  action->method = name;
+  action->release = up;
+  session->hidden_input = action;
+  Session::SendHiddenStep(session, down);
+}
+
 void WindowsBrowserHost::DispatchMouseInput(
     const SessionPtr& session, const flutter::EncodableMap& arguments,
     std::shared_ptr<MethodResult> result) {
   const double x = FindDouble(arguments, "x");
   const double y = FindDouble(arguments, "y");
-  const double device_pixel_ratio = FindDouble(arguments, "devicePixelRatio");
+  double device_pixel_ratio = FindDouble(arguments, "devicePixelRatio");
+  // A zero ratio requests native CSS-to-client conversion. Legacy requests
+  // pass the measured positive ratio and keep their previous behavior.
+  if (device_pixel_ratio == 0) {
+    double zoom = 0;
+    if (!session->controller ||
+        FAILED(session->controller->get_ZoomFactor(&zoom))) {
+      SafeError(result, "unsupported");
+      return;
+    }
+    device_pixel_ratio = zoom * GetDpiForWindow(session->window) / 96.0;
+  }
   if (!std::isfinite(x) || !std::isfinite(y) ||
       !std::isfinite(device_pixel_ratio) || x < 0 || y < 0 ||
       device_pixel_ratio <= 0 || device_pixel_ratio > 8) {
     SafeError(result, "plugin_execution_failed");
     return;
   }
-  if (session->input_window == nullptr || !IsWindow(session->input_window)) {
+  if (session->input_window == nullptr || !IsChild(session->window, session->input_window)) {
     session->input_window = FindWebViewWindow(session->window);
   }
   if (session->input_window == nullptr) {
@@ -571,7 +631,12 @@ void WindowsBrowserHost::DispatchMouseInput(
     return;
   }
   RECT bounds{};
-  GetClientRect(session->input_window, &bounds);
+  if (!GetClientRect(session->input_window, &bounds) ||
+      x * device_pixel_ratio >= bounds.right ||
+      y * device_pixel_ratio >= bounds.bottom) {
+    SafeError(result, "plugin_execution_failed");
+    return;
+  }
   const auto physical_x = static_cast<LONG>(std::lround(x * device_pixel_ratio));
   const auto physical_y = static_cast<LONG>(std::lround(y * device_pixel_ratio));
   if (physical_x < 0 || physical_y < 0 || physical_x >= bounds.right ||
@@ -580,9 +645,17 @@ void WindowsBrowserHost::DispatchMouseInput(
     return;
   }
   const LPARAM point = MAKELPARAM(physical_x, physical_y);
-  SendMessage(session->input_window, WM_MOUSEMOVE, 0, point);
-  SendMessage(session->input_window, WM_LBUTTONDOWN, MK_LBUTTON, point);
-  SendMessage(session->input_window, WM_LBUTTONUP, 0, point);
+  if (!SendInputMessage(session->input_window, WM_MOUSEMOVE, 0, point)) {
+    SafeError(result, "timeout");
+    return;
+  }
+  const bool pressed = SendInputMessage(session->input_window, WM_LBUTTONDOWN,
+                                        MK_LBUTTON, point);
+  if (!SendInputMessage(session->input_window, WM_LBUTTONUP, 0, point) ||
+      !pressed) {
+    SafeError(result, "timeout");
+    return;
+  }
   result->Success();
 }
 
@@ -594,7 +667,7 @@ void WindowsBrowserHost::InsertText(
     SafeError(result, "plugin_execution_failed");
     return;
   }
-  if (session->input_window == nullptr || !IsWindow(session->input_window)) {
+  if (session->input_window == nullptr || !IsChild(session->window, session->input_window)) {
     session->input_window = FindWebViewWindow(session->window);
   }
   if (session->input_window == nullptr) {
@@ -606,10 +679,18 @@ void WindowsBrowserHost::InsertText(
     SafeError(result, "plugin_execution_failed");
     return;
   }
-  SetFocus(session->input_window);
+  const HWND target = FocusedWebViewTarget(session->input_window);
+  if (target == nullptr) {
+    SafeError(result, "interaction_required");
+    return;
+  }
+  const auto start = GetTickCount64();
   for (const wchar_t character : wide) {
-    SendMessage(session->input_window, WM_CHAR,
-                static_cast<WPARAM>(character), 1);
+    if (GetTickCount64() - start > 2000 ||
+        !SendInputMessage(target, WM_CHAR, static_cast<WPARAM>(character), 1)) {
+      SafeError(result, "timeout");
+      return;
+    }
   }
   result->Success();
 }
@@ -623,7 +704,7 @@ void WindowsBrowserHost::DispatchKey(
     SafeError(result, "plugin_execution_failed");
     return;
   }
-  if (session->input_window == nullptr || !IsWindow(session->input_window)) {
+  if (session->input_window == nullptr || !IsChild(session->window, session->input_window)) {
     session->input_window = FindWebViewWindow(session->window);
   }
   if (session->input_window == nullptr) {
@@ -650,14 +731,29 @@ void WindowsBrowserHost::DispatchKey(
     if (*modifier == "control") modifier_keys.push_back(VK_CONTROL);
     if (*modifier == "shift") modifier_keys.push_back(VK_SHIFT);
   }
-  SetFocus(session->input_window);
-  for (const auto modifier : modifier_keys) {
-    SendMessage(session->input_window, WM_KEYDOWN, modifier, 1);
+  const HWND target = FocusedWebViewTarget(session->input_window);
+  if (target == nullptr) {
+    SafeError(result, "interaction_required");
+    return;
   }
-  SendMessage(session->input_window, WM_KEYDOWN, found->second, 1);
-  SendMessage(session->input_window, WM_KEYUP, found->second, 1 | (1LL << 30) | (1LL << 31));
-  for (auto iterator = modifier_keys.rbegin(); iterator != modifier_keys.rend(); ++iterator) {
-    SendMessage(session->input_window, WM_KEYUP, *iterator, 1 | (1LL << 30) | (1LL << 31));
+  bool ok = true;
+  constexpr LPARAM released = 1 | (1LL << 30) | (1LL << 31);
+  size_t pressed = 0;
+  for (const auto modifier : modifier_keys) {
+    ++pressed;
+    ok = SendInputMessage(target, WM_KEYDOWN, modifier, 1);
+    if (!ok) break;
+  }
+  if (ok) {
+    ok = SendInputMessage(target, WM_KEYDOWN, found->second, 1);
+    if (!SendInputMessage(target, WM_KEYUP, found->second, released)) ok = false;
+  }
+  while (pressed > 0) {
+    if (!SendInputMessage(target, WM_KEYUP, modifier_keys[--pressed], released)) ok = false;
+  }
+  if (!ok) {
+    SafeError(result, "timeout");
+    return;
   }
   result->Success();
 }
@@ -837,6 +933,8 @@ void WindowsBrowserHost::DisposeSession(const std::string& session_id) {
   const auto found = sessions_.find(session_id);
   if (found == sessions_.end()) return;
   const auto session = found->second;
+  session->disposed = true;
+  session->FinishHiddenInput("cancelled");
   if (foreground_window_ == session->window) foreground_window_ = nullptr;
   plugin_sessions_.erase(session->plugin_id);
   sessions_.erase(found);
@@ -849,6 +947,7 @@ void WindowsBrowserHost::DisposeSession(const std::string& session_id) {
 }
 
 void WindowsBrowserHost::ShowSession(const SessionPtr& session) {
+  session->FinishHiddenInput("cancelled");
   if (foreground_window_ != nullptr && foreground_window_ != session->window) {
     ShowWindow(foreground_window_, SW_HIDE);
   }

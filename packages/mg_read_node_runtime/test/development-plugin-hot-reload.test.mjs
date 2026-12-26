@@ -22,14 +22,15 @@ async function temporaryDirectory(t, prefix) {
 
 async function waitFor(predicate, timeoutMs = 12_000) {
   const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() >= deadline) throw new Error("Timed out waiting for hot reload.");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
 
-function source(prefix, delayMs = 0) {
+function source(prefix, delayMs = 0, marker = null) {
   return `
+${marker === null ? '' : 'import { writeFile } from "node:fs/promises";'}
 export function activate() {}
 const summary = (query) => ({
   id: "live:" + query, title: ${JSON.stringify(prefix)} + "：" + query,
@@ -40,6 +41,7 @@ const summary = (query) => ({
 });
 export function discover() { return { kind: "document", document: { components: [] } }; }
 export async function search(request) {
+  ${marker === null ? '' : `await writeFile(${JSON.stringify(marker)}, 'started');`}
   ${delayMs > 0 ? `await new Promise((resolve) => setTimeout(resolve, ${delayMs}));` : ""}
   return { items: [summary(request.query)], nextCursor: null, totalCount: 1 };
 }
@@ -66,6 +68,7 @@ async function createProject(projectRoot, pluginId, prefix) {
       schemaVersion: 1,
       id: pluginId,
       displayName: prefix,
+      sourceUrl: "https://fixture.example/",
       pluginApi: 1,
       contentKinds: ["novel"],
     },
@@ -74,7 +77,9 @@ async function createProject(projectRoot, pluginId, prefix) {
     writeFile(join(projectRoot, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`),
     writeFile(
       join(projectRoot, "build.mjs"),
-      "import { copyFile } from 'node:fs/promises';\n" +
+      "import assert from 'node:assert/strict';\n" +
+        "assert.equal(process.versions.bun, undefined); assert.equal(process.versions.node, '26.10.0');\n" +
+        "import { copyFile } from 'node:fs/promises';\n" +
         "await copyFile(new URL('./src/index.mjs', import.meta.url), new URL('./dist/index.mjs', import.meta.url));\n",
     ),
     writeFile(join(projectRoot, "src", "index.mjs"), source(prefix)),
@@ -122,7 +127,8 @@ test(
   assert.equal(repeatedArtifact.developmentRevision, initialArtifact.developmentRevision);
 
   const reloadStartedAt = performance.now();
-  await writeFile(join(firstRoot, "src", "index.mjs"), source("第二版", 3_000));
+  const searchMarker = join(root, 'second-search-started');
+  await writeFile(join(firstRoot, "src", "index.mjs"), source("第二版", 3_000, searchMarker));
   await waitFor(() => events.some((event) => event.code === "development_plugin_updated"));
   console.log(JSON.stringify({ developmentHotReloadMs: Math.round(performance.now() - reloadStartedAt) }));
   assert.equal((await search(manager, "org.example.watched")).items[0].title, "第二版：测试");
@@ -130,7 +136,10 @@ test(
   assert.notEqual(updatedArtifact.developmentFingerprint, initialArtifact.developmentFingerprint);
   assert.ok(updatedArtifact.developmentRevision > initialArtifact.developmentRevision);
 
+  await rm(searchMarker, {force:true});
   const staleRequest = search(manager, "org.example.watched");
+  // Wait for the old source to enter the request before publishing a replacement.
+  await waitFor(() => readFile(searchMarker).then(() => true, () => false));
   await writeFile(join(firstRoot, "src", "index.mjs"), source("第三版"));
   await waitFor(
     () => events.filter((event) => event.code === "development_plugin_updated").length === 2,
@@ -150,6 +159,14 @@ test(
   assert.match(buildFailure.buildOutput, /build stderr/);
   assert.match(buildFailure.buildOutput, /code=7/);
   assert.equal((await search(manager, "org.example.watched")).items[0].title, "第三版：测试");
+
+  packageJson.scripts.build = "node build.mjs";
+  await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
+  await writeFile(join(firstRoot, "src", "index.mjs"), source("修复后"));
+  await waitFor(() => events.filter((event) => event.code === "development_plugin_updated").length >= 3);
+  assert.equal((await search(manager, "org.example.watched")).items[0].title, "修复后：测试");
+  const recoveredArtifact = (await manager.listExportableArtifacts())[0];
+  assert.notEqual(recoveredArtifact.developmentFingerprint, updatedArtifact.developmentFingerprint);
 
   const secondRoot = join(developmentRoot, "second-source");
   await createProject(secondRoot, "org.example.added", "新增");

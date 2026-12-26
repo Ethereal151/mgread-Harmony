@@ -1,13 +1,20 @@
 part of mgread_plugin_runtime;
 
-/// Maximum JSON-encoded control request or response supported by both ends.
-const _maxControlFrameBytes = 4 * 1024 * 1024;
+/// Ordinary results allow 10 MiB. Novel text allows 10 MiB before JSON escaping;
+/// worst-case JSON uses six bytes per input byte plus 1 MiB of metadata.
+/// RPC envelopes have another 64 KiB reserve. Matches runtime-payload-limits.ts.
+const _maxInlineResultBytes = RuntimeContentLimits.inlineBytes;
+const _maxNovelResultBytes =
+    6 * RuntimeContentLimits.novelBytes +
+    RuntimeContentLimits.novelMetadataBytes;
+const _maxControlFrameBytes =
+    _maxNovelResultBytes + RuntimeContentLimits.rpcEnvelopeBytes;
 
 /// Per-connection request multiplexer limit negotiated by `runtime.hello`.
 const _maxInFlightRequests = 256;
 
 /// Client-side byte window that prevents a large pending batch from growing.
-const _maxOutboundQueueBytes = 8 * 1024 * 1024;
+const _maxOutboundQueueBytes = 2 * (_maxControlFrameBytes + 10);
 
 /// JSON object shape after Dart's decoder has discarded non-string keys.
 typedef _RuntimeJsonObject = Map<String, Object?>;
@@ -71,15 +78,23 @@ final class _WireConnection {
     required void Function(DevelopmentPluginChangeBatch) onDevelopmentChange,
     BrowserSessionHost? browserSessionHost,
   }) async {
-    final socket = await WebSocket.connect(
-      Uri(
-        scheme: 'ws',
-        host: ready.host,
-        port: ready.port,
-        path: '/v1/rpc',
-      ).toString(),
-      compression: CompressionOptions.compressionOff,
-    ).timeout(_controlTimeout);
+    final client = _runtimeLoopbackTransport.createClient();
+    final WebSocket socket;
+    try {
+      socket = await WebSocket.connect(
+        Uri(
+          scheme: 'ws',
+          host: ready.host,
+          port: ready.port,
+          path: '/v1/rpc',
+        ).toString(),
+        compression: CompressionOptions.compressionOff,
+        customClient: client,
+      ).timeout(_controlTimeout);
+    } finally {
+      // The upgrade detaches its socket. Only pending HTTP work belongs here.
+      client.close(force: true);
+    }
     return _WireConnection._(
       ready,
       socket,
@@ -108,8 +123,9 @@ final class _WireConnection {
     if (hello['protocolVersion'] != _protocolVersion ||
         hello['bootId'] != _ready.bootId ||
         hello['nodeVersion'] != _ready.nodeVersion ||
+        hello['bunVersion'] != _ready.bunVersion ||
         hello['maxFrameBytes'] != _maxControlFrameBytes ||
-        hello['maxInlineBytes'] != _maxControlFrameBytes ||
+        hello['maxInlineBytes'] != _maxInlineResultBytes ||
         hello['maxInFlightRequests'] != _maxInFlightRequests ||
         hello['maxOutboundQueueBytes'] != _maxOutboundQueueBytes ||
         hello['supportsCancellation'] != true) {
@@ -152,6 +168,7 @@ final class _WireConnection {
     final traceId = 'trace:$id';
     final completer = Completer<Object?>();
     final deadline = DateTime.now().add(timeout).millisecondsSinceEpoch;
+    final scheduled = _scheduledParams(method, params, id, cancellation);
     final encoded = jsonEncode(<String, Object?>{
       'v': _protocolVersion,
       'type': 'request',
@@ -161,7 +178,7 @@ final class _WireConnection {
       'traceId': traceId,
       'deadlineUnixMs': '$deadline',
       'idempotencyKey': idempotencyKey,
-      'params': params,
+      'params': scheduled,
     });
     final encodedBytes = utf8.encode(encoded).length;
     if (encodedBytes > _maxControlFrameBytes) {
@@ -179,6 +196,15 @@ final class _WireConnection {
 
     _pending[id] = _PendingRequest(completer, traceId, encodedBytes);
     _inFlightControlBytes += encodedBytes;
+    final unsubscribe = identical(scheduled, params)
+        ? null
+        : cancellation!.onPromote(() {
+            // The original request may have completed before the update.
+            request(
+              method: 'runtime.browser.promote.v1',
+              params: {'ticket': id, 'priority': cancellation.priority.index},
+            ).ignore();
+          });
     try {
       _socket.add(encoded);
       return await _awaitPluginInvocation(
@@ -203,6 +229,7 @@ final class _WireConnection {
         'The Runtime transport is disconnected.',
       );
     } finally {
+      unsubscribe?.call();
       _removePending(id);
     }
   }
@@ -222,24 +249,32 @@ final class _WireConnection {
         'The Runtime transfer resource request is invalid.',
       );
     }
-    final client = HttpClient()..connectionTimeout = _controlTimeout;
-    final request = await client.getUrl(
-      Uri(
-        scheme: 'http',
-        host: _ready.host,
-        port: _ready.port,
-        path: '/v2/plugin-artifact/$token',
-      ),
+    final client = _runtimeLoopbackTransport.createClient(
+      connectionTimeout: _controlTimeout,
     );
-    request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
-    final response = await request.close().timeout(_controlTimeout);
-    if (response.statusCode != HttpStatus.ok ||
-        response.contentLength != expectedBytes) {
-      client.close(force: true);
-      throw const PluginRuntimeException(
-        'plugin_transfer_size_mismatch',
-        'The Runtime returned an invalid transfer resource.',
+    final HttpClientResponse response;
+    try {
+      final request = await client.getUrl(
+        Uri(
+          scheme: 'http',
+          host: _ready.host,
+          port: _ready.port,
+          path: '/v2/plugin-artifact/$token',
+        ),
       );
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      response = await request.close().timeout(_controlTimeout);
+      if (response.statusCode != HttpStatus.ok ||
+          response.contentLength != expectedBytes) {
+        throw const PluginRuntimeException(
+          'plugin_transfer_size_mismatch',
+          'The Runtime returned an invalid transfer resource.',
+        );
+      }
+    } on Object {
+      client.close(force: true);
+      rethrow;
     }
     var received = 0;
     return response.transform<List<int>>(
@@ -279,7 +314,8 @@ final class _WireConnection {
     if (_closed) {
       return;
     }
-    _closed = true;
+    // The terminal transition also releases resident browser pages, even
+    // when the last content call has already finished.
     _failAllPending();
     await _messages.cancel();
     try {
@@ -293,10 +329,7 @@ final class _WireConnection {
 
   /// Fails all calls immediately after the child monitor observes process exit.
   void markProcessExited() {
-    if (!_closed) {
-      _closed = true;
-      _failAllPending();
-    }
+    _failAllPending();
   }
 
   /// Builds an opaque client-direction ID safe to correlate only in this session.
@@ -506,7 +539,15 @@ final class _WireConnection {
     if (_closed) return;
     final encoded = jsonEncode(envelope);
     if (utf8.encode(encoded).length > _maxControlFrameBytes) {
-      _failAllPending();
+      if (envelope['type'] == 'host_response') {
+        _sendHostError(
+          envelope['id']! as String,
+          envelope['traceId']! as String,
+          'overloaded',
+        );
+      } else {
+        _failAllPending();
+      }
       return;
     }
     _socket.add(encoded);
@@ -514,9 +555,7 @@ final class _WireConnection {
 
   /// Marks this connection terminal and completes every unresolved call once.
   void _failAllPending() {
-    if (_closed && _pending.isEmpty) {
-      return;
-    }
+    if (_closed) return;
     _closed = true;
     final hostJobs = _hostJobs.toList(growable: false);
     _hostJobs.clear();

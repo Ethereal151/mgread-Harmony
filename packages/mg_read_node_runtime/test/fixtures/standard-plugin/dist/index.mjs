@@ -27,7 +27,7 @@ function contentSummary(query) {
     contentKind: "novel",
     author: context.plugin.id,
     url: `https://example.invalid/books/${encodeURIComponent(id)}`,
-    coverUrl: proxyResourceUrl === null ? null : context.resource.proxy({ kind: "image", url: proxyResourceUrl, headers: { Accept: "image/test" } }),
+    coverUrl: proxyResourceUrl === null ? null : context.resource.proxy({ kind: "image", url: proxyResourceUrl, headers: { Accept: "image/test", Referer: `https://example.test/${'x'.repeat(40000)}` } }),
     description: "标准插件富字段测试内容。",
     language: "zh-CN",
     status: "ongoing",
@@ -98,9 +98,32 @@ export async function discover(_request) {
 }
 
 export async function search(request) {
+  if (request.query === "headless-input") {
+    await context.webview.withPage({ input: "headless" }, async page => {
+      await page.click({ x: 35, y: 25 });
+      await page.inputText("测试输入");
+      await page.key({ key: "Enter" });
+    });
+    return { items: [contentSummary(request.query)], nextCursor: null, totalCount: 1 };
+  }
+  if (request.query.startsWith("leased-")) {
+    if ("browserTicket" in request || "browserPriority" in request) throw new Error("private scheduling metadata");
+    const name = await context.webview.withPage({ timeoutMs: 5000 }, async page => {
+      await page.navigate("https://example.invalid/" + request.query);
+      return new URL(await page.getUrl()).pathname.slice(1);
+    });
+    return { items: [contentSummary(name)], nextCursor: null, totalCount: 1 };
+  }
   if (request.query === "browser-cookie") {
     await context.browser.sessionV1.request({ version: 1, sessionKey: "fixture", url: "https://example.invalid/protected", method: "GET", headers: { cookie: "forbidden" }, body: null, interaction: "silent", presentation: "hidden", transport: "http", timeoutMs: 5_000, maxResponseBytes: 4_096 });
   }
+  if (request.query === "browser-fetch" || request.query === "browser-insecure") {
+    const url = request.query === "browser-fetch" ? "https://example.invalid/data" : "http://example.invalid/data";
+    const response = await context.browser.session.fetch({ url });
+    if (Object.keys(response).sort().join(",") !== "body,finalUrl,headers,status") throw new Error("private session fields");
+    return { items: [contentSummary(response.body)], nextCursor: null, totalCount: 1 };
+  }
+  if (request.query === "browser-manual") context.errors.raise("interaction_required");
   if (request.query === "browser-session") {
     const response = await context.browser.sessionV1.request({
       version: 1,

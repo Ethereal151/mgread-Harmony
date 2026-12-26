@@ -44,6 +44,8 @@ async function createSingleFileProject(root) {
       schemaVersion: 1,
       id: "org.mgread.single-file-fixture",
       displayName: "Single file fixture",
+      description: "可读说明 */ 继续显示",
+      sourceUrl: "https://fixture.example/",
       pluginApi: 1,
       contentKinds: ["novel"],
       icon: "assets/icon.png",
@@ -74,17 +76,32 @@ export function getContent() { throw new Error("unused"); }
   return { code, packageJson };
 }
 
-test("single-file artifact is canonical and installs into the shared cold-activation tree", async (t) => {
+test("readable single-file v2 verifies code and icon and installs into the cold-activation tree", async (t) => {
   const root = await temporaryDirectory(t, "mgread-single-file-");
   const projectRoot = join(root, "project");
   const { code, packageJson } = await createSingleFileProject(projectRoot);
   const artifact = join(root, "fixture.mgplugin.js");
   await createPluginSingleFile(projectRoot, artifact);
   const parsed = await parsePluginSingleFile(artifact);
+  const artifactBytes = await readFile(artifact);
+  const header = artifactBytes.subarray(0, artifactBytes.indexOf("\n*/\n\n")).toString("utf8");
+  assert.ok(header.startsWith("/* @mgread-plugin-v2\n{"));
+  assert.match(header, /可读说明 \*\\\/ 继续显示/u);
+  assert.doesNotMatch(header, /"data"|"main"/u);
+  assert.equal(parsed.envelope.formatVersion, 2);
+  assert.equal(parsed.descriptor.mgread.description, packageJson.mgread.description);
   assert.equal(parsed.descriptor.mgread.packageMode, "single-file");
   assert.equal(parsed.descriptor.mgread.id, packageJson.mgread.id);
   assert.equal(parsed.envelope.codeBytes, Buffer.byteLength(code));
   assert.equal(parsed.icon.bytes.byteLength, 8);
+  const corruptIcon = Buffer.from(artifactBytes);
+  const footerStart = "\n\n/* @mgread-plugin-icon\n";
+  const iconOffset = corruptIcon.lastIndexOf(footerStart) + footerStart.length;
+  assert.ok(iconOffset > footerStart.length);
+  corruptIcon[iconOffset] = corruptIcon[iconOffset] === 65 ? 66 : 65;
+  const corruptIconFile = join(root, "corrupt-icon.mgplugin.js");
+  await writeFile(corruptIconFile, corruptIcon);
+  await assert.rejects(parsePluginSingleFile(corruptIconFile), PluginSingleFileError);
 
   const dataRoot = join(root, "runtime-data");
   const installProgress = [];
@@ -157,24 +174,112 @@ test("single-file artifact is canonical and installs into the shared cold-activa
   assert.equal((await parsePluginSingleFile(directStartArtifact)).code.toString("utf8"), 'const moduleName = "external-package"; await import(moduleName);\n');
 });
 
-test("accepts legacy Windows artifacts whose digest uses LF-normalized code", async (t) => {
-  const root = await temporaryDirectory(t, "mgread-single-file-crlf-");
+test("a retained v1 plugin upgrades to v2, exports the new bytes, and uninstalls", async (t) => {
+  const root = await temporaryDirectory(t, "mgread-single-file-upgrade-");
   const projectRoot = join(root, "project");
-  await createSingleFileProject(projectRoot);
-  const artifact = join(root, "fixture.mgplugin.js");
-  await createPluginSingleFile(projectRoot, artifact);
+  const { packageJson } = await createSingleFileProject(projectRoot);
+  const id = packageJson.mgread.id;
+  const currentFile = join(root, "current.mgplugin.js");
+  await createPluginSingleFile(projectRoot, currentFile);
+  const current = await parsePluginSingleFile(currentFile);
+  const previousVersion = "2.0.0";
+  const previousEnvelope = JSON.stringify({
+    ...current.envelope,
+    formatVersion: 1,
+    descriptor: { ...current.descriptor, version: previousVersion },
+  }, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+    : value);
+  const previousFile = join(root, "previous.mgplugin.js");
+  const previousBytes = Buffer.concat([
+    Buffer.from(`// @mgread-plugin-v1 ${Buffer.from(previousEnvelope).toString("base64url")}\n`),
+    current.code,
+  ]);
+  await writeFile(previousFile, previousBytes);
+  const previous = await parsePluginSingleFile(previousFile);
+  // Legacy Windows v1 exporters wrote CRLF after computing the LF digest.
+  const crlfFile = join(root, "legacy-crlf.mgplugin.js");
+  const crlf = previousBytes.toString("utf8").replaceAll("\n", "\r\n");
+  await writeFile(crlfFile, crlf);
+  assert.deepEqual((await parsePluginSingleFile(crlfFile)).code, previous.code);
+  await writeFile(crlfFile, crlf + "x");
+  await assert.rejects(parsePluginSingleFile(crlfFile), { code: "plugin_artifact_invalid" });
+  assert.equal(previous.envelope.formatVersion, 1);
+  assert.deepEqual(previous.icon.bytes, current.icon.bytes);
 
-  const original = await readFile(artifact);
-  const newline = original.indexOf(0x0a);
-  const header = Buffer.from(original.subarray(0, newline).toString("utf8") + "\r\n", "utf8");
-  const code = original.subarray(newline + 1);
-  const legacyCode = Buffer.from(code.toString("utf8").replaceAll("\n", "\r\n"), "utf8");
-  const legacyArtifact = join(root, "legacy-crlf.mgplugin.js");
-  await writeFile(legacyArtifact, Buffer.concat([header, legacyCode]));
+  const dataRoot = join(root, "runtime-data");
+  const installer = new PluginInstaller(dataRoot);
+  await installer.installArtifact(previousFile);
+  let manager = new PluginManager(dataRoot);
+  try {
+    await manager.initialize();
+    assert.equal((await manager.listInstalled())[0].activeVersion, previousVersion);
+    const legacyOffer = (await manager.listExportableArtifacts())[0];
+    assert.equal(legacyOffer.checksum, crc32(previousBytes));
+    await installer.installArtifact(currentFile);
+    assert.equal((await manager.listInstalled())[0].activeVersion, previousVersion);
+    await manager.close();
 
-  const parsed = await parsePluginSingleFile(legacyArtifact);
-  assert.deepEqual(parsed.code, code);
-  assert.equal(parsed.envelope.codeBytes, code.byteLength);
+    manager = new PluginManager(dataRoot);
+    await manager.initialize();
+    assert.equal((await manager.listInstalled())[0].activeVersion, packageJson.version);
+    const [currentOffer] = await manager.listExportableArtifacts();
+    assert.equal(currentOffer.checksum, crc32(await readFile(currentFile)));
+    const retained = join(dataRoot, "plugin-archives", id, `${packageJson.version}.mgplugin.js`);
+    assert.deepEqual(await readFile(retained), await readFile(currentFile));
+    await manager.uninstall(id);
+    assert.deepEqual(await manager.listInstalled(), []);
+    await assert.rejects(access(retained));
+  } finally {
+    await manager.close();
+  }
+});
+
+test("an editable JS source installs and upgrades directly and retains its original file bytes", async (t) => {
+  const root = await temporaryDirectory(t, "mgread-editable-source-");
+  const { code } = await createSingleFileProject(join(root, "fixture"));
+  const id = "org.mgread.editable-source";
+  const icon = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const artifact = join(root, "editable.mgplugin.js");
+  const writeSource = async (version, title, footer) => {
+    const metadata = {
+      id, version, displayName: title, sourceUrl: "https://fixture.example/", pluginApi: 1,
+      contentKinds: ["novel"], r18: true, icon: { mediaType: "image/png", encoding: "base64" },
+    };
+    const file = ["/* @mgread-source-v1", JSON.stringify(metadata, null, 2), "*/", code,
+      "/* @mgread-source-icon", footer, "*/", ""].join("\n").replaceAll("\n", "\r\n");
+    await writeFile(artifact, file);
+    return Buffer.from(file);
+  };
+  await writeSource("1.0.0", "Single file", Buffer.from("invalid icon").toString("base64"));
+  await assert.rejects(parsePluginSingleFile(artifact), PluginSingleFileError);
+  const previous = await writeSource("1.0.0", "Single file", icon.toString("base64"));
+  const parsed = await parsePluginSingleFile(artifact);
+  assert.equal(parsed.envelope.formatVersion, "source-v1");
+  assert.equal(parsed.descriptor.mgread.r18, true);
+  assert.deepEqual(parsed.icon.bytes, icon);
+  const dataRoot = join(root, "runtime-data");
+  const installer = new PluginInstaller(dataRoot);
+  await installer.installArtifact(artifact);
+
+  let manager = new PluginManager(dataRoot);
+  try {
+    await manager.initialize();
+    assert.equal((await manager.listInstalled())[0].activeVersion, "1.0.0");
+    assert.equal((await manager.listExportableArtifacts())[0].checksum, crc32(previous));
+    const current = await writeSource("1.0.1", "Edited single file", icon.toString("base64"));
+    await installer.installArtifact(artifact);
+    await manager.close();
+    manager = new PluginManager(dataRoot);
+    await manager.initialize();
+    assert.equal((await manager.listInstalled())[0].activeVersion, "1.0.1");
+    const retained = join(dataRoot, "plugin-archives", id, "1.0.1.mgplugin.js");
+    assert.deepEqual(await readFile(retained), current);
+    await manager.uninstall(id);
+    await assert.rejects(access(retained));
+  } finally {
+    await manager.close();
+  }
 });
 
 test("artifact transfer v2 lists both retained formats and rejects v1-shaped items", async (t) => {

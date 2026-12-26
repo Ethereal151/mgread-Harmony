@@ -8,10 +8,10 @@
  *   user-facing shell processes from the Job-managed Node child.
  *
  * Boundaries:
- * - paths in control responses are consumed only by the package Supervisor;
+ * - paths in control responses are consumed only by the package Supervisor; public Facade results remain typed.
  * - the optional LAN inspector owns its typed inspection surface;
- * - the public Flutter Facade exposes typed results.
  */
+import { contentLimits } from './content-limits.js';
 import { createHash, randomUUID } from "node:crypto";
 import {
   type IncomingMessage,
@@ -35,7 +35,7 @@ import {
   type RuntimeProtocolError,
   type RuntimeRequest,
 } from "./protocol.js";
-import { runtimeNodeVersion, protocolVersion, runtimeVersion } from "./runtime-version.js";
+import { assertRuntimeEngine, runtimeEngineIdentity, protocolVersion, runtimeVersion } from "./runtime-version.js";
 import { developmentPluginBuildFailureDebugLog, developmentPluginChangeFromManagerEvent, emitPluginManagerDiagnostic } from "./plugin-manager-events.js";
 import {
   maxWebSocketControlFrameBytes,
@@ -46,10 +46,12 @@ import { RuntimeDebugHttpServer, RuntimeDebugLogBuffer, type RuntimeDebugHttpSta
 import { createRuntimeDebugHttpServer } from "./debug-http-bridge.js";
 import { DesktopBrowserSessionBroker } from "./desktop-browser-session.js";
 import { requestPluginWebViewDebug, type PluginWebViewDebugRequest } from "./plugin-browser-session.js";
+import { bindBrowserPriority, type BrowserPriority } from "./browser-work.js";
 import { readDebugHttpEnabled } from "./debug-http-control.js";
 import { RuntimeDebugHttpSettings } from "./debug-http-settings.js";
 import { ConfigurablePluginHttpClient } from "./plugin-http-client.js"; import { readPluginHttpProxyConfiguration } from "./plugin-http-proxy-control.js"; import { createEmbeddedBrowserSession, materializeTransferEmbedded } from "./desktop-runtime-embedded.js";
 import type {
+  DesktopRuntimeReady,
   InFlightRequestsBySession,
   RuntimeDispatchResult,
   RuntimeHealthResponse,
@@ -91,105 +93,15 @@ import {
   dispatchSourceResourceResolve,
 } from "./desktop-source-control-dispatch.js";
 import { emitRuntimeDiagnostic, observeRuntimeDiagnostics } from "./runtime-diagnostics.js";
+import { MAX_INLINE_RESULT_BYTES as MAX_INLINE_BYTES } from "./runtime-payload-limits.js";
+import { RUNTIME_CONTROL_CAPABILITIES, RUNTIME_CONTROL_METHOD } from "./desktop-runtime-capabilities.js";
+
+export type { DesktopRuntimeReady } from "./desktop-runtime-types.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
-const MAX_INLINE_BYTES = maxWebSocketControlFrameBytes;
 const MAX_INFLIGHT_REQUESTS_PER_CONNECTION = 256;
-const RUNTIME_CONTROL_METHOD = Object.freeze({
-  debugHttpStatus: "runtime.debugHttp.status.v1",
-  debugHttpSetEnabled: "runtime.debugHttp.setEnabled.v1",
-  hello: "runtime.hello",
-  pluginHttpProxyConfigure: "runtime.pluginHttpProxy.configure.v1",
-  ping: "runtime.ping",
-  status: "runtime.status.v1",
-  pluginsCacheClear: "plugins.cache.clear.v1",
-  pluginsCacheClearAll: "plugins.cache.clearAll.v1",
-  pluginsCacheUsage: "plugins.cache.usage.v1",
-  pluginsInstallationUsage: "plugins.installation.usage.v1",
-  pluginsList: "plugins.list.v1",
-  pluginsRecoveryConsume: "plugins.recovery.consume.v1",
-  pluginsOpenCodeDirectory: "plugins.openCodeDirectory.v1",
-  pluginsDevelopmentPackage: "plugins.development.package.v1",
-  pluginsSetEnabled: "plugins.setEnabled.v1",
-  pluginsUninstall: "plugins.uninstall.v1",
-  pluginsUninstallAll: "plugins.uninstallAll.v1",
-  pluginWebViewDebug: "plugins.webview.debug.v1",
-  pluginsTransferList: "plugins.transfer.list.v2",
-  pluginsTransferPlan: "plugins.transfer.plan.v2",
-  pluginsTransferOffers: "plugins.transfer.offers.v1",
-  pluginsTransferOfferPlan: "plugins.transfer.offers.plan.v1",
-  pluginsTransferExport: "plugins.transfer.export.v2",
-  pluginsTransferVerify: "plugins.transfer.verify.v2",
-  sourceDiscover: "source.discover.v1",
-  sourceSearch: "source.search.v1",
-  sourceSearchSuggestions: "source.searchSuggestions.v1",
-  sourceGetDetail: "source.getDetail.v1",
-  sourceGetChapters: "source.getChapters.v1",
-  sourceGetContent: "source.getContent.v1",
-  sourceResourceDecode: "runtime.sourceResource.decode.v1",
-  sourceResourceResolve: "runtime.sourceResource.resolve.v1",
-  shutdown: "runtime.shutdown",
-} as const);
-
-const RUNTIME_CONTROL_CAPABILITIES = Object.freeze([
-  RUNTIME_CONTROL_METHOD.ping,
-  RUNTIME_CONTROL_METHOD.status,
-  RUNTIME_CONTROL_METHOD.pluginHttpProxyConfigure,
-  RUNTIME_CONTROL_METHOD.pluginsCacheUsage,
-  RUNTIME_CONTROL_METHOD.pluginsInstallationUsage,
-  RUNTIME_CONTROL_METHOD.pluginsCacheClear,
-  RUNTIME_CONTROL_METHOD.pluginsCacheClearAll,
-  RUNTIME_CONTROL_METHOD.pluginsList,
-  RUNTIME_CONTROL_METHOD.pluginsRecoveryConsume,
-  RUNTIME_CONTROL_METHOD.pluginsOpenCodeDirectory,
-  RUNTIME_CONTROL_METHOD.pluginsDevelopmentPackage,
-  RUNTIME_CONTROL_METHOD.pluginsSetEnabled,
-  RUNTIME_CONTROL_METHOD.pluginsUninstall,
-  RUNTIME_CONTROL_METHOD.pluginsUninstallAll,
-  RUNTIME_CONTROL_METHOD.pluginWebViewDebug,
-  RUNTIME_CONTROL_METHOD.pluginsTransferList,
-  RUNTIME_CONTROL_METHOD.pluginsTransferPlan,
-  RUNTIME_CONTROL_METHOD.pluginsTransferOffers,
-  RUNTIME_CONTROL_METHOD.pluginsTransferOfferPlan,
-  RUNTIME_CONTROL_METHOD.pluginsTransferExport,
-  RUNTIME_CONTROL_METHOD.pluginsTransferVerify,
-  RUNTIME_CONTROL_METHOD.sourceDiscover,
-  RUNTIME_CONTROL_METHOD.sourceSearch,
-  RUNTIME_CONTROL_METHOD.sourceSearchSuggestions,
-  RUNTIME_CONTROL_METHOD.sourceGetDetail,
-  RUNTIME_CONTROL_METHOD.sourceGetChapters,
-  RUNTIME_CONTROL_METHOD.sourceGetContent,
-  RUNTIME_CONTROL_METHOD.sourceResourceDecode,
-  RUNTIME_CONTROL_METHOD.sourceResourceResolve,
-  RUNTIME_CONTROL_METHOD.shutdown,
-]);
 const RUNTIME_RPC_PATH = "/v1/rpc";
 const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-/**
- * One stdout-only startup record emitted after the loopback server is usable.
- * It is consumed by the Runtime-owned Flutter supervisor, never by app code.
- */
-export interface DesktopRuntimeReady {
-  /** Fresh identity that binds HTTP, WebSocket, and Flutter startup together. */
-  readonly bootId: string;
-  /** Fixed loopback-only host; this Runtime never listens on LAN interfaces. */
-  readonly host: typeof LOOPBACK_HOST;
-  /** Exact Node binary version that started the Core. */
-  readonly nodeVersion: string;
-  /** Runtime child process identifier, used only for lifecycle diagnostics. */
-  readonly pid: number;
-  /** Ephemeral loopback port selected by Node or supplied by a test. */
-  readonly port: number;
-  /** Wire-protocol version that the Flutter connection must validate. */
-  readonly protocolVersion: string;
-  /** Runtime implementation version for compatibility and diagnostics. */
-  readonly runtimeVersion: string;
-  /** ISO-8601 timestamp captured once when this Core instance is created. */
-  readonly startedAt: string;
-  /** Distinguishes this stdout record from structured diagnostic records. */
-  readonly type: "ready";
-}
 
 /** Result returned by the Runtime-owned Android Javet adapter. */
 export type EmbeddedRuntimeResult =
@@ -201,6 +113,7 @@ export type EmbeddedRuntimeResult =
  * Runtime internals; Flutter callers must use the Runtime Facade instead.
  */
 export class DesktopRuntime {
+  readonly #scheduled = new Map<string, BrowserPriority>();
   /** Immutable per-process identity; never reused by a restart. */
   readonly #bootId = randomUUID();
 
@@ -235,7 +148,7 @@ export class DesktopRuntime {
   #startPromise: Promise<DesktopRuntimeReady> | undefined;
   #stopPromise: Promise<void> | undefined;
   #pluginManager: PluginManager | undefined;
-  readonly #pluginHttp = new ConfigurablePluginHttpClient();
+  readonly #pluginHttp = new ConfigurablePluginHttpClient({}, () => process.platform !== "android" ? (process.versions.bun ? "desktop-bun" : "desktop-node") : this.#embedded ? "android-javet" : "android-node-process");
   /** Optional, separately-bound Debug inspector; never carries Runtime RPC. */
   #debugHttp: RuntimeDebugHttpServer | undefined;
   #debugHttpConfiguredEnabled = false;
@@ -328,11 +241,7 @@ export class DesktopRuntime {
 
   /** Performs the single Core launch after `start` has claimed the promise. */
   async #start(): Promise<DesktopRuntimeReady> {
-    if (process.versions.node !== runtimeNodeVersion(this.#embedded)) {
-      throw new Error(
-        `Runtime requires Node ${runtimeNodeVersion(this.#embedded)}, received ${process.versions.node}.`,
-      );
-    }
+    assertRuntimeEngine(this.#embedded);
 
     const pluginManager = await createInitializedPluginManager(this.#dataRoot, {
       ...(this.#browserSession === undefined ? {} : { browserSession: this.#browserSession }),
@@ -394,6 +303,7 @@ export class DesktopRuntime {
       bootId: this.#bootId,
       host: LOOPBACK_HOST,
       nodeVersion: process.versions.node,
+      ...runtimeEngineIdentity(),
       pid: process.pid,
       port: startedServer.port,
       protocolVersion,
@@ -493,8 +403,8 @@ export class DesktopRuntime {
   #handleHttp(request: IncomingMessage, response: ServerResponse): void {
     const url = new URL(request.url ?? "/", `http://${LOOPBACK_HOST}`);
     const finish = (_statusCode: number, _downloadedBytes = 0): void => {};
-    const resourceMatch = /^\/v1\/source-resource\/([A-Za-z0-9_-]{16,24576})$/.exec(url.pathname);
-    if (resourceMatch !== null) {
+    const resourceMatch = /^\/v1\/source-resource\/([A-Za-z0-9_-]{16,})$/.exec(url.pathname);
+    if (resourceMatch !== null && resourceMatch[1]!.length <= contentLimits.resourceTokenCharacters) {
       if (request.method !== "GET") { response.writeHead(405, { Allow: "GET" }); response.end(); finish(405); return; }
       void serveSourceResource(this.#pluginManager, resourceMatch[1]!, response, finish, request);
       return;
@@ -522,6 +432,7 @@ export class DesktopRuntime {
       const live: RuntimeHealthResponse = {
         bootId: this.#bootId,
         nodeVersion: process.versions.node,
+      ...runtimeEngineIdentity(),
         protocolVersion,
         runtimeVersion,
         status: "live",
@@ -535,6 +446,7 @@ export class DesktopRuntime {
       const ready: RuntimeHealthResponse = {
         bootId: this.#bootId,
         nodeVersion: process.versions.node,
+      ...runtimeEngineIdentity(),
         protocolVersion,
         runtimeVersion,
         status: "ready",
@@ -757,6 +669,7 @@ export class DesktopRuntime {
           maxInFlightRequests: MAX_INFLIGHT_REQUESTS_PER_CONNECTION,
           maxOutboundQueueBytes: maxWebSocketOutboundQueueBytes,
           nodeVersion: process.versions.node,
+      ...runtimeEngineIdentity(),
           protocolVersion,
           runtimeVersion,
           supportsCancellation: true,
@@ -769,6 +682,7 @@ export class DesktopRuntime {
         const ping: RuntimePingResponse = {
           bootId: this.#bootId,
           nodeVersion: process.versions.node,
+      ...runtimeEngineIdentity(),
           ok: true,
           runtimeVersion,
         };
@@ -799,11 +713,12 @@ export class DesktopRuntime {
             rss: memory.rss,
           },
           nodeVersion: process.versions.node,
+      ...runtimeEngineIdentity(),
           ok: true,
           platform: process.platform,
           plugins: plugins ?? [],
           runtimeVersion,
-          runtimeKind: process.platform !== "android" ? "desktop-node" : this.#embedded ? "android-javet" : "android-node-process",
+          runtimeKind: process.platform !== "android" ? (process.versions.bun ? "desktop-bun" : "desktop-node") : this.#embedded ? "android-javet" : "android-node-process",
           uptimeMs: Math.max(0, Math.floor(process.uptime() * 1000)),
         };
         return { result: status };
@@ -945,6 +860,16 @@ export class DesktopRuntime {
         );
       case RUNTIME_CONTROL_METHOD.pluginWebViewDebug:
         return this.#dispatchPluginWebViewDebug(request, cancellation);
+      case RUNTIME_CONTROL_METHOD.promoteBrowserWork: {
+        const { ticket, priority } = request.params;
+        if (typeof ticket !== "string" || typeof priority !== "number" || !Number.isInteger(priority) ||
+            priority < 0 || priority > 3 || Object.keys(request.params).length !== 2) {
+          return { error: this.#requestError(request, "invalid_request", "Invalid priority update.") };
+        }
+        const scheduled = this.#scheduled.get(ticket);
+        if (scheduled) scheduled.value = Math.min(scheduled.value, priority);
+        return { result: { accepted: scheduled !== undefined } };
+      }
       case RUNTIME_CONTROL_METHOD.pluginsTransferList:
       case RUNTIME_CONTROL_METHOD.pluginsTransferPlan:
       case RUNTIME_CONTROL_METHOD.pluginsTransferOffers:
@@ -957,8 +882,27 @@ export class DesktopRuntime {
       case RUNTIME_CONTROL_METHOD.sourceSearchSuggestions:
       case RUNTIME_CONTROL_METHOD.sourceGetDetail:
       case RUNTIME_CONTROL_METHOD.sourceGetChapters:
-      case RUNTIME_CONTROL_METHOD.sourceGetContent:
-        return dispatchSourceContent(request, this.#pluginManager, this.#requestError.bind(this), cancellation);
+      case RUNTIME_CONTROL_METHOD.sourceGetContent: {
+        // Private Facade metadata must never be forwarded to a source.
+        const { browserTicket, browserPriority, ...params } = request.params;
+        if (browserTicket === undefined && browserPriority === undefined) {
+          return dispatchSourceContent(request, this.#pluginManager, this.#requestError.bind(this), cancellation);
+        }
+        if (typeof browserTicket !== "string" || !/^[a-zA-Z0-9:._-]{1,128}$/u.test(browserTicket) ||
+            this.#scheduled.has(browserTicket) || typeof browserPriority !== "number" ||
+            !Number.isInteger(browserPriority) || browserPriority < 0 || browserPriority > 3) {
+          return { error: this.#requestError(request, "invalid_request", "Invalid browser scheduling metadata.") };
+        }
+        const priority = { value: browserPriority };
+        this.#scheduled.set(browserTicket, priority);
+        const signal = AbortSignal.any([cancellation]);
+        bindBrowserPriority(signal, priority);
+        try {
+          return await dispatchSourceContent({ ...request, params }, this.#pluginManager, this.#requestError.bind(this), signal);
+        } finally {
+          this.#scheduled.delete(browserTicket);
+        }
+      }
       case RUNTIME_CONTROL_METHOD.sourceResourceResolve:
         return dispatchSourceResourceResolve(request, this.#pluginManager, this.#requestError.bind(this));
       case RUNTIME_CONTROL_METHOD.sourceResourceDecode:
@@ -1007,7 +951,7 @@ export class DesktopRuntime {
       Object.keys(request.params).length !== 3 ||
       typeof params.pluginId !== "string" ||
       typeof params.pluginName !== "string" ||
-      (params.action !== "enter" && params.action !== "show")
+      (params.action !== "enter" && params.action !== "show" && params.action !== "exit")
     ) {
       return {
         error: this.#requestError(request, "invalid_request", "The source WebView debug request is invalid."),

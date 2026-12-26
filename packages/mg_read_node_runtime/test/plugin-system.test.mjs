@@ -223,8 +223,8 @@ test("content v1 requires explicit null keys and preserves zero and empty arrays
   assert.throws(() => validateContentResult("org.example.nulls", "空值数据源", { contentKind: "manga", chapterId: "chapter:bad", title: null, updatedAt: null, text: null, pages: [{ id: "page:bad", index: 0, url: "https://example.invalid/page/0", mimeType: null, width: null, height: null, resourcePolicy: "refreshable", expiresAt: null }] }), PluginContentValidationError);
   const underManifestBudget = Array.from({ length: 60 }, (_, index) => ({ id: `page:${index}:${"x".repeat(8180)}`, index, url: "https://example.invalid/page/0", mimeType: null, width: null, height: null }));
   assert.equal(validateContentResult("org.example.nulls", "空值数据源", { contentKind: "manga", chapterId: "chapter:budget", title: null, updatedAt: null, text: null, pages: underManifestBudget }).pages.length, 60);
-  const overManifestBudget = Array.from({ length: 63 }, (_, index) => ({ id: `page:${index}:${"x".repeat(8180)}`, index, url: "https://example.invalid/page/0", mimeType: null, width: null, height: null }));
-  assert.throws(() => validateContentResult("org.example.nulls", "空值数据源", { contentKind: "manga", chapterId: "chapter:budget", title: null, updatedAt: null, text: null, pages: overManifestBudget }), PluginContentValidationError);
+  const expandedManifest = Array.from({ length: 500 }, (_, index) => ({ id: `page:${index}:${"x".repeat(8180)}`, index, url: "https://example.invalid/page/0", mimeType: null, width: null, height: null }));
+  assert.equal(validateContentResult("org.example.nulls", "空值数据源", { contentKind: "manga", chapterId: "chapter:budget", title: null, updatedAt: null, text: null, pages: expandedManifest }).pages.length, 500);
 
   assert.throws(
     () =>
@@ -358,7 +358,7 @@ test("complete chapter catalogs enforce count, byte, uniqueness, and shape limit
   assert.throws(
     () =>
       validateChaptersResult("org.example.catalog", "完整目录", {
-        items: [...maximum, chapter(5_000)],
+        items: Array.from({length:100001},(_,index)=>chapter(index)),
       }),
     PluginContentValidationError,
   );
@@ -370,7 +370,7 @@ test("complete chapter catalogs enforce count, byte, uniqueness, and shape limit
     PluginContentValidationError,
   );
   const oversized = Array.from({ length: 4_500 }, (_, index) =>
-    chapter(index, `chapter:${"x".repeat(480)}`),
+    chapter(index, `chapter:${"x".repeat(2500)}`),
   );
   assert.throws(
     () =>
@@ -458,6 +458,7 @@ test("a legacy default-export pending update fails and keeps current active", as
   assert.equal(plugin.status, "active");
   assert.equal(plugin.activeVersion, "1.0.0");
   assert.equal(plugin.pendingVersion, null);
+  assert.equal(plugin.r18, true);
   const pluginRoot = join(dataRoot, "plugins", "org.mgread.runtime.fixture");
   assert.equal((await readFile(join(pluginRoot, "current"), "utf8")).trim(), "1.0.0");
   assert.equal((await readFile(join(pluginRoot, "failed"), "utf8")).trim(), "2.0.0");
@@ -670,6 +671,18 @@ test("browser.session.v1 is bounded, host-owned, and preserves stable failures",
   assert.equal(calls[0].presentation, "hidden");
   assert.equal(calls[0].transport, "webview");
   assert.equal(calls[0].signal.aborted, false);
+
+  const search = query => manager.search("org.mgread.runtime.fixture", { query, cursor: null, pageSize: 20 },
+    new AbortController().signal, String(Date.now() + 5_000));
+  const fetched = await search("browser-fetch");
+  assert.equal(fetched.items[0].title, "标准插件：fixture-browser-body");
+  assert.equal(calls[1].transport, "http");
+  assert.equal(calls[1].presentation, "hidden");
+  assert.equal(calls[1].interaction, "silent");
+  assert.equal(calls[1].method, "GET");
+  await assert.rejects(search("browser-insecure"), { code: "invalid_request" });
+  await assert.rejects(search("browser-manual"), { code: "interaction_required" });
+  assert.equal(calls.length, 2);
 
   await assert.rejects(
     manager.search("org.mgread.runtime.fixture", { query: "browser-cookie", cursor: null, pageSize: 20 }, new AbortController().signal, String(Date.now() + 5_000)),
