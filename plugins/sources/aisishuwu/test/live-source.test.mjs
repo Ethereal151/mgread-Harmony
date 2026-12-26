@@ -1,110 +1,110 @@
+/** 新版官网访客链路的有界检查。只断言公开结构和样本状态。 */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-
 import {
-  assertInlineJsonSize,
-  createSourceTestHarness,
-  probeReachableResource,
-  runReadingSourceFlow,
+  assertInlineJsonSize, collectDiscoveryContent, collectDiscoveryContinuations, collectDiscoveryTargets,
+  createSourceTestHarness, probeResourceGroups,
 } from '@mgread/source-testkit';
 import * as plugin from '../dist/index.mjs';
+import { discoveryPayloadMaximumBytes } from '../dist/source-discovery-budget.js';
 
-// Explicit, opt-in online acceptance. It never writes pages or source content
-// to disk, and asserts only stable structural facts about the public Plugin API.
-test('live source completes category, search, detail, catalog, and content flow', { timeout: 60000 }, async (t) => {
+const request = (target, rest = {}) => ({ target, cursor: null, collectionId: null, pageSize: 8, ...rest });
+
+test('live discovery, search, full catalog, sample chapters, and covers', { timeout: 120000 }, async (t) => {
   const harness = await createSourceTestHarness({
-    plugin,
-    pluginId: 'org.mgread.aisishuwu',
-    version: '0.2.12',
-    fetch,
-    prefix: 'mgread-aisishuwu-live-',
-    runtimeVersion: 'live-test',
+    plugin, pluginId: 'org.mgread.aisishuwu', version: '0.2.24', fetch, prefix: 'mgread-aisishuwu-live-',
+    resourceProxy: (_request, index) => `http://127.0.0.1:1234/v1/source-resource/${String(index).padStart(360, 'x')}`,
   });
   t.after(harness.cleanup);
-  const { resourceRequests } = harness;
 
-  const categories = await plugin.discover({ target: null, cursor: null, collectionId: null, pageSize: 20 });
-  assert.equal(categories.kind, 'document');
-  assertInlineJsonSize(categories, { maximumBytes: 52 * 1024, stage: 'discover.home' });
-  const featured = categories.document.components.find((component) => component.id === 'source-featured-section');
-  assert.equal(featured?.type, 'section');
-  assert.equal(featured?.children[0].layout, 'carousel');
-  assert.ok(featured?.children[0].items.length > 1);
-  const originals = categories.document.components.find((component) => component.id === 'source-originals-section');
-  assert.equal(originals?.children[0].layout, 'coverGrid');
-  assert.ok(originals?.children[0].items.length > 0);
-  assert.ok(originals?.children[0].items.every((item) => item.content.coverUrl?.startsWith('http://127.0.0.1:1234/v1/source-resource/')));
-  const popular = categories.document.components.find((component) => component.id === 'source-popular-section');
-  assert.equal(popular?.children[0].layout, 'compact');
-  assert.ok(popular?.children[0].items.length > 0);
-  const navigation = categories.document.components.find((component) => component.id === 'source-navigation-group');
-  assert.equal(navigation?.type, 'group');
-  assert.ok(resourceRequests.length > 0);
-  const categorySection = navigation.children.find((component) => component.id === 'source-categories-section');
-  assert.equal(categorySection?.type, 'section');
-  assert.equal(categorySection.children[0].layout, 'chips');
-  const target = categorySection.children[0].categories[0].target;
-  const reachableCover = await probeReachableResource({
-    requests: resourceRequests,
-    fetch,
-    maximumAttempts: 4,
-  });
-  assert.match(reachableCover.contentType, /^image\//u);
-
-  const discovery = await plugin.discover({ target, cursor: null, collectionId: null, pageSize: 5 });
-  assert.equal(discovery.kind, 'document');
-  const book = discovery.document.components[0].children[0].items[0].content;
-  assert.match(book.id, /^novel:\d+$/u);
-  assert.match(book.coverUrl ?? '', /^https?:\/\//u);
-
-  for (const rankingTarget of ['ranking:day', 'ranking:week', 'ranking:month', 'ranking:total']) {
-    const ranking = await plugin.discover({
-      target: rankingTarget,
-      cursor: null,
-      collectionId: null,
-      pageSize: 5,
-    });
-    assert.equal(ranking.kind, 'document');
-    const collection = ranking.document.components[0].children[0];
-    assert.equal(collection.layout, 'list');
-    assert.ok(collection.items.length > 0);
-    assert.ok(collection.items.every((item) => item.rank === null));
-    assert.match(collection.items[0].content.coverUrl ?? '', /^https?:\/\//u);
-    assert.ok((collection.items[0].content.description ?? '').trim().length > 0);
+  const surfaces = [];
+  function record(name, result) {
+    assertInlineJsonSize(result, { maximumBytes: discoveryPayloadMaximumBytes, stage: name });
+    const items = collectDiscoveryContent(result);
+    assert.ok(items.length > 0, name);
+    surfaces.push({ name, items });
+    return items;
   }
 
-  const flow = await runReadingSourceFlow({
-    plugin,
-    contentId: book.id,
-    searchRequest: { query: '修仙', cursor: null, pageSize: 5 },
-    suggestionsRequest: { cursor: null, pageSize: 5 },
-  });
-  const { detail, chapters, content } = flow;
+  const root = await plugin.discover(request(null));
+  const home = record('discover.root', root);
+  const targets = collectDiscoveryTargets(root);
+  const category = targets.find((target) => target.startsWith('category:'));
+  const ranking = targets.find((target) => target.startsWith('ranking:'));
+  assert.ok(category && ranking && targets.includes('library:original') && targets.includes('library:latest'));
+  const results = new Map();
+  for (let offset = 0; offset < targets.length; offset += 4) {
+    await Promise.all(targets.slice(offset, offset + 4).map(async (target) => {
+      await t.test(`discover.target.${target}`, async () => {
+        const result = await plugin.discover(request(target));
+        results.set(target, { result, items: record(`discover.target.${target}`, result) });
+      });
+    }));
+  }
+  const categoryList = results.get(category).result;
+  const filters = categoryList.document.components.find((component) => component.type === 'filters');
+  const order = filters.groups.find((group) => group.id === 'order');
+  assert.equal(filters.groups.find((group) => group.id === 'category').selectedOptionId, category.split(':')[1]);
+  for (const option of order.options.filter((option) => option.id !== order.selectedOptionId)) {
+    record(`discover.sort.${option.id}`, await plugin.discover(request(option.target)));
+  }
+  for (const target of [category, ranking, 'library:original', 'library:latest']) {
+    const { result, items } = results.get(target);
+    const [continuation] = collectDiscoveryContinuations(result);
+    if (continuation === undefined) continue;
+    const append = await plugin.discover(request(continuation.target, continuation));
+    const seen = new Set(items.map((book) => book.id));
+    assert.equal(append.kind, 'append');
+    assert.equal(append.collectionId, continuation.collectionId);
+    assert.ok(record(`discover.append.${target}`, append).every((book) => !seen.has(book.id)));
+  }
+
+  const book = [...results.get(category).items, ...home].find((item) => item.chapterCount > 10 && item.access === 'free');
+  assert.ok(book);
+  const { items: searchItems } = await plugin.search({ query: book.title, cursor: null, pageSize: 8 });
+  assert.ok(searchItems.some((item) => item.id === book.id));
+  const [detail, { items: catalog }, suggestions] = await Promise.all([
+    plugin.getDetail({ id: book.id }),
+    plugin.getChapters({ id: book.id }),
+    plugin.searchSuggestions({ cursor: null, pageSize: 8 }),
+  ]);
   assert.equal(detail.id, book.id);
-  assert.ok(detail.title.length > 0);
-  assert.notEqual(detail.wordCount, null);
-  assert.notEqual(detail.chapterCount, null);
-  assert.notEqual(detail.status, 'unknown');
+  assert.equal(detail.contentKind, 'novel');
+  assert.equal(detail.chapterCount, catalog.length);
+  assert.ok(catalog.length > 0);
+  assert.equal(new Set(catalog.map((chapter) => chapter.id)).size, catalog.length);
+  assert.ok(catalog.every((chapter, index) => chapter.id && chapter.title && chapter.order === index));
+  t.diagnostic(`targets=${targets.length} catalog=${catalog.length} suggestions=${suggestions.items.length}`);
 
-  const fixtureDetail = await plugin.getDetail({ id: 'novel:52801' });
-  assert.equal(fixtureDetail.author, '喜欢老虎');
-  assert.deepEqual(fixtureDetail.categories, ['科幻']);
-  assert.equal(fixtureDetail.wordCount, 1859600);
-  assert.equal(fixtureDetail.chapterCount, 733);
-  assert.equal(fixtureDetail.status, 'ongoing');
-  assert.ok(fixtureDetail.tags.length >= 5);
+  const readable = catalog.filter((chapter) => chapter.isLocked !== true);
+  assert.ok(readable.length >= 3);
+  const contents = [];
+  for (const [position, chapter] of [
+    ['first', readable[0]], ['middle', readable[Math.floor(readable.length / 2)]], ['last', readable.at(-1)],
+  ]) {
+    await t.test(`content.${position}`, async (sample) => {
+      let content;
+      try {
+        content = await plugin.getContent({ id: book.id, chapterId: chapter.id });
+      } catch (error) {
+        if (error?.code !== 'source_webview_script_unsupported') throw error;
+        sample.skip('Node 临时宿主无法执行官网阅读页的 WebView 脚本');
+        return;
+      }
+      assert.equal(content.chapterId, chapter.id);
+      assert.equal(content.contentKind, 'novel');
+      assert.ok(content.text?.trim());
+      contents.push(content);
+      sample.diagnostic(`textUnits=${content.text.length}`);
+    });
+  }
 
-  const fixtureChapters = await plugin.getChapters({
-    id: 'novel:52801',
+  const resources = await probeResourceGroups({
+    requests: harness.resourceRequests, detail, discoverySurfaces: surfaces,
+    searchItems, contents, fetch, plugin,
   });
-  assert.equal(fixtureChapters.items.length, 733);
-  assert.equal(new Set(fixtureChapters.items.map((chapter) => chapter.id)).size, 733);
-  assert.deepEqual(
-    fixtureChapters.items.map((chapter) => chapter.order),
-    Array.from({ length: 733 }, (_, index) => index),
-  );
-
-  assert.equal(content.chapterId, chapters.items[0].id);
-  assert.equal(content.contentKind, 'novel');
-  assert.ok((content.text ?? '').length > 0);
+  for (const surface of resources.cover.surfaces) {
+    t.diagnostic(`${surface.name} cover=${surface.status}`);
+    if (surface.status !== 'notRegistered') assert.equal(surface.status, 'passed', surface.name);
+  }
 });

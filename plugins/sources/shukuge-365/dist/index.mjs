@@ -47,6 +47,54 @@ var require_boolbase = __commonJS({
   }
 });
 
+// src/content-limits.ts
+var contentLimits = Object.freeze({
+  "inlineBytes": 10485760,
+  "novelBytes": 10485760,
+  "novelMetadataBytes": 1048576,
+  "rpcEnvelopeBytes": 65536,
+  "catalogItems": 1e5,
+  "mangaPages": 1e5,
+  "labelCharacters": 4096,
+  "metadataCharacters": 1048576,
+  "idCharacters": 65536,
+  "cursorCharacters": 65536,
+  "resourceTokenCharacters": 262144,
+  "upstreamUrlCharacters": 65536,
+  "urlCharacters": 266240,
+  "httpHeaderBytes": 294912,
+  "headerValueCharacters": 65536,
+  "imageBytes": 52428800,
+  "coverBytes": 52428800,
+  "hlsBytes": 10485760,
+  "sourceHtmlBytes": 67108864,
+  "cacheEntryBytes": 67108864,
+  "cacheTotalBytes": 1073741824,
+  "sourceDecodePixels": 1e8,
+  "novelAttemptSeconds": 90,
+  "contentTimeoutSeconds": 300,
+  "readerWaitSeconds": 330,
+  "localFileBytes": 2147483648,
+  "localExpandedBytes": 17179869184,
+  "localEntries": 2e5,
+  "epubContainerBytes": 67108864,
+  "epubXhtmlBytes": 134217728,
+  "epubMetadataBytes": 16777216,
+  "epubResourceBytes": 104857600,
+  "epubBlocks": 1e6,
+  "epubDepth": 512,
+  "epubNodes": 2e6,
+  "epubTableRows": 1e5,
+  "epubTableColumns": 1e4,
+  "shelfItems": 1e4,
+  "pluginArtifactBytes": 268435456,
+  "pluginBatchBytes": 2147483648,
+  "pluginArchiveBytes": 268435456,
+  "pluginArchiveEntryBytes": 268435456,
+  "pluginArchiveExpandedBytes": 536870912,
+  "pluginArchiveEntries": 1e5
+});
+
 // src/source.ts
 import { Buffer as Buffer2 } from "node:buffer";
 
@@ -6497,8 +6545,9 @@ var load = getLoad(getParse(parseDocument), esm_default);
 
 // src/source.ts
 var origin = "http://www.shukuge.com";
-var maxCatalogPages = 50;
-var maxChapterItems = 5e3;
+var maxCatalogPages = contentLimits.catalogItems;
+var maxChapterItems = contentLimits.catalogItems;
+var chapterGroupSize = 500;
 var categories = Object.freeze([
   ["fantasy", "玄幻", "/i-xuanhuan/"],
   ["romance", "言情", "/i-yanqing/"],
@@ -6617,7 +6666,7 @@ var ShukugeSource = class {
       catalogUrl: catalogUrl.toString()
     });
   }
-  async getChapters(id) {
+  async getChapters(id, request = {}) {
     const bookUrl = decodeBookId(id);
     const catalogUrl = new URL("index.html", bookUrl);
     const firstHtml = await this.#html(catalogUrl);
@@ -6655,8 +6704,19 @@ var ShukugeSource = class {
       });
     }
     if (chapters.length === 0) throw new Error("Catalog is empty.");
-    if (chapters.length > maxChapterItems) throw new Error("Catalog exceeds the Runtime chapter limit.");
-    return Object.freeze({ items: Object.freeze(chapters) });
+    if (chapters.length <= maxChapterItems) {
+      if (request.groupId !== void 0) throw new Error("Requested chapter group is unavailable.");
+      return Object.freeze({ items: Object.freeze(chapters) });
+    }
+    const groups = chapterGroups(chapters);
+    if (request.groupId !== void 0) {
+      const group = groups.find((candidate) => candidate.id === request.groupId);
+      if (group === void 0) throw new Error("Requested chapter group is unavailable.");
+      return Object.freeze({ items: group.episodes, groups: [Object.freeze({ ...group, order: 0 })] });
+    }
+    if (request.supportsDeferredGroups !== true) throw new Error("This catalog requires deferred chapter groups.");
+    const projected = groups.map((group, index2) => index2 === 0 ? group : Object.freeze({ ...group, episodes: Object.freeze([]), deferred: true }));
+    return Object.freeze({ items: groups[0]?.episodes ?? Object.freeze([]), groups: Object.freeze(projected) });
   }
   async getContent(id, chapterId) {
     const bookUrl = decodeBookId(id);
@@ -6664,7 +6724,7 @@ var ShukugeSource = class {
     const visited = /* @__PURE__ */ new Set();
     const paragraphs = [];
     let title = null;
-    for (let pageIndex = 0; pageIndex < 10 && !visited.has(url.toString()); pageIndex += 1) {
+    for (let pageIndex = 0; pageIndex < contentLimits.catalogItems && !visited.has(url.toString()); pageIndex += 1) {
       visited.add(url.toString());
       const $ = load(await this.#html(url));
       title ??= clean($(".bookd-title h1").first().text());
@@ -6700,9 +6760,10 @@ var ShukugeSource = class {
     if (!response.ok || isChallenge(body)) throw new Error("Source page is unavailable.");
     return body;
   }
+  // This origin serves PNG bytes as image/jpeg; Runtime corrects MIME from the same response prefix.
   #proxyImage(url, referer) {
     if (url.origin !== origin) return null;
-    return this.context.resource.proxy({ kind: "image", url: url.toString(), headers: { Accept: "image/*", Referer: referer.toString() } });
+    return this.context.resource.proxy({ kind: "image", url: url.toString(), resourceTransform: "sniff-image-content-type-v1", headers: { Accept: "image/*", Referer: referer.toString() } });
   }
 };
 function summary(input) {
@@ -6811,15 +6872,27 @@ function uniqueUrls(values) {
     return true;
   });
 }
+function chapterGroups(chapters) {
+  const groups = [];
+  for (let start = 0; start < chapters.length; start += chapterGroupSize) {
+    const episodes = Object.freeze(chapters.slice(start, start + chapterGroupSize).map((chapter, order) => Object.freeze({ ...chapter, order })));
+    const first2 = episodes[0] === void 0 ? void 0 : episodes[0].id;
+    if (typeof first2 !== "string") throw new Error("Catalog chapter ID is invalid.");
+    groups.push(Object.freeze({ id: `group:${first2}`, title: `第 ${start + 1}-${start + episodes.length} 章`, order: groups.length, episodes }));
+  }
+  return Object.freeze(groups);
+}
 function isChallenge(body) {
   return /(?:cf-challenge|cf-turnstile|Just a moment|Checking your browser|challenge-platform)/iu.test(body);
 }
 
 // src/index.mts
+var deferredGroups = true;
 var context;
 var source;
 async function activate(next2) {
   context = next2;
+  source = void 0;
   next2.log.info("source_activated");
 }
 async function search(request) {
@@ -6878,7 +6951,7 @@ async function getDetail(request) {
   return invoke("get_detail", (active) => active.getDetail(request.id));
 }
 async function getChapters(request) {
-  return invoke("get_chapters", (active) => active.getChapters(request.id));
+  return invoke("get_chapters", (active) => active.getChapters(request.id, request));
 }
 async function getContent(request) {
   return invoke("get_content", (active) => active.getContent(request.id, request.chapterId));
@@ -6937,6 +7010,7 @@ function cursorPage(cursor, scope) {
 }
 export {
   activate,
+  deferredGroups,
   discover,
   getChapters,
   getContent,

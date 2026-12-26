@@ -3,6 +3,7 @@
  * If direct search is empty, the new-book list and first three catalog categories are inspected, with two requests at most in flight and early cancellation at 20 matches.
  * GET display projections are cached according to the source policy; POST search and page parsing remain source-owned.
  */
+import { contentLimits } from './content-limits.js';
 import * as cheerio from 'cheerio/slim';
 import type {ContentDetail,ContentSummary,MgReadPluginContext} from './contracts.js';
 import {ProjectionCache} from './projection-cache.js';
@@ -46,13 +47,13 @@ export class TianyueSource{
     const bookId=decodeBookId(id);return this.#detailCache.get(`detail:${bookId}`,async()=>{const url=new URL(`/book/${bookId}.html`,origin);const $=cheerio.load(await this.#fetch(url));
       const heading=$('.bookname h1').first();const author=clean(heading.find('em').text())?.replace(/^作者[：:]?\s*/u,'')??null;heading.find('em').remove();const title=clean(heading.text());if(title===null)throw new Error('Detail title is missing.');
       const table=clean($('.box_info table').text())??'';const category=clean(/小说分类[：:]?\s*([^首]+?)(?:首发状态|小说状态)/u.exec(table)?.[1]);const status=parseStatus(/小说状态[：:]?\s*([^收]+?)(?:收藏总数|$)/u.exec(table)?.[1]??null);
-      const latest=$('.book_newchap p.ti').last();const href=latest.find('a[href]').attr('href');const updatedAt=clean(latest.find('em').text());const cover=$('.box_intro .pic img').first().attr('src');
+      const latest=$('.book_newchap p.ti').last();const href=latest.find('a[href]').attr('href');const updatedAt=sourceTimestamp(clean(latest.find('em').text()));const cover=$('.box_intro .pic img').first().attr('src');
       return Object.freeze({...summary({bookId,title,author,url:readUrl(bookId),coverUrl:cover===undefined?null:this.#proxyImage(new URL(cover,url),url),description:clean($('.box_info .intro').text()),status,updatedAt,latestTitle:clean(latest.find('a').text()),latestUrl:href===undefined?null:new URL(href,url),categories:category===null?[]:[category]}),aliases:Object.freeze([]),catalogUrl:readUrl(bookId).toString()});});
   }
   async getChapters(id:string){
     const bookId=decodeBookId(id);return this.#chaptersCache.get(`chapters:${bookId}`,async()=>{const url=readUrl(bookId);const $=cheerio.load(await this.#fetch(url));const seen=new Set<string>();const chapters:Array<Readonly<Record<string,unknown>>>=[];
       $('.link_14 dl dd a[href]').each((_,element)=>{const href=$(element).attr('href');const title=clean($(element).text());if(href===undefined||title===null)return;const chapter=new URL(href,url);const chapterNumberValue=chapterNumber(chapter,bookId);if(chapterNumberValue===null||seen.has(chapterNumberValue))return;seen.add(chapterNumberValue);chapters.push(Object.freeze({id:`chapter:${bookId}:${chapterNumberValue}`,title,order:chapters.length,url:chapter.toString(),volumeTitle:null,wordCount:null,updatedAt:null,isLocked:false,attributes:Object.freeze([])}));});
-      if(chapters.length===0)throw new Error('Catalog is empty.');if(chapters.length>5000)throw new Error('Catalog exceeds the Runtime chapter limit.');return Object.freeze({items:Object.freeze(chapters)});});
+      if(chapters.length===0)throw new Error('Catalog is empty.');if(chapters.length>contentLimits.catalogItems)throw new Error('Catalog exceeds the shared content budget.');return Object.freeze({items:Object.freeze(chapters)});});
   }
   async getContent(id:string,chapterId:string){
     const bookId=decodeBookId(id);const chapterNumberValue=decodeChapterId(chapterId,bookId);let url=new URL(`/read/${bookId}/${chapterNumberValue}.html`,origin);const visited=new Set<string>();const paragraphs:string[]=[];let title:string|null=null;
@@ -71,3 +72,11 @@ function readUrl(bookId:string){return new URL(`/read/${bookId}/`,origin);}funct
 function isChapterContinuation(url:URL,bookId:string,chapterId:string){return url.origin===origin&&new RegExp(`^/read/${bookId}/${chapterId}(?:_\\d+)?\\.html$`,'u').test(url.pathname);}
 function isAbortError(error:unknown){return error instanceof DOMException&&error.name==='AbortError';}
 function clean(value:string|undefined){const result=value?.replace(/\s+/gu,' ').trim()??'';return result===''?null:result;}function stripAuthor(value:string|null){return value===null?null:clean(value.replace(/^作者[：:]?\s*/u,''));}function parseStatus(value:string|null):ContentSummary['status']{if(value===null)return'unknown';if(/(?:完结|已完结|完本)/u.test(value))return'completed';if(/(?:连载|更新)/u.test(value))return'ongoing';if(/(?:停更|暂停)/u.test(value))return'hiatus';return'unknown';}function isNoise(value:string){return/(?:天悦小说网|手机阅读|无弹窗|小主，这个章节后面还有哦|请点击下一页继续阅读|请大家收藏：|更新速度全网最快|章节报错|加入书签)/u.test(value);}
+
+/** The source renders Chinese local time without a zone; API timestamps must be ISO 8601. */
+function sourceTimestamp(value:string|null):string|null {
+  if(value===null)return null;
+  const match=/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?$/u.exec(value);
+  const normalized=match===null?value:`${match[1]}T${match[2]}:${match[3]??'00'}+08:00`;
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(normalized)&&Number.isFinite(Date.parse(normalized))?normalized:null;
+}

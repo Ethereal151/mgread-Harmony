@@ -17,3 +17,10 @@ an optional OHOS arm64 library. Windows and Android import the portable archive;
 OHOS release builds also bundle the OHOS-targeted Alice library because an
 Android ELF cannot be loaded from an OHOS app namespace. LAN transfer filters
 the archive to the receiver's platform and recomputes the transfer descriptor.
+
+`tools/package.ps1` owns the canonical `sourceUrl` in `manifest.json`; it must
+be an absolute normalized HTTP(S) source homepage with no credentials, query,
+or fragment. The native Runtime validates the URL before installation.
+
+
+仅供测试 后续不要再更新

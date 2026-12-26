@@ -1,6 +1,6 @@
 {
   "name": "@mgread-plugin/jinpai-video",
-  "version": "1.1.1",
+  "version": "1.1.4",
   "private": true,
   "description": "MgRead WebView source for 金牌影院.",
   "type": "module",
@@ -21,12 +21,14 @@
     "typescript": "5.9.3"
   },
   "mgread": {
+    "sourceUrl": "https://www.vv3nwjk.com/",
     "schemaVersion": 1,
     "id": "org.mgread.jinpai-video",
     "displayName": "金牌影院",
-    "description": "金牌影院视频数据源，支持分类、搜索、详情、分组目录与播放地址；验证由宿主会话处理。",
+    "description": "金牌影院是影视视频网站，按分类整理影视作品。每部作品提供介绍和分集列表，可搜索片名并选择剧集观看。",
     "pluginApi": 1,
     "packageMode": "single-file","icon":"assets/icon.png",
-    "contentKinds": ["video"]
+    "contentKinds": ["video"],
+    "r18": true
   }
 }

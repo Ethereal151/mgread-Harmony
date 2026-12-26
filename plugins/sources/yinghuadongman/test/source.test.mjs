@@ -41,7 +41,7 @@ test('fixture flow covers discovery, search, detail, neutral groups and both pla
   assert.equal(root.document.components[0].title, '今日更新');
   assert.equal(root.document.components[0].children[0].items[0].content.contentKind, 'video');
   assert.equal(root.document.components[0].children[0].items[0].content.coverOrientation, 'portrait');
-  assert.equal(root.document.components[1].children[0].categories.length, 4);
+  assert.equal(root.document.components[1].children[0].categories.length, 5);
   const discovery = await plugin.discover({ target: 'category:hot', cursor: null, collectionId: null, pageSize: 5 });
   assert.equal(discovery.document.components[0].children[0].items.length, 2);
   const results = await plugin.search({ query: 'fixture', cursor: null, pageSize: 5 });
@@ -78,6 +78,7 @@ test('fixture flow covers discovery, search, detail, neutral groups and both pla
   assert.equal(direct.media.resourcePolicy, 'sessionOnly');
   assert.equal(directMedia.url, 'https://media.invalid/fixture-direct.mp4');
   assert.equal(directMedia.proxyMode, 'direct');
+  assert.equal(directMedia.hlsAdFilter, undefined);
   const mcueRequestsBeforePlayback = requests.length;
   const decrypted = await plugin.getContent({ id: info.id, chapterId: 'video:101:5:1' });
   const hlsMedia = resources.find((resource) => resource.kind === 'hls');
@@ -87,6 +88,8 @@ test('fixture flow covers discovery, search, detail, neutral groups and both pla
   assert.equal(decrypted.media.resourceType, 'hls');
   assert.equal(hlsMedia.url, upstream);
   assert.equal(hlsMedia.proxyMode, 'direct');
+  assert.equal(hlsMedia.hlsAdFilter.algorithm, 'sequence-islands-v1');
+  assert.equal(hlsMedia.hlsAdFilter.minimumFeatureContrast, 0.2);
   assert.equal(new URL(hlsMedia.headers.Referer).origin, 'https://player.mcue.cc');
   const coverResources = resources.filter((resource) => resource.kind === 'image');
   assert.ok(coverResources.length > 0);
@@ -97,6 +100,33 @@ test('fixture flow covers discovery, search, detail, neutral groups and both pla
     requests.filter(({ url }) => url.pathname === '/v/101.html').length,
     detailRequestsBeforePlayback,
   );
+});
+
+test('hot ranking keeps the complete single page without offering more', async () => {
+  const list = await readFile(new URL('./fixtures/list.html', import.meta.url), 'utf8');
+  const requests = [];
+  await plugin.activate({
+    log: { info() {}, warn() {} },
+    resource: { proxy(value) { return value.url; } },
+    http: { async fetch(input) {
+      requests.push(new URL(input).pathname);
+      return new Response(list);
+    } },
+  });
+
+  for (const pageSize of [1, 2, 20]) {
+    const result = await plugin.discover({ target: 'category:hot', cursor: null, collectionId: null, pageSize });
+    const collection = result.document.components[0].children[0];
+    assert.deepEqual(collection.items.map(item => item.content.id), ['video:101', 'video:102']);
+    assert.equal(collection.continuation, null);
+  }
+  assert.deepEqual(requests, Array(3).fill('/label/hot.html'));
+
+  await assert.rejects(
+    plugin.discover({ target: 'category:hot', cursor: 'category:hot:2', collectionId: 'video:hot', pageSize: 2 }),
+    /Discovery cursor is invalid/u,
+  );
+  assert.equal(requests.length, 3, 'a stale hot cursor must not request a nonexistent page');
 });
 
 test('search supplements an exact current item when the upstream search index lags', async () => {

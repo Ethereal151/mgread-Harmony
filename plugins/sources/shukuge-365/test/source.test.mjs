@@ -54,8 +54,27 @@ test('fixtures cover categories search detail paged catalog content and image pr
   assert.equal(new URL(resources[0].url).origin, 'http://www.shukuge.com');
   assert.ok(calls.every(({ init }) => init.headers.cookie === undefined && init.headers['user-agent'] === undefined));
   assert.ok(calls.every(({ init }) => init.method === undefined || init.method === 'GET'));
+  assert.ok(resources.length > 0);
+  assert.ok(resources.every(request => request.resourceTransform === 'sniff-image-content-type-v1'));
 });
 
 test('invalid opaque ids and cross-book chapters are rejected', async () => {
   await assert.rejects(plugin.getDetail({ id: 'book:invalid' }), /Content ID is invalid/u);
+});
+
+test('large catalogs load complete deferred groups without truncation', async () => {
+  const links = Array.from({ length: 5001 }, (_, index) => `<dd><a href="/book/123/${index + 1}.html">第${index + 1}章</a></dd>`).join('');
+  const catalog = `<select><option value="/book/123/index.html">目录</option></select><dl>${links}</dl>`;
+  await plugin.activate({
+    dataDir: 'large-catalog-data', cacheDir: 'large-catalog-cache',
+    app: { runtimeVersion: 'test', nodeVersion: process.versions.node, pluginApi: 1 },
+    plugin: { id: 'org.mgread.shukuge-365', version: '1.0.4' },
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    resource: { proxy() { return 'http://127.0.0.1/resource'; } },
+    http: { async fetch() { return new Response(catalog); } },
+  });
+  const result = await plugin.getChapters({ id: 'book:L2Jvb2svMTIzLw', supportsDeferredGroups: true });
+  assert.equal(result.items.length, 5001);
+  assert.equal(result.items.at(-1).title, '第5001章');
+  assert.equal(result.groups, undefined);
 });
