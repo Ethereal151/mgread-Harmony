@@ -3,7 +3,9 @@
  *
  * 职责：解析 package.json.mgread v1。发布 artifact 已在构建期内联外部依赖，
  * Runtime 安装契约只包含自包含的插件文件与 descriptor。
+ * sourceUrl 是可缺省的展示元数据；缺省不影响安装或执行，显式提供时仍校验 URL。
  */
+import type { PluginSourceState } from "@mgread/source-api";
 import { access, lstat, readFile } from "node:fs/promises";
 import { isAbsolute, resolve, sep } from "node:path";
 
@@ -34,6 +36,11 @@ export class PluginPackageError extends Error {
 export interface PluginPackageDescriptor {
   readonly contentKinds: readonly PluginContentKind[];
   readonly description?: string;
+  /** Optional source-owned adult-content marker surfaced to the host UI. */
+  readonly r18?: boolean;
+  /** Source-owned availability, independent of the installation enable switch. */
+  readonly sourceState?: PluginSourceState;
+  readonly sourceStateReason?: string;
   readonly displayName: string;
   readonly entry: string;
   readonly id: string;
@@ -42,6 +49,7 @@ export interface PluginPackageDescriptor {
   readonly packageMode: PluginPackageMode;
   readonly pluginApi: typeof pluginApiVersion;
   readonly projectRoot: string;
+  readonly sourceUrl?: string;
   readonly version: string;
 }
 
@@ -165,9 +173,13 @@ export function parsePluginPackageDescriptor(
   const id = mgread.id;
   const displayName = mgread.displayName;
   const description = mgread.description;
+  const sourceUrl = normalizePluginSourceUrl(mgread.sourceUrl);
   const schemaVersion = mgread.schemaVersion;
   const api = mgread.pluginApi;
   const contentKinds = mgread.contentKinds;
+  const r18 = mgread.r18;
+  const sourceState = mgread.sourceState;
+  const sourceStateReason = mgread.sourceStateReason;
   const packageMode = mgread.packageMode ?? "single-file";
   const icon = mgread.icon;
   if (
@@ -178,6 +190,7 @@ export function parsePluginPackageDescriptor(
     typeof displayName !== "string" ||
     displayName.trim().length === 0 ||
     displayName.length > 128 ||
+    (sourceUrl === undefined && mgread.sourceUrl !== undefined) ||
     (description !== undefined &&
       (typeof description !== "string" ||
         description.trim().length === 0 ||
@@ -187,6 +200,9 @@ export function parsePluginPackageDescriptor(
     contentKinds.some((kind) => kind !== "novel" && kind !== "manga" && kind !== "audio" && kind !== "video") ||
     new Set(contentKinds).size !== contentKinds.length ||
     (packageMode !== "single-file" && packageMode !== "archive") ||
+    (r18 !== undefined && typeof r18 !== "boolean") ||
+    (sourceState !== undefined && !["available", "disabled", "invalid"].includes(sourceState as string)) ||
+    (sourceStateReason !== undefined && (typeof sourceStateReason !== "string" || sourceStateReason.trim().length === 0 || sourceStateReason.length > 240)) ||
     (icon !== undefined && !isSupportedIconPath(icon))
   ) {
     throw new PluginPackageError("plugin_package_invalid");
@@ -210,8 +226,26 @@ export function parsePluginPackageDescriptor(
     packageMode,
     pluginApi: pluginApiVersion,
     projectRoot,
+    ...(sourceUrl === undefined ? {} : { sourceUrl }),
+    ...(r18 === undefined ? {} : { r18 }),
+    ...(sourceState === undefined ? {} : { sourceState: sourceState as PluginSourceState }),
+    ...(sourceStateReason === undefined ? {} : { sourceStateReason: sourceStateReason as string }),
     version,
   });
+}
+
+export function normalizePluginSourceUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.trim() === "") return undefined;
+  try {
+    const url = new URL(value.trim());
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === "" ||
+        url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" ||
+        url.hostname === "localhost" || url.hostname.endsWith(".localhost") || url.hostname.endsWith(".local")) return undefined;
+    url.pathname = url.pathname === "/" ? "/" : url.pathname.replace(/\/+$/u, "");
+    return url.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 function isSupportedIconPath(value: unknown): value is string {

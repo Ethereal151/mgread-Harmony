@@ -1,3 +1,6 @@
+/// Windows browser-host session, response budgets and lifecycle tests using a scoped fake platform.
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -6,7 +9,45 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:mgread_plugin_runtime/src/windows_browser_session_host.dart';
 
+import 'test_paths.dart';
+
+part 'windows_browser_page_lifecycle.dart';
+
 void main() {
+  test(
+    'Windows browser accepts a 10 MiB response budget and rejects one byte more',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'mgread-browser-budget-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      const limit = 10 * 1024 * 1024;
+      final platform = _FakeBrowserPlatform()..responseBody = 'x' * limit;
+      final host = WindowsBrowserSessionHost(root, platform: platform);
+      addTearDown(host.dispose);
+      final raw = _request(presentation: 'hidden', transport: 'webview')
+        ..['maxResponseBytes'] = limit;
+      final result = await host.request(
+        jobId: 'large',
+        deadlineUnixMs: DateTime.now()
+            .add(const Duration(seconds: 10))
+            .millisecondsSinceEpoch,
+        raw: raw,
+      );
+      expect(result['body'], hasLength(limit));
+      raw['maxResponseBytes'] = limit + 1;
+      await expectLater(
+        host.request(
+          jobId: 'oversized',
+          deadlineUnixMs: DateTime.now()
+              .add(const Duration(seconds: 10))
+              .millisecondsSinceEpoch,
+          raw: raw,
+        ),
+        throwsA(isA<WindowsBrowserSessionException>()),
+      );
+    },
+  );
   test(
     'one source reuses one WebView for hidden and visible browser fetch',
     () async {
@@ -370,7 +411,7 @@ void main() {
     expect(platform.pageJobActive, isFalse);
 
     platform.completeHeldPageScript();
-    expect(platform.pageResult, isNull);
+    expect(platform.pageResults, isEmpty);
   });
 
   test(
@@ -413,6 +454,7 @@ void main() {
       expect(platform.hideCalls, 0);
     },
   );
+  _registerPageLifecycleTests();
 }
 
 Map<String, Object?> _page(
@@ -454,7 +496,7 @@ Map<String, Object?> _interactionRequest(String action, {String? text}) =>
       'sessionKey': 'fixture',
       'url': 'https://example.com/protected',
       'selector': '#fixture-control',
-      'presentation': 'hidden',
+      'presentation': action == 'coordinates' ? 'hidden' : 'visible',
       'timeoutMs': 5000,
       if (text != null) 'text': text,
     };
@@ -470,24 +512,52 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
   final Duration createDelay;
   bool failNextShow;
   bool fetchErrorOnce;
-  final bool holdPageResult;
+  bool holdPageResult;
+  final firstPageScript = Completer<void>();
+  final firstCreate = Completer<void>();
+  Completer<void>? holdCreate;
+  final firstLoad = Completer<void>();
+  Completer<void>? holdLoad;
+  final firstCdp = Completer<void>();
+  final targets = <String>[];
+  final inputDeadlines = <int>[];
+  final inputTokens = <String>[];
+  final revokedInputs = <String>[];
+  final firstInput = Completer<void>();
+  Completer<void>? holdInput;
+  final firstFocus = Completer<void>();
+  Completer<void>? holdFocus;
+  bool focusMatches = true;
+  Completer<void>? holdCdp;
+  int stopCalls = 0;
+  bool hideDuringClick = false;
+  int stalePolls = 0;
+  int polls = 0;
+  String? nonce;
+  String? visibleSession;
+  final disposed = <String>[];
+  final scripts = <String>[];
+  String htmlBody = '<html><body>live</body></html>';
   int createCalls = 0;
   int disposeCalls = 0;
   int showCalls = 0;
   int dispatchMouseInputCalls = 0;
+  int scriptCalls = 0;
+  final hiddenInputs = <({String method, Map press, Map? release})>[];
   final List<String> cdpCalls = <String>[];
   int hideCalls = 0;
   final List<String> insertedTexts = <String>[];
   final List<String> dispatchedKeys = <String>[];
   final List<String> loadedUrls = <String>[];
   final List<Map<String, Object?>> writtenCookies = <Map<String, Object?>>[];
-  Map<String, Object?>? pageResult;
+  final pageResults = <String, Map<String, Object?>>{};
   bool pageJobActive = false;
   bool pageJobGuarded = false;
+  String responseBody = 'fixture-browser-body';
 
   void completeHeldPageScript() {
     if (pageJobActive || !pageJobGuarded) {
-      pageResult = <String, Object?>{'value': 'late'};
+      pageResults['late'] = <String, Object?>{'value': 'late'};
     }
   }
 
@@ -497,13 +567,21 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
     required String pluginName,
     required String profilePath,
   }) async {
+    if (!firstCreate.isCompleted) {
+      firstCreate.complete();
+      await holdCreate?.future;
+    }
     await Future<void>.delayed(createDelay);
     createCalls += 1;
-    return 'native:$pluginId';
+    return 'native:$pluginId:$createCalls';
   }
 
   @override
-  Future<void> dispose(String sessionId) async => disposeCalls += 1;
+  Future<void> dispose(String sessionId) async {
+    disposed.add(sessionId);
+    if (visibleSession == sessionId) visibleSession = null;
+    disposeCalls++;
+  }
 
   @override
   Future<void> dispatchMouseInput(
@@ -512,7 +590,55 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
     required double y,
     required double devicePixelRatio,
   }) async {
+    if (hideDuringClick) {
+      visibleSession = null;
+      throw PlatformException(code: 'interaction_required');
+    }
     dispatchMouseInputCalls += 1;
+  }
+
+  @override
+  Future<bool> checkHiddenTarget(
+    String sessionId, {
+    required int targetId,
+    required String action,
+    double? x,
+    double? y,
+  }) async {
+    targets.add('$targetId:$action');
+    if (action == 'capture') return x != null && y != null;
+    if (action == 'clear') return true;
+    if (!firstFocus.isCompleted) firstFocus.complete();
+    await holdFocus?.future;
+    return focusMatches;
+  }
+
+  @override
+  Future<void> cancelHiddenInput(String inputToken) async {
+    revokedInputs.add(inputToken);
+  }
+
+  @override
+  Future<void> dispatchHiddenInput(
+    String sessionId, {
+    required String inputToken,
+    required int deadlineUnixMs,
+    required String method,
+    required String paramsJson,
+    String? releaseParamsJson,
+  }) async {
+    inputDeadlines.add(deadlineUnixMs);
+    inputTokens.add(inputToken);
+    if (!firstInput.isCompleted) firstInput.complete();
+    await holdInput?.future;
+    if (revokedInputs.contains(inputToken)) return;
+    hiddenInputs.add((
+      method: method,
+      press: jsonDecode(paramsJson) as Map,
+      release: releaseParamsJson == null
+          ? null
+          : jsonDecode(releaseParamsJson) as Map,
+    ));
   }
 
   @override
@@ -522,6 +648,13 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
     required String paramsJson,
   }) async {
     cdpCalls.add('$method:$paramsJson');
+    if (!firstCdp.isCompleted) firstCdp.complete();
+    await holdCdp?.future;
+    if (method == 'Page.getLayoutMetrics') {
+      return jsonEncode({
+        'cssVisualViewport': {'clientWidth': 800, 'clientHeight': 600},
+      });
+    }
     return jsonEncode(<String, Object?>{'protocol': 'accepted'});
   }
 
@@ -539,47 +672,57 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
 
   @override
   Future<String> executeScript(String sessionId, String script) async {
+    scriptCalls++;
     if (script == 'document.readyState') return jsonEncode('complete');
     if (script.startsWith('window.__mgreadNavigationNonce=')) {
-      return jsonEncode(true);
+      nonce = jsonDecode(script.split(';').first.split('=').last) as String;
+      return jsonEncode(loadedUrls.lastOrNull ?? 'about:blank');
     }
     if (script.contains('readyState:document.readyState') &&
         script.contains('__mgreadNavigationNonce')) {
+      polls++;
       return jsonEncode(
-        jsonEncode(<String, Object?>{'readyState': 'complete', 'nonce': null}),
+        jsonEncode(<String, Object?>{
+          'readyState': 'complete',
+          'nonce': polls <= stalePolls ? nonce : null,
+          'href': loadedUrls.last,
+        }),
       );
     }
     if (script == 'location.href')
       return jsonEncode('https://example.com/page');
-    if (script == 'window.devicePixelRatio||1') return jsonEncode(1);
-    if (script ==
-        "JSON.stringify({html:document.documentElement?.outerHTML??''})") {
-      return jsonEncode(
-        jsonEncode(<String, Object?>{'html': '<html><body>live</body></html>'}),
-      );
+    if (script.contains('const html=document.documentElement')) {
+      return jsonEncode(jsonEncode({'html': htmlBody}));
     }
     if (script.contains('__mgreadPageResults??=')) {
+      scripts.add(script);
       pageJobActive = true;
+      if (!firstPageScript.isCompleted) firstPageScript.complete();
       pageJobGuarded = script.contains(
         'globalThis.__mgreadPageJobs?.[key]===token',
       );
       if (!holdPageResult) {
-        pageResult = script.contains('new AsyncFunction')
+        pageResults[sessionId] = script.contains('new AsyncFunction')
             ? <String, Object?>{
                 'value': <String, Object?>{'ok': true},
               }
-            : <String, Object?>{};
+            : <String, Object?>{
+                'status': fetchErrorOnce ? 403 : 200,
+                'finalUrl': 'https://example.com/protected',
+                'headers': {'content-type': 'text/html'},
+                'body': fetchErrorOnce ? '403 Forbidden' : responseBody,
+              };
+        fetchErrorOnce = false;
       }
       return jsonEncode(true);
     }
-    if (script.startsWith('(() => {delete globalThis.__mgreadPageJobs?.[')) {
+    if (script.contains('?.abort();delete globalThis.__mgreadPageJobs?.[')) {
       pageJobActive = false;
-      pageResult = null;
+      pageResults.remove(sessionId);
       return jsonEncode(true);
     }
     if (script.contains('__mgreadPageResults?.')) {
-      final result = pageResult;
-      pageResult = null;
+      final result = pageResults.remove(sessionId);
       if (result != null) pageJobActive = false;
       return jsonEncode(
         result == null
@@ -627,33 +770,6 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
         }),
       );
     }
-    if (script.contains('__mgreadFetchResults?.')) {
-      if (fetchErrorOnce) {
-        fetchErrorOnce = false;
-        return jsonEncode(
-          jsonEncode(<String, Object?>{
-            'ok': true,
-            'response': <String, Object?>{
-              'status': 403,
-              'finalUrl': 'https://example.com/protected',
-              'headers': <String, String>{'content-type': 'text/html'},
-              'body': '403 Forbidden',
-            },
-          }),
-        );
-      }
-      return jsonEncode(
-        jsonEncode(<String, Object?>{
-          'ok': true,
-          'response': <String, Object?>{
-            'status': 200,
-            'finalUrl': 'https://example.com/protected',
-            'headers': <String, String>{'content-type': 'text/html'},
-            'body': 'fixture-browser-body',
-          },
-        }),
-      );
-    }
     if (script.contains('document.documentElement?.outerHTML')) {
       return jsonEncode(
         jsonEncode(<String, Object?>{
@@ -679,10 +795,20 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
   ];
 
   @override
-  Future<void> hide(String sessionId) async => hideCalls += 1;
+  Future<void> hide(String sessionId) async {
+    if (visibleSession == sessionId) visibleSession = null;
+    hideCalls++;
+  }
 
   @override
-  Future<void> load(String sessionId, String url) async => loadedUrls.add(url);
+  Future<bool> isVisible(String sessionId) async => visibleSession == sessionId;
+
+  @override
+  Future<void> load(String sessionId, String url) async {
+    loadedUrls.add(url);
+    if (!firstLoad.isCompleted) firstLoad.complete();
+    await holdLoad?.future;
+  }
 
   @override
   Future<void> setCookie(String sessionId, Map<String, Object?> cookie) async =>
@@ -695,10 +821,13 @@ final class _FakeBrowserPlatform implements WindowsBrowserPlatform {
       failNextShow = false;
       throw PlatformException(code: 'unsupported');
     }
+    visibleSession = sessionId;
   }
 
   @override
-  Future<void> stop(String sessionId) async {}
+  Future<void> stop(String sessionId) async {
+    stopCalls++;
+  }
 
   @override
   Future<void> updateStatus(String sessionId, String status) async {}

@@ -33,6 +33,7 @@ Widget testMgReadApp(
   PluginRuntimeGateway runtimeGateway = const TestReadyPluginRuntimeGateway(),
   AppStartupController? startupController,
   PluginRuntimeConnection? runtimeConnection,
+  Future<bool> Function()? runtimeHostProbe,
   Future<PluginRuntimeConnection> Function(Ref ref)? runtimeConnectionLoader,
 }) {
   final projectedConnection = runtimeConnection;
@@ -42,6 +43,7 @@ Widget testMgReadApp(
       sourceContentGatewayProvider.overrideWithValue(sourceGateway),
       pluginRuntimeGatewayProvider.overrideWithValue(runtimeGateway),
       if (startupController != null) appStartupControllerProvider.overrideWithValue(startupController),
+      if (runtimeHostProbe != null) pluginRuntimeHostProbeProvider.overrideWithValue(runtimeHostProbe),
       if (runtimeConnectionLoader != null) pluginRuntimeConnectionProvider.overrideWith(runtimeConnectionLoader),
       if (runtimeConnectionLoader == null && projectedConnection != null)
         pluginRuntimeConnectionProvider.overrideWith((ref) async {

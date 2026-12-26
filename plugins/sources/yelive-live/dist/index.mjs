@@ -28,7 +28,7 @@ async function searchSuggestions(_request) {
   return frozen({ items: [], nextCursor: null });
 }
 async function discover(request) {
-  if (request.target === null) return frozen({ kind: "document", document: { components: [{ type: "section", id: "yelive-channels", title: "全网直播", subtitle: "Yelive 公开房间", icon: "live", children: [{ type: "categoryCollection", id: "yelive-channel-list", layout: "chips", categories: channels.map((channel2) => ({ id: channel2.id, title: channel2.title, target: `channel:${channel2.id}`, count: null, url: null, icon: "live" })) }] }] } });
+  if (request.target === null) return frozen({ kind: "document", document: { components: [{ type: "section", id: "yelive-channels", title: "全网直播", subtitle: "Yelive 公开房间", icon: "video", children: [{ type: "categoryCollection", id: "yelive-channel-list", layout: "chips", categories: channels.map((channel2) => ({ id: channel2.id, title: channel2.title, target: `channel:${channel2.id}`, count: null, url: null, icon: "video" })) }] }] } });
   const channel = channels.find((value2) => request.target === `channel:${value2.id}`);
   if (!channel) throw new Error("Discovery target is invalid.");
   const page = cursorPage(request.cursor, request.target), size = clamp(request.pageSize), offset = (page - 1) * 24, filter = channel.filter ? `&filterGroupTags=${encodeURIComponent(JSON.stringify([[channel.filter]]))}` : "", value = await fetchJson(`api/front/models?limit=24&offset=${offset}&primaryTag=${channel.primary}&sortBy=stripRanking${filter}`), values = models(value).filter(publicModel), contents = values.map(summary).slice(0, size), collectionId = `yelive:${channel.id}`, items = contents.map((content) => frozen({ content, rank: null, metric: null, recommendation: null })), continuation = values.length >= size ? frozen({ target: request.target, cursor: `channel:${channel.id}:${page + 1}` }) : null;
@@ -36,7 +36,7 @@ async function discover(request) {
     if (request.collectionId !== collectionId) throw new Error("Discovery collection is invalid.");
     return frozen({ kind: "append", collectionId, items, continuation });
   }
-  return frozen({ kind: "document", document: { components: [{ type: "section", id: `${collectionId}:section`, title: channel.title, subtitle: null, icon: "live", children: [{ type: "contentCollection", id: collectionId, layout: "coverGrid", items, continuation }] }] } });
+  return frozen({ kind: "document", document: { components: [{ type: "section", id: `${collectionId}:section`, title: channel.title, subtitle: null, icon: "video", children: [{ type: "contentCollection", id: collectionId, layout: "coverGrid", items, continuation }] }] } });
 }
 async function getDetail(request) {
   const id = contentId(request.id), model = await locate(id), item = summary(model);
@@ -50,7 +50,7 @@ async function getContent(request) {
   const id = contentId(request.id), quality = chapterQuality(request.chapterId, id), model = await locate(id), upstream = hlsUrl(model, quality);
   if (!safeUrl(upstream)) throw new Error("Live stream is unavailable.");
   const mediaHeaders = { "User-Agent": agent, Accept: "*/*", Origin: root.slice(0, -1), Referer: `${root}${encodeURIComponent(model.username)}` };
-  return frozen({ chapterId: request.chapterId, contentKind: "video", title: model.username, updatedAt: null, text: null, pages: [], media: { url: requireContext().resource.proxy({ kind: "video", url: upstream, headers: mediaHeaders }), resourceType: "video", resourcePolicy: "sessionOnly", expiresAt: null, mimeType: "application/vnd.apple.mpegurl", headers: mediaHeaders } });
+  return frozen({ chapterId: request.chapterId, contentKind: "video", title: model.username, updatedAt: null, text: null, pages: [], media: { url: requireContext().resource.proxy({ kind: "hls", url: upstream, headers: mediaHeaders }), resourceType: "hls", resourcePolicy: "sessionOnly", expiresAt: null, mimeType: "application/vnd.apple.mpegurl", headers: mediaHeaders } });
 }
 async function locate(id) {
   const cached = cache.get(id);
@@ -75,7 +75,7 @@ function models(value) {
   for (const row of rows) {
     const id = text(first(row.id, row.modelId, row.streamName));
     if (!/^\d+$/u.test(id)) continue;
-    const status = text(first(row.status, row.broadcastStatus)), model = { id, username: text(first(row.username, row.userName, row.login, row.name)) || id, cover: absolute(text(first(row.previewUrlThumbSmall, row.previewUrlThumbBig, row.previewUrl, row.avatarUrl, row.avatar))), status: status || (row.isOnline === true ? "public" : ""), viewers: number(first(row.viewersCount, row.viewers)), hls: absolute(text(first(row.hlsPlaylist, row.hls, row.hlsUrl))), presets: Array.isArray(row.presets) ? row.presets.map(text).filter(Boolean) : [] };
+    const status = text(first(row.status, row.broadcastStatus)), previous = cache.get(id), model = { id, username: text(first(row.username, row.userName, row.login, row.name)) || id, cover: absolute(text(first(row.previewUrlThumbSmall, row.previewUrlThumbBig, row.previewUrl, row.avatarUrl, row.avatar))), status: status || (row.isOnline === true ? "public" : ""), viewers: number(first(row.viewersCount, row.viewers)), hls: ["hlsPlaylist", "hls", "hlsUrl"].some((key) => Object.hasOwn(row, key)) ? absolute(text(first(row.hlsPlaylist, row.hls, row.hlsUrl))) : previous?.hls ?? "", presets: Array.isArray(row.presets) ? row.presets.map(text).filter(Boolean) : previous?.presets ?? [] };
     cache.set(id, model);
     result.push(model);
   }
@@ -110,8 +110,13 @@ function qualityList(model) {
   return ["auto", ...new Set(known)].slice(0, 5);
 }
 function hlsUrl(model, quality) {
-  const candidate = model.hls || `https://edge-hls.doppiocdn.com/hls/${model.id}/master/${model.id}_240p.m3u8`, url = new URL(candidate), host = url.host || "edge-hls.doppiocdn.com", suffix = quality === "auto" ? "auto" : quality;
-  return `https://${host}/hls/${model.id}/master/${model.id}_${suffix}.m3u8?playlistType=lowLatency`;
+  if (!safeUrl(model.hls)) throw new Error("Live stream is unavailable.");
+  if (quality === "auto") return model.hls;
+  if (!model.presets.includes(quality)) throw new Error("Live quality is unavailable.");
+  const url = new URL(model.hls);
+  if (!/_(?:\d+p)\.m3u8$/u.test(url.pathname)) throw new Error("Live quality URL is unavailable.");
+  url.pathname = url.pathname.replace(/_\d+p\.m3u8$/u, `_${quality}.m3u8`);
+  return url.toString();
 }
 function absolute(value) {
   if (value.startsWith("//")) return `https:${value}`;

@@ -18,6 +18,7 @@ test('fixture outputs pass the current Runtime source validators', async () => {
     http: {
       async fetch(input, init = {}) {
         const path = new URL(input).pathname;
+        if (path.endsWith('/config.json')) return Response.json(['https://yz260324.z2g1uoqy.com']);
         if (path.endsWith('/getVodList')) {
           const payload = JSON.parse(init.body);
           return Response.json({

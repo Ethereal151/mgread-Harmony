@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
@@ -19,12 +20,32 @@ import '../../../app/mg_read_app_test_support.dart';
 import '../../../core/diagnostics/diagnostics_testkit.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('an unavailable OHOS host never configures proxies or opens the gateway', () async {
+    final gateway = _FakePluginRuntimeGateway(_connected);
+    final container = ProviderContainer(
+      overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => false),
+        pluginRuntimeGatewayProvider.overrideWithValue(gateway),
+        pluginRuntimeFacadeProvider.overrideWith((_) => throw StateError('unexpected Runtime access')),
+      ],
+    );
+    addTearDown(container.dispose);
+    final connection = await container.read(pluginRuntimeConnectionProvider.future);
+    expect(connection.isHealthy, isFalse);
+    expect(connection.plugins, isEmpty);
+    expect(gateway.calls, 0);
+  });
+
   test('application port projects success with exactly one span terminal', () async {
     final diagnostics = DiagnosticsTestkit();
     addTearDown(diagnostics.dispose);
     final gateway = _FakePluginRuntimeGateway(_connected);
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(gateway),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -50,6 +71,8 @@ void main() {
     addTearDown(diagnostics.dispose);
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(_FailingPluginRuntimeGateway()),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -126,6 +149,8 @@ void main() {
     final gateway = _MutablePluginRuntimeGateway();
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(gateway),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -152,6 +177,8 @@ void main() {
     final gateway = _MutablePluginRuntimeGateway();
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(gateway),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -173,6 +200,8 @@ void main() {
     final gateway = _MutablePluginRuntimeGateway();
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(gateway),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -199,6 +228,8 @@ void main() {
     final gateway = _MutablePluginRuntimeGateway();
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(gateway),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -226,6 +257,8 @@ void main() {
     gateway.uninstallAllCompletion = completion.future;
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(gateway),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -273,6 +306,8 @@ void main() {
     final gateway = _MutablePluginRuntimeGateway();
     final container = ProviderContainer(
       overrides: [
+        pluginRuntimeHostProbeProvider.overrideWithValue(() async => true),
+        pluginRuntimeFacadeProvider.overrideWithValue(_ohosRuntime()),
         diagnosticsManagerProvider.overrideWithValue(diagnostics.manager),
         pluginRuntimeGatewayProvider.overrideWithValue(gateway),
         configuredFlutterNetworkProxyManagerProvider.overrideWithValue(_testProxyManager()),
@@ -397,6 +432,7 @@ void main() {
         settings,
         runtimeGateway: gateway,
         startupController: startup,
+        runtimeHostProbe: () async => true,
         runtimeConnectionLoader: (ref) async {
           ref.watch(pluginRuntimeCatalogChangeProvider);
           return ref.read(pluginRuntimeGatewayProvider).inspect();
@@ -410,6 +446,24 @@ void main() {
     expect(startup.hasLibraryTerminalFrame, isTrue);
     expect(gateway.calls, 1);
   });
+}
+
+// Use the real OHOS proxy encoder with a platform-channel stand-in. The fake
+// gateway owns inspection and catalog operations on every test platform.
+PluginRuntime _ohosRuntime() {
+  const channel = MethodChannel('mgread_plugin_runtime/ohos');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final runtime = PluginRuntime.ohosForTesting();
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    expect(call.method, 'invoke');
+    expect((call.arguments as Map)['method'], 'runtime.pluginHttpProxy.configure.v1');
+    return '{"ok":true,"result":{"enabled":false}}';
+  });
+  addTearDown(() async {
+    messenger.setMockMethodCallHandler(channel, null);
+    await runtime.debugDispose();
+  });
+  return runtime;
 }
 
 FlutterNetworkProxyManager _testProxyManager() =>

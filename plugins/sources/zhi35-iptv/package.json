@@ -1,0 +1,38 @@
+{
+  "name": "@mgread-plugin/zhi35-iptv",
+  "version": "1.0.3",
+  "private": true,
+  "description": "MgRead IPTV aggregation with zhi35, iptv-org, YueChan and Free-TV backup lines.",
+  "type": "module",
+  "main": "dist/index.mjs",
+  "bin": { "mgread": "tools/mgread.mjs" },
+  "packageManager": "npm@11.19.1",
+  "engines": { "node": ">=24", "npm": "11.19.1" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node tools/mgread.mjs build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/contract.test.mjs test/source.test.mjs test/logos.test.mjs test/aggregation.test.mjs",
+    "test:logos": "npm run build && node --use-env-proxy --test test/live-logos.test.mjs",
+    "test:live": "npm run build && node --use-env-proxy --test test/live-source.test.mjs",
+    "pack:plugin": "npm run build && node tools/mgread.mjs pack",
+    "verify": "npm run typecheck && npm test && npm run pack:plugin"
+  },
+  "devDependencies": {
+    "@mgread/source-api": "file:../../../packages/mg_read_source_api",
+    "@mgread/source-testkit": "file:../../../packages/mg_read_source_testkit",
+    "@types/node": "24.13.3",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "mgread": {
+    "schemaVersion": 1,
+    "id": "org.mgread.zhi35-iptv",
+    "displayName": "IPTV 聚合",
+    "description": "整合 zhi35、iptv-org、YueChan 与 Free-TV 的公开电视列表，同频道可自动尝试备用或手动切换线路。支持央视、卫视、地方、港台及国际频道，播放取决于上游和所在网络，部分线路需要 IPv6。",
+    "sourceUrl": "https://github.com/zhi35/iptv",
+    "pluginApi": 1,
+    "packageMode": "single-file",
+    "icon": "assets/icon.png",
+    "contentKinds": ["video"]
+  }
+}

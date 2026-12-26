@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DesktopBrowserSessionBroker } from "../dist/desktop-browser-session.js";
+import { createPluginWebViewApi } from "../dist/plugin-webview-page.js";
 
 function request(signal = new AbortController().signal) {
   return {
@@ -32,6 +33,37 @@ function session() {
     close() { this.isClosed = true; },
   };
 }
+
+test("desktop source-network reads keep the ordinary hidden browser wire contract", async () => {
+  const broker = new DesktopBrowserSessionBroker("boot:desktop");
+  const host = session();
+  host.sendText = raw => {
+    const request = JSON.parse(raw);
+    host.sent.push(request.params);
+    broker.handleIncoming(host, { ...request, type: "host_response", result: { html: "ok" } });
+  };
+  broker.attach(host);
+  const api = createPluginWebViewApi({
+    pluginId: "org.mgread.fixture", pluginName: "Fixture", provider: broker,
+    withScope: action => action({ signal: new AbortController().signal, deadlineUnixMs: String(Date.now() + 2000) }),
+  });
+  for (const options of [{}, { network: "source" }]) {
+    assert.equal(await api.withPage(options, async page => {
+      await page.navigate("https://fixture.invalid/");
+      return page.getHtml();
+    }), "ok");
+    const requests = host.sent.splice(0);
+    const { reservation } = requests[0];
+    assert.ok(reservation);
+    const base = { pluginId: "org.mgread.fixture", pluginName: "Fixture", version: 1 };
+    assert.deepEqual(requests.map(({ timeoutMs, ...rest }) => rest), [
+      { ...base, operation: "page.open", visible: false, reservation },
+      { ...base, operation: "page.navigate", url: "https://fixture.invalid/" },
+      { ...base, operation: "page.html" },
+      { ...base, operation: "page.release", reservation },
+    ]);
+  }
+});
 
 test("desktop broker correlates one bounded host response without credentials", async () => {
   const broker = new DesktopBrowserSessionBroker("boot:fixture");
@@ -81,6 +113,24 @@ test("desktop broker cancels the exact reverse host job", async () => {
 test("desktop broker reports unsupported until a negotiated Flutter host attaches", () => {
   const broker = new DesktopBrowserSessionBroker("boot:fixture");
   assert.throws(() => broker.request(request()), (error) => error?.code === "unsupported");
+});
+
+test("only an exact late reply to a cancelled job is ignored", async () => {
+  const broker = new DesktopBrowserSessionBroker("boot:test");
+  const host = session();
+  broker.attach(host);
+  const stop = new AbortController();
+  const pending = broker.request(request(stop.signal));
+  const other = broker.request(request());
+  const reply = index => ({ ...host.sent[index], type: "host_response", result: { ok: true } });
+  stop.abort();
+  await assert.rejects(pending, { code: "cancelled" });
+  assert.equal(broker.handleIncoming(host, reply(0)), true);
+  assert.equal(host.isClosed, false);
+  broker.handleIncoming(host, reply(1));
+  assert.equal((await other).ok, true);
+  broker.handleIncoming(host, reply(0));
+  assert.equal(host.isClosed, true);
 });
 
 test("desktop broker forwards only a scoped WebView interaction", async () => {

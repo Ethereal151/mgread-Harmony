@@ -8,6 +8,7 @@
  * - 不启动第二个 VM 或执行安装脚本。
  *
  */
+import { contentLimits } from './content-limits.js';
 import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -74,6 +75,10 @@ export function snapshotFrom(
     iconUrl: null,
     name: descriptor?.name ?? pluginId,
     pendingVersion,
+    r18: descriptor?.r18 ?? false,
+    sourceState: descriptor?.sourceState ?? "available",
+    sourceStateReason: descriptor?.sourceStateReason ?? null,
+    sourceUrl: descriptor?.sourceUrl ?? null,
     status,
   });
 }
@@ -97,7 +102,9 @@ export function withEnabledPluginSnapshot(
     activeVersion: current.activeVersion, contentKinds: current.contentKinds,
     description: current.description, displayName: current.displayName, enabled,
     id: current.id, iconUrl: current.iconUrl, name: current.name,
-    pendingVersion: current.pendingVersion, status: enabled ? enabledStatus(current) : "disabled",
+    pendingVersion: current.pendingVersion, r18: current.r18, sourceUrl: current.sourceUrl,
+    sourceState: current.sourceState, sourceStateReason: current.sourceStateReason,
+    status: enabled ? enabledStatus(current) : "disabled",
   } satisfies InstalledPluginSnapshot);
   return Object.freeze({
     snapshots: Object.freeze([...snapshots.slice(0, index), updated, ...snapshots.slice(index + 1)]),
@@ -124,7 +131,7 @@ export async function developmentProjectFingerprint(projectRoot: string): Promis
   for (const path of paths) {
     const bytes = await readFile(resolve(projectRoot, path));
     totalBytes += bytes.byteLength;
-    if (totalBytes > 32 * 1024 * 1024) {
+    if (totalBytes > contentLimits.pluginArtifactBytes) {
       throw new PluginManagerError("plugin_load_failed");
     }
     hash.update(path.replaceAll("\\", "/"));

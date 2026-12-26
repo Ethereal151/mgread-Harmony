@@ -12,7 +12,7 @@ import 'package:mg_read/app/app_theme.dart';
 
 enum DataSourceManagementAction { verify, diagnostics, help, uninstall }
 
-enum DataSourceImportChoice { node, native, collection }
+enum DataSourceImportChoice { node, native, collection, onlineRepository }
 
 bool get _isNativeOnlyRuntimeBuild => const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME') && Platform.operatingSystem != 'ohos';
 
@@ -31,8 +31,16 @@ Future<DataSourceImportChoice?> showDataSourceImportSheet(BuildContext context) 
   showDragHandle: true,
   builder: (context) => _ActionSheet(
     title: '添加数据源',
-    description: '从设备选择数据源文件，按提供方注明的类型导入。',
+    description: supportsSourceCollectionImport ? '从在线仓库安装，或选择已有的本地文件。' : '从设备选择原生数据源文件。',
     children: [
+      if (supportsSourceCollectionImport)
+        _ActionTile(
+          actionKey: const Key('data-source-add-online-repository'),
+          icon: Icons.cloud_download_outlined,
+          title: '在线插件仓库',
+          subtitle: '从 GitHub 选择要安装或更新的数据源',
+          onTap: () => Navigator.pop(context, DataSourceImportChoice.onlineRepository),
+        ),
       if (!_isNativeOnlyRuntimeBuild)
         _ActionTile(
           actionKey: const Key('data-source-add-node'),

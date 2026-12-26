@@ -58,6 +58,54 @@ function position(cursor, target) {
   return { page, offset };
 }
 
+// src/content-limits.ts
+var contentLimits = Object.freeze({
+  "inlineBytes": 10485760,
+  "novelBytes": 10485760,
+  "novelMetadataBytes": 1048576,
+  "rpcEnvelopeBytes": 65536,
+  "catalogItems": 1e5,
+  "mangaPages": 1e5,
+  "labelCharacters": 4096,
+  "metadataCharacters": 1048576,
+  "idCharacters": 65536,
+  "cursorCharacters": 65536,
+  "resourceTokenCharacters": 262144,
+  "upstreamUrlCharacters": 65536,
+  "urlCharacters": 266240,
+  "httpHeaderBytes": 294912,
+  "headerValueCharacters": 65536,
+  "imageBytes": 52428800,
+  "coverBytes": 52428800,
+  "hlsBytes": 10485760,
+  "sourceHtmlBytes": 67108864,
+  "cacheEntryBytes": 67108864,
+  "cacheTotalBytes": 1073741824,
+  "sourceDecodePixels": 1e8,
+  "novelAttemptSeconds": 90,
+  "contentTimeoutSeconds": 300,
+  "readerWaitSeconds": 330,
+  "localFileBytes": 2147483648,
+  "localExpandedBytes": 17179869184,
+  "localEntries": 2e5,
+  "epubContainerBytes": 67108864,
+  "epubXhtmlBytes": 134217728,
+  "epubMetadataBytes": 16777216,
+  "epubResourceBytes": 104857600,
+  "epubBlocks": 1e6,
+  "epubDepth": 512,
+  "epubNodes": 2e6,
+  "epubTableRows": 1e5,
+  "epubTableColumns": 1e4,
+  "shelfItems": 1e4,
+  "pluginArtifactBytes": 268435456,
+  "pluginBatchBytes": 2147483648,
+  "pluginArchiveBytes": 268435456,
+  "pluginArchiveEntryBytes": 268435456,
+  "pluginArchiveExpandedBytes": 536870912,
+  "pluginArchiveEntries": 1e5
+});
+
 // src/source.ts
 import { Buffer as Buffer2 } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -6769,7 +6817,7 @@ var BaozimhSource = class {
       });
       const chapters = [];
       const seen = /* @__PURE__ */ new Set();
-      $("#chapter-items a.comics-chapters__item[href]").each((_, element) => {
+      $("#chapter-items a[href], #chapters_other_list a[href]").each((_, element) => {
         const link = $(element);
         const href = link.attr("href");
         const chapterTitle = clean(link.find("span").first().text()) ?? clean(link.text());
@@ -6790,7 +6838,7 @@ var BaozimhSource = class {
         }));
       });
       if (chapters.length === 0) throw new Error("Catalog is empty.");
-      if (chapters.length > 5e3) throw new Error("Catalog exceeds the Runtime chapter limit.");
+      if (chapters.length > contentLimits.catalogItems) throw new Error("Catalog exceeds the shared content budget.");
       return Object.freeze({ detail, chapters: Object.freeze({ items: Object.freeze(chapters) }) });
     });
   }
@@ -6802,7 +6850,13 @@ var BaozimhSource = class {
     return this.#accessBlocked();
   }
   async #htmlFromWebView(url, verificationUrl) {
-    const page = await this.context.webview.open({ visible: false, timeoutMs: 3e4 });
+    const browser = this.context.webview;
+    if (typeof browser.withPage === "function") {
+      return browser.withPage({ timeoutMs: 12e4 }, (page) => this.#readPage(page, url, verificationUrl));
+    }
+    return this.#readPage(await browser.open({ visible: false, timeoutMs: 3e4 }), url, verificationUrl);
+  }
+  async #readPage(page, url, verificationUrl) {
     if (verificationUrl !== null) {
       await page.navigate(verificationUrl.toString(), { timeoutMs: 45e3 });
       const challengePage = await page.getHtml({ timeoutMs: 2e4 });

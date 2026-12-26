@@ -6495,14 +6495,62 @@ function isNode(obj) {
 // node_modules/cheerio/dist/esm/slim.js
 var load = getLoad(getParse(parseDocument), esm_default);
 
+// ../../../packages/mg_read_plugin_cache/content-limits.js
+var contentLimits = Object.freeze({
+  "inlineBytes": 10485760,
+  "novelBytes": 10485760,
+  "novelMetadataBytes": 1048576,
+  "rpcEnvelopeBytes": 65536,
+  "catalogItems": 1e5,
+  "mangaPages": 1e5,
+  "labelCharacters": 4096,
+  "metadataCharacters": 1048576,
+  "idCharacters": 65536,
+  "cursorCharacters": 65536,
+  "resourceTokenCharacters": 262144,
+  "upstreamUrlCharacters": 65536,
+  "urlCharacters": 266240,
+  "httpHeaderBytes": 294912,
+  "headerValueCharacters": 65536,
+  "imageBytes": 52428800,
+  "coverBytes": 52428800,
+  "hlsBytes": 10485760,
+  "sourceHtmlBytes": 67108864,
+  "cacheEntryBytes": 67108864,
+  "cacheTotalBytes": 1073741824,
+  "sourceDecodePixels": 1e8,
+  "novelAttemptSeconds": 90,
+  "contentTimeoutSeconds": 300,
+  "readerWaitSeconds": 330,
+  "localFileBytes": 2147483648,
+  "localExpandedBytes": 17179869184,
+  "localEntries": 2e5,
+  "epubContainerBytes": 67108864,
+  "epubXhtmlBytes": 134217728,
+  "epubMetadataBytes": 16777216,
+  "epubResourceBytes": 104857600,
+  "epubBlocks": 1e6,
+  "epubDepth": 512,
+  "epubNodes": 2e6,
+  "epubTableRows": 1e5,
+  "epubTableColumns": 1e4,
+  "shelfItems": 1e4,
+  "pluginArtifactBytes": 268435456,
+  "pluginBatchBytes": 2147483648,
+  "pluginArchiveBytes": 268435456,
+  "pluginArchiveEntryBytes": 268435456,
+  "pluginArchiveExpandedBytes": 536870912,
+  "pluginArchiveEntries": 1e5
+});
+
 // ../../../packages/mg_read_plugin_cache/index.js
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 var schemaVersion = 2;
 var directoryName = "plugin-cache-v2";
-var maximumCacheBytes = 100 * 1024 * 1024;
-var maximumEntryBytes = 1024 * 1024;
+var maximumCacheBytes = contentLimits.cacheTotalBytes;
+var maximumEntryBytes = contentLimits.cacheEntryBytes;
 var cacheFilePattern = /^[a-f0-9]{64}\.json$/u;
 var PluginCache = class {
   #root;
@@ -6702,6 +6750,7 @@ function byteLength(value) {
 // src/source.ts
 var origin = "https://m.diyibanzhu.me";
 var browserTimeoutMs = 12e4;
+var verificationWaitMs = 9e4;
 var listingPolicy = Object.freeze({ namespace: "listing", staleAfterMs: 10 * 60 * 1e3, serveStaleWhileRevalidate: true });
 var detailPolicy = Object.freeze({ namespace: "detail", staleAfterMs: 60 * 60 * 1e3, allowStaleOnError: false });
 var catalogPolicy = Object.freeze({ namespace: "catalog", staleAfterMs: 60 * 60 * 1e3, allowStaleOnError: false });
@@ -6830,14 +6879,21 @@ var DiyibanzhuSource = class {
     return Object.freeze({ chapterId, contentKind: "novel", title: null, updatedAt: null, text: text3, pages: Object.freeze([]) });
   }
   #browser(url, method, body) {
+    const browser = this.context.webview;
+    if (typeof browser.withPage === "function") {
+      return browser.withPage({ timeoutMs: browserTimeoutMs }, async (page) => {
+        if (this.#readyPromise && new URL(await page.getUrl() || "about:blank").origin !== origin) this.#readyPromise = void 0;
+        return this.#browserNow(url, method, body, page);
+      });
+    }
     const operation = this.#browserTail.then(() => this.#browserNow(url, method, body));
     this.#browserTail = operation.then(() => void 0, () => void 0);
     return operation;
   }
-  async #browserNow(url, method, body) {
+  async #browserNow(url, method, body, current) {
     let stage = "page_open";
     try {
-      const page = await this.#page();
+      const page = current ?? await this.#page();
       stage = "ready";
       await this.#ready(page);
       stage = "initial_fetch";
@@ -6892,22 +6948,27 @@ var DiyibanzhuSource = class {
       this.context.log.warn("source_browser_challenge_detected");
       await page.show({ timeoutMs: browserTimeoutMs });
       this.context.log.info("source_browser_verification_wait_started");
-      await this.#waitForVerification(page);
+      const verified = await this.#waitForVerification(page);
+      if (!verified) this.#raiseAccessBlocked();
       this.context.log.info("source_browser_verification_wait_completed");
       const current = new URL(await page.getUrl({ timeoutMs: browserTimeoutMs }));
       if (current.origin !== origin) throw new Error("Browser verification left the source origin.");
       html3 = await page.getHtml({ timeoutMs: browserTimeoutMs });
-      if (isCf(html3)) throw new Error("Browser verification is incomplete.");
+      if (html3.trim() === "" || isCf(html3)) this.#raiseAccessBlocked();
       await page.hide({ timeoutMs: browserTimeoutMs });
     }
   }
+  #raiseAccessBlocked() {
+    this.context.errors.raise({ code: "source_access_blocked", message: "访问异常，请完成来源页面的浏览器验证后重试。", annotation: "检测到来源的安全验证页面；请在来源页面完成验证，然后点击“刷新”。" });
+  }
   async #waitForVerification(page) {
-    const deadline = Date.now() + browserTimeoutMs;
+    const deadline = Date.now() + verificationWaitMs;
     while (Date.now() < deadline) {
       await delay(1e3);
-      if (!isCf(await page.getHtml({ timeoutMs: browserTimeoutMs }))) return;
+      const html3 = await page.getHtml({ timeoutMs: browserTimeoutMs });
+      if (html3.trim() !== "" && !isCf(html3)) return true;
     }
-    throw new Error("Browser verification is incomplete.");
+    return false;
   }
   async #fetchWithDiagnostics(page, url, method, body, attempt) {
     this.context.log.info(`source_browser_${attempt}_fetch_started`);

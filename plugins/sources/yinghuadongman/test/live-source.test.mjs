@@ -25,13 +25,26 @@ test('live public flow reaches discovery, search, detail, catalog and playback r
     http: { fetch: liveFetch },
   });
   const discovery = await plugin.discover({ target: 'category:today', cursor: null, collectionId: null, pageSize: 3 });
+  const hot = await plugin.discover({ target: 'category:hot', cursor: null, collectionId: null, pageSize: 1 });
+  const ranking = hot.document.components[0].children[0];
+  assert.ok(ranking.items.length > 0);
+  assert.equal(ranking.continuation, null);
+  t.diagnostic(`hot_items=${ranking.items.length} hot_continuation=null`);
+  const library = await plugin.discover({ target: 'category:library', cursor: null, collectionId: null, pageSize: 20 });
+  const filters = library.document.components.find(component => component.type === 'filters');
+  assert.deepEqual(filters.groups.map(group => group.label), ['类型', '剧情', '地区', '年份', '字母', '排序']);
+  const japanese = filters.groups[0].options.find(option => option.label === '日本动漫');
+  assert.ok(japanese);
+  const category = await plugin.discover({ target: japanese.target, cursor: null, collectionId: null, pageSize: 20 });
+  assert.ok(category.document.components.find(component => component.type === 'filters').groups[0].selectedOptionId);
+  t.diagnostic(`library_groups=${filters.groups.length} library_items=${library.document.components.at(-1).children[0].items.length}`);
   const items = discovery.document.components[0].children[0].items;
   assert.ok(items.length > 0);
   assert.ok(items.every((item) => item.content.coverUrl !== null));
   assert.ok(items.every((item) => item.content.coverOrientation === 'portrait'));
   const first = items[0].content;
-  const search = await plugin.search({ query: '海贼王', cursor: null, pageSize: 3 });
-  assert.ok(search.items.length > 0);
+  const search = await plugin.search({ query: first.title, cursor: null, pageSize: 3 });
+  assert.ok(search.items.some(item => item.id === first.id));
   const detail = await plugin.getDetail({ id: first.id });
   const catalog = await plugin.getChapters({ id: detail.id });
   assert.ok(catalog.groups.length > 0);

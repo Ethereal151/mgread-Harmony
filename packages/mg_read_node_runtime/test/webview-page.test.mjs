@@ -37,6 +37,84 @@ test("open reuses one handle and sends no session key", async () => {
   assert.equal("sessionKey" in calls[0], false);
 });
 
+test("the source network is opt-in, scoped to hidden reads, and never accepts a proxy endpoint", async () => {
+  const { api, calls } = fixture(() => ({}));
+  const unexpected = () => assert.fail("invalid network task ran");
+  await assert.rejects(api.open({ network: "source" }), { code: "invalid_request" });
+  for (const options of [
+    { network: "source", input: "headless" },
+    { network: "source", visible: true },
+    { network: "http://proxy.invalid:8123" },
+    { network: { source: true } },
+    { network: null },
+  ]) {
+    await assert.rejects(api.withPage(options, unexpected), { code: "invalid_request" });
+  }
+  assert.equal(calls.length, 0);
+  await api.withPage({ network: "source", visible: false }, async page => {
+    for (const action of [
+      () => page.show(), () => page.hide(), () => page.click({ x: 1, y: 1 }),
+      () => page.inputText("text"), () => page.key({ key: "Enter" }),
+    ]) await assert.rejects(action(), { code: "interaction_required" });
+    await assert.rejects(page.close(), { code: "invalid_request" });
+    await assert.rejects(page.cdp("Page.getLayoutMetrics"), { code: "unsupported" });
+  });
+  assert.deepEqual(calls.map(r => r.operation), ["page.open", "page.release"]);
+});
+
+test("headless input is scoped, ordered, and never synthesized inside the document", async () => {
+  const { api, calls } = fixture(r => r.operation === "page.open" ? { input: "headless" } : {});
+  let expired;
+  await api.withPage({ input: "headless" }, async page => {
+    expired = page;
+    await assert.rejects(page.show(), { code: "interaction_required" });
+    await assert.rejects(page.hide(), { code: "interaction_required" });
+    await assert.rejects(api.withPage({ input: "headless" }, () => 0), { code: "invalid_request" });
+    await Promise.all([
+      page.click({ x: 2.5, y: 12 }),
+      page.inputText("中文 '📝'"),
+      page.key({ key: "Enter", modifiers: ["shift"] }),
+    ]);
+  });
+  await assert.rejects(expired.inputText("late"), { code: "cancelled" });
+  assert.deepEqual(calls.map(r => r.operation), ["page.open", "page.click", "page.input", "page.key", "page.release"]);
+  assert.equal(calls[0].visible, false);
+  assert.ok(calls[0].reservation);
+  assert.ok(calls.every(r => r.reservation === calls[0].reservation && !("code" in r)));
+  assert.ok(calls.slice(0, -1).every(r => r.input === "headless" && r.background === true));
+  assert.equal(calls[2].text, "中文 '📝'");
+  assert.deepEqual(calls[3].modifiers, ["shift"]);
+  await api.withPage(page => page.key({ key: "Tab" }));
+  assert.equal(calls.at(-2).input, undefined);
+  assert.equal(calls.at(-2).reservation, undefined);
+});
+
+test("hidden input fails closed before the callback if the host cannot grant it", async () => {
+  const { api, calls } = fixture(() => ({}));
+  const unexpected = () => assert.fail("action ran without input permission");
+  await assert.rejects(api.open({ input: "headless" }), { code: "invalid_request" });
+  await assert.rejects(api.withPage({ input: "global" }, unexpected), { code: "invalid_request" });
+  await assert.rejects(api.withPage({ input: "headless", visible: true }, unexpected), { code: "invalid_request" });
+  assert.equal(calls.length, 0);
+  await assert.rejects(api.withPage({ input: "headless" }, unexpected), { code: "unsupported" });
+  assert.deepEqual(calls.map(r => r.operation), ["page.open", "page.release"]);
+  assert.equal(await api.withPage(() => 42), 42);
+});
+
+test("timed out hidden input frees the page without replaying the next command", async () => {
+  const { api, calls } = fixture(r => r.operation === "page.input" ? new Promise(() => {}) : { input: "headless" });
+  await assert.rejects(api.withPage({ input: "headless", timeoutMs: 100 }, async page => {
+    await page.inputText("slow");
+    await page.key({ key: "Enter" });
+  }), { code: "timeout" });
+  await api.withPage({ input: "headless" }, page => page.click({ x: 1, y: 1 }));
+  assert.equal(calls.find(r => r.operation === "page.input").signal.aborted, true);
+  assert.ok(!calls.some(r => r.operation === "page.key"));
+  const releases = calls.filter(r => r.operation === "page.release");
+  assert.equal(releases.length, 2);
+  assert.notEqual(releases[0].reservation, releases[1].reservation);
+});
+
 test("ordinary page operations run FIFO while controls bypass the queue", async () => {
   let markStarted;
   let releaseFirst;

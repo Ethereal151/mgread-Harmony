@@ -145,3 +145,45 @@ function createSocks5Proxy() {
     downstream.on("data", read);
   });
 }
+
+test("OHOS follows redirects with fresh routing, strips credentials and accepts bodyless responses", async t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "WebAssembly");
+  Object.defineProperty(globalThis, "WebAssembly", {configurable: true, value: undefined});
+  t.after(() => Object.defineProperty(globalThis, "WebAssembly", saved));
+  async function listen(handler) {
+    const server = http.createServer(handler);
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+  const origin = await listen((req, res) => {
+    if (req.url === "/target") {
+      res.end(JSON.stringify({method: req.method, cookie: req.headers.cookie, auth: req.headers.authorization,
+        length: req.headers["content-length"], type: req.headers["content-type"]}));
+      return;
+    }
+    res.writeHead(req.method === "HEAD" ? 200 : 204, {"content-length": "0"});
+    res.end();
+  });
+  let calls = 0;
+  const proxy = await listen((req, res) => {
+    calls++;
+    res.writeHead(303, {location: origin + "/target"});
+    res.end();
+  });
+  const client = new ConfigurablePluginHttpClient({httpProxy: proxy});
+  t.after(() => client.close());
+  const response = await client.fetch("http://source.example/start", {
+    method: "POST", body: "body", headers: {authorization: "test", cookie: "private=value", "content-type": "text/plain"},
+  });
+  assert.equal(response.redirected, true);
+  assert.equal(response.url, origin + "/target");
+  assert.deepEqual(await response.json(), {method: "GET"});
+  assert.equal((await client.fetch(origin, {})).status, 204);
+  assert.equal((await client.fetch(origin, {method: "HEAD"})).body, null);
+  assert.equal(calls, 1);
+  client.configure(proxy, "127.0.0.1");
+  const bypass = await client.fetch("http://source.example/start", {});
+  assert.deepEqual(await bypass.json(), {method: "GET"});
+  assert.equal(calls, 2);
+});

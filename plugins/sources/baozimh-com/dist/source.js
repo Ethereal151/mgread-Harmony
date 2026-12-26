@@ -1,9 +1,11 @@
 /**
  * Baozimh manga parser and HTTP/resource boundary.
  * Requests start from the current public entry; redirects and parsed resources retain their complete URLs without an origin or protocol gate.
- * Detail and catalog share one bounded book-page projection; image bytes are fetched and streamed only by Runtime.
+ * Detail and catalog share one bounded book-page projection; the detail page splits its catalog between the initial
+ * `#chapter-items` list and the expandable `#chapters_other_list` list, while image bytes are fetched and streamed only by Runtime.
  * HTML, manga pages, credentials, signed media URLs, and user input are handled by this source.
  */
+import { contentLimits } from './content-limits.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import * as cheerio from 'cheerio/slim';
@@ -162,7 +164,7 @@ export class BaozimhSource {
             });
             const chapters = [];
             const seen = new Set();
-            $('#chapter-items a.comics-chapters__item[href]').each((_, element) => {
+            $('#chapter-items a[href], #chapters_other_list a[href]').each((_, element) => {
                 const link = $(element);
                 const href = link.attr('href');
                 const chapterTitle = clean(link.find('span').first().text()) ?? clean(link.text());
@@ -177,8 +179,8 @@ export class BaozimhSource {
             });
             if (chapters.length === 0)
                 throw new Error('Catalog is empty.');
-            if (chapters.length > 5000)
-                throw new Error('Catalog exceeds the Runtime chapter limit.');
+            if (chapters.length > contentLimits.catalogItems)
+                throw new Error('Catalog exceeds the shared content budget.');
             return Object.freeze({ detail, chapters: Object.freeze({ items: Object.freeze(chapters) }) });
         });
     }
@@ -192,7 +194,13 @@ export class BaozimhSource {
         return this.#accessBlocked();
     }
     async #htmlFromWebView(url, verificationUrl) {
-        const page = await this.context.webview.open({ visible: false, timeoutMs: 30_000 });
+        const browser = this.context.webview;
+        if (typeof browser.withPage === 'function') {
+            return browser.withPage({ timeoutMs: 120_000 }, page => this.#readPage(page, url, verificationUrl));
+        }
+        return this.#readPage(await browser.open({ visible: false, timeoutMs: 30_000 }), url, verificationUrl);
+    }
+    async #readPage(page, url, verificationUrl) {
         if (verificationUrl !== null) {
             await page.navigate(verificationUrl.toString(), { timeoutMs: 45_000 });
             const challengePage = await page.getHtml({ timeoutMs: 20_000 });

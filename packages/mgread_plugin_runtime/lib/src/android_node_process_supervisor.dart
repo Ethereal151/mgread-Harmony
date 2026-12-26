@@ -5,7 +5,8 @@ part of mgread_plugin_runtime;
 /// All capabilities and resources use the same authenticated Core protocol as
 /// desktop. The native channel owns only process lifetime, WebView and local
 /// artifact IO; callers retain the unchanged PluginRuntime Facade.
-final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
+final class _AndroidNodeProcessSupervisor
+    implements _RuntimeSupervisor, _PluginUpdateStager {
   static const _channel = MethodChannel('mgread_plugin_runtime/android_node');
   static const _events = EventChannel(
     'mgread_plugin_runtime/android_node/events',
@@ -23,6 +24,7 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
   _WireConnection? _connection;
   Future<_WireConnection>? _startup;
   Uri? _pluginHttpProxy;
+  Uri? _readerProxy;
   bool _disposed = false;
   bool _restarting = false;
   bool _restartAfterExit = false;
@@ -94,10 +96,11 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
           _progressController.add(progress);
         }
       }
-    } else if (type == 'node_exit' && !_disposed && !_restarting) {
+    } else if (type == 'node_exit' && !_disposed) {
       _restartAfterExit = true;
       _connection = null;
       _startup = null;
+      if (_restarting) return;
       final code = raw['code'];
       _record(
         RuntimeDiagnostic(
@@ -134,7 +137,13 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
         onDevelopmentChange: (_) {},
       );
       await candidate.hello();
-      await _applyProxy(candidate);
+      // Settings may change while the private process starts, before callers
+      // can see a live connection. Publish it only after the last route wins.
+      Uri? applied;
+      do {
+        applied = _pluginHttpProxy;
+        await _applyProxy(candidate);
+      } while (!_disposed && applied != _pluginHttpProxy);
       _connection = candidate;
       _starts++;
       return candidate;
@@ -184,7 +193,9 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
   }
 
   Future<void> _probeReady(_RuntimeReady ready) async {
-    final client = HttpClient()..connectionTimeout = _startupTimeout;
+    final client = _runtimeLoopbackTransport.createClient(
+      connectionTimeout: _startupTimeout,
+    );
     try {
       final request = await client
           .getUrl(
@@ -196,6 +207,7 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
             ),
           )
           .timeout(_startupTimeout);
+      request.followRedirects = false;
       final response = await request.close().timeout(_startupTimeout);
       final body = await utf8.decoder
           .bind(response)
@@ -218,18 +230,25 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
   }
 
   Future<void> _applyProxy(_WireConnection connection) async {
+    final uri = _pluginHttpProxy;
     final result = _jsonObject(
       await connection.request(
         method: 'runtime.pluginHttpProxy.configure.v1',
-        params: <String, Object?>{'proxyUrl': _pluginHttpProxy?.toString()},
+        params: <String, Object?>{'proxyUrl': uri?.toString()},
       ),
       'Android Node proxy result',
     );
-    if (result['enabled'] != (_pluginHttpProxy != null)) {
+    if (result['enabled'] != (uri != null)) {
       throw const PluginRuntimeException(
         'invalid_response',
         'The Android Node process returned an invalid proxy result.',
       );
+    }
+    if (!_disposed && _pluginHttpProxy == uri && _readerProxy != uri) {
+      _readerProxy = uri;
+      await _channel.invokeMethod<void>('configureReaderProxy', {
+        'proxyUrl': uri?.toString(),
+      });
     }
   }
 
@@ -276,7 +295,10 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
   }
 
   @override
-  Future<bool> pickAndImportLocalPlugin() async {
+  Future<bool> pickAndImportLocalPlugin() =>
+      _artifactImporter.exclusive(_pickAndImportLocalPlugin);
+
+  Future<bool> _pickAndImportLocalPlugin() async {
     _assertOpen();
     _restarting = true;
     try {
@@ -289,7 +311,10 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
   }
 
   @override
-  Future<void> importLocalPlugin(String sourcePath) async {
+  Future<void> importLocalPlugin(String sourcePath) =>
+      _artifactImporter.exclusive(() => _importLocalPlugin(sourcePath));
+
+  Future<void> _importLocalPlugin(String sourcePath) async {
     _assertOpen();
     _restarting = true;
     try {
@@ -411,115 +436,62 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
     }
   }
 
+  late final _artifactImporter = _PluginArtifactImporter(
+    assertOpen: _assertOpen,
+    plan: (artifacts, force) => invoke(
+      PluginTransferPlanInvocation(
+        artifacts: artifacts,
+        forceUpgradePluginIds: force,
+      ),
+    ),
+    begin: (artifacts) => _beginAndroidPluginImport(_channel, artifacts),
+    verify: (batch, artifacts) =>
+        invoke(_VerifyPluginImportInvocation(batch.id, artifacts)),
+    publishAndRestart: (batch) async {
+      _restarting = true;
+      try {
+        await _channel.invokeMethod<void>('finishPluginTransferBatch', {
+          'id': batch.id,
+        });
+        await _reconnectAfterNativeRestart();
+      } catch (error, stack) {
+        // Discard this inbox before a bounded restart of the previous usable Core.
+        try {
+          await _channel.invokeMethod<void>('cancelPluginTransferBatch', {
+            'id': batch.id,
+          });
+        } on Object {}
+        try {
+          await _connection?.close();
+        } on Object {}
+        _connection = null;
+        _startup = null;
+        _restartAfterExit = true;
+        try {
+          await _ensureStarted();
+        } on Object {}
+        Error.throwWithStackTrace(error, stack);
+      } finally {
+        _restarting = false;
+      }
+    },
+    cancel: (batch) => _channel.invokeMethod<void>(
+      'cancelPluginTransferBatch',
+      {'id': batch.id},
+    ),
+    publishForNextLaunch: (batch) =>
+        _channel.invokeMethod<void>('stagePluginUpdateBatch', {'id': batch.id}),
+    installed: () => invoke(const InstalledPluginsInvocation()),
+  );
+
   @override
   Future<List<PluginTransferImportResult>> importPluginArtifacts(
-    List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>
-    artifacts, {
-    Set<String> forceUpgradePluginIds = const <String>{},
-  }) async {
-    _assertOpen();
-    if (artifacts.isEmpty) {
-      throw const PluginRuntimeException(
-        'plugin_transfer_batch_too_large',
-        'The Android Node transfer batch is empty.',
-      );
-    }
-    final plan = await invoke(
-      PluginTransferPlanInvocation(
-        artifacts: [for (final item in artifacts) item.artifact],
-        forceUpgradePluginIds: forceUpgradePluginIds,
-      ),
-    );
-    if (plan.any(
-      (item) =>
-          item.action != PluginTransferPlanAction.missing &&
-          item.action != PluginTransferPlanAction.upgrade,
-    )) {
-      throw const PluginRuntimeException(
-        'invalid_request',
-        'The Android Node transfer plan rejected an artifact.',
-      );
-    }
-    var total = 0;
-    for (final item in artifacts) {
-      total += item.artifact.bytes;
-      if (item.artifact.bytes <= 0 ||
-          item.artifact.bytes > maxPluginTransferBytes ||
-          total > maxPluginTransferBatchBytes) {
-        throw const PluginRuntimeException(
-          'plugin_transfer_batch_too_large',
-          'The Android Node transfer batch is too large.',
-        );
-      }
-    }
-    await _importBatch(artifacts);
-    return _pluginImportResults(
-      artifacts.map((item) => item.artifact),
-      await invoke(const InstalledPluginsInvocation()),
-    );
-  }
-
-  Future<void> _importBatch(
-    List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>
+    List<_PluginArtifactInput> artifacts, {
+    Set<String> forceUpgradePluginIds = const {},
+  }) => _artifactImporter.importArtifacts(
     artifacts,
-  ) async {
-    final ids = <String>[];
-    try {
-      for (final item in artifacts) {
-        final artifact = item.artifact;
-        final id = await _channel
-            .invokeMethod<String>('beginPluginTransfer', <String, Object?>{
-              'pluginId': artifact.pluginId,
-              'version': artifact.version,
-              'bytes': artifact.bytes,
-              'checksum': artifact.checksum,
-              'format': artifact.format.name,
-            });
-        if (id == null)
-          throw const PluginRuntimeException(
-            'runtime_no_response',
-            'No Android transfer ID.',
-          );
-        ids.add(id);
-        var copied = 0;
-        await for (final chunk in item.bytes) {
-          copied += chunk.length;
-          if (copied > artifact.bytes) {
-            throw const PluginRuntimeException(
-              'plugin_transfer_size_mismatch',
-              'The artifact exceeded its size.',
-            );
-          }
-          await _channel.invokeMethod<void>(
-            'writePluginTransferChunk',
-            <String, Object?>{'id': id, 'chunk': Uint8List.fromList(chunk)},
-          );
-        }
-        if (copied != artifact.bytes) {
-          throw const PluginRuntimeException(
-            'plugin_transfer_size_mismatch',
-            'The artifact was truncated.',
-          );
-        }
-      }
-      _restarting = true;
-      await _channel.invokeMethod<void>(
-        'finishPluginTransferBatch',
-        <String, Object?>{'ids': ids},
-      );
-      await _reconnectAfterNativeRestart();
-    } on Object {
-      if (ids.isNotEmpty) {
-        await _channel.invokeMethod<void>(
-          'cancelPluginTransferBatch',
-          <String, Object?>{'ids': ids},
-        );
-      }
-      rethrow;
-    } finally {
-      _restarting = false;
-    }
-  }
+    forceUpgradePluginIds: forceUpgradePluginIds,
+  );
 
   @override
   Future<PluginDevelopmentPackage> packageDevelopmentPlugin(
@@ -531,6 +503,10 @@ final class _AndroidNodeProcessSupervisor implements _RuntimeSupervisor {
       'Android has no development package builder.',
     );
   }
+
+  @override
+  Future<void> stagePluginUpdates(List<_PluginArtifactInput> artifacts) =>
+      _artifactImporter.stageUpdates(artifacts);
 
   @override
   Future<void> setDevelopmentDirectory(String path) {

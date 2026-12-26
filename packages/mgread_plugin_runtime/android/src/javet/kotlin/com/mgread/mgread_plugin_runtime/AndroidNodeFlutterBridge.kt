@@ -3,7 +3,8 @@
  *
  * Binder carries lifecycle records only. Plugin capabilities and resource
  * streams use Core's authenticated loopback protocol from Dart. This class
- * owns the main-process WebView, picker and bounded artifact inbox IO.
+ * owns the main-process WebView, picker and artifact inbox lifecycle. Dart
+ * writes files using the private staging paths returned by this bridge.
  */
 package com.mgread.mgread_plugin_runtime
 
@@ -14,7 +15,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.os.Handler
 import android.os.Looper
-import android.os.Build
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
@@ -83,14 +83,18 @@ internal class AndroidNodeFlutterBridge(
         }
         when (call.method) {
             "start" -> {
-                if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
-                    result.error("unsupported", "Android Node process requires arm64-v8a.", null)
+                if (!File(context.applicationInfo.nativeLibraryDir, "libnode.so").isFile) {
+                    result.error("unsupported", "No Node library is packaged for the current process.", null)
                 } else process.start { error, ready -> finish(result, error, ready) }
             }
             "restart" -> {
-                if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
-                    result.error("unsupported", "Android Node process requires arm64-v8a.", null)
+                if (!File(context.applicationInfo.nativeLibraryDir, "libnode.so").isFile) {
+                    result.error("unsupported", "No Node library is packaged for the current process.", null)
                 } else process.restart { error, ready -> finish(result, error, ready) }
+            }
+            "configureReaderProxy" -> {
+                browser.configureReaderProxy(call.argument<String>("proxyUrl"))
+                result.success(null)
             }
             "browserStart" -> {
                 val raw = call.argument<String>("request")
@@ -103,7 +107,7 @@ internal class AndroidNodeFlutterBridge(
                 else result.success(browser.poll(id))
             }
             "browserCancel" -> {
-                call.argument<String>("id")?.let(browser::cancel)
+                call.argument<String>("id")?.let(browser::stopPolling)
                 result.success(null)
             }
             "importLocal" -> {
@@ -112,30 +116,20 @@ internal class AndroidNodeFlutterBridge(
                 else importSelected(path, result, asPicker = false)
             }
             "pickAndImportLocal" -> pick(result)
-            "beginPluginTransfer" -> fileOperation(result) {
-                transfer.beginImport(
-                    required(call, "pluginId"), required(call, "version"),
-                    call.argument<Number>("bytes")?.toLong() ?: error("invalid_request"),
-                    required(call, "checksum"), required(call, "format"),
-                )
-            }
-            "writePluginTransferChunk" -> fileOperation(result) {
-                transfer.writeImportChunk(
-                    required(call, "id"),
-                    call.argument<ByteArray>("chunk") ?: error("invalid_request"),
-                )
-                null
+            "beginPluginTransferBatch" -> fileOperation(result) {
+                transfer.beginImportBatch(call.argument<List<Map<String, Any?>>>("artifacts") ?: error("invalid_request"))
             }
             "finishPluginTransferBatch" -> fileOperation(result) {
-                val ids = call.argument<List<String>>("ids") ?: error("invalid_request")
-                transfer.finishImportBatch(ids)
-                main.post {
-                    process.restart { error, _ -> finish(result, error, null) }
-                }
+                transfer.finishImportBatch(required(call, "id"))
+                main.post { process.restart { error, _ -> finish(result, error, null) } }
                 PENDING
             }
             "cancelPluginTransferBatch" -> fileOperation(result) {
-                transfer.cancelImports(call.argument<List<String>>("ids") ?: error("invalid_request"))
+                transfer.cancelImportBatch(required(call, "id"))
+                null
+            }
+            "stagePluginUpdateBatch" -> fileOperation(result) {
+                transfer.finishImportBatch(required(call, "id"), nextLaunch = true)
                 null
             }
             "beginPluginTransferExport" -> fileOperation(result) {
@@ -152,6 +146,7 @@ internal class AndroidNodeFlutterBridge(
                 null
             }
             "dispose" -> {
+                io.execute { transfer.dispose() }
                 process.dispose()
                 browser.dispose()
                 result.success(null)

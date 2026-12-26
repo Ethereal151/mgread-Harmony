@@ -6,6 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import {
+  maximumBrowserResponseBytes,
   requestPluginBrowserInteraction,
   requestPluginBrowserSession,
   type PluginBrowserSessionProvider,
@@ -53,7 +54,19 @@ export async function createPluginContext(options: {
   };
   return Object.freeze({
     app: Object.freeze({ nodeVersion: process.versions.node, pluginApi: pluginApiVersion, runtimeVersion }),
-    browser: Object.freeze({ sessionV1: Object.freeze({
+    browser: Object.freeze({
+      session: Object.freeze({
+        fetch: (request: Parameters<MgReadPluginContext["browser"]["session"]["fetch"]>[0]) => withScope(async scope => {
+          if (request == null || typeof request !== "object") throw new PluginManagerError("invalid_request");
+          const { status, finalUrl, headers, body } = await requestPluginBrowserSession(browserSession, descriptor.id, {
+            version: 1, sessionKey: "default", presentation: "hidden", interaction: "silent", transport: "http",
+            method: request.method ?? "GET", headers: request.headers ?? {}, url: request.url, body: request.body ?? null,
+            timeoutMs: request.timeoutMs ?? 30_000, maxResponseBytes: request.maxResponseBytes ?? maximumBrowserResponseBytes,
+          }, scope.signal, scope.deadlineUnixMs);
+          return Object.freeze({ status, finalUrl, headers, body });
+        }),
+      }),
+      sessionV1: Object.freeze({
       request: (request: unknown) => withScope(scope =>
         requestPluginBrowserSession(browserSession, descriptor.id, request, scope.signal, scope.deadlineUnixMs)),
       requestCoordinates: (request: unknown) => withScope(scope =>
@@ -111,7 +124,15 @@ export async function createPluginContext(options: {
           void response.clone().text().then((body) => emitLog("debug", `HTTP 响应预览：正文=${body.slice(0, 2000)}`, "plugin.http"), () => emitLog("warn", "HTTP 响应预览失败", "plugin.http"));
         }
         return response;
-      }, (error) => { if (debugLogEnabled()) emitLog("error", `HTTP 请求出错：耗时毫秒=${Math.round(performance.now() - startedAt)}，错误=${error instanceof Error ? error.name : "unknown"}`, "plugin.http"); throw error; });
+      }, (error) => {
+        if (debugLogEnabled()) {
+          // The Runtime HTTP wrapper contains endpoint-only diagnostic fields.
+          const detail = error instanceof Error && error.message.startsWith("HTTP request context=")
+            ? error.message : error instanceof Error ? error.name : "unknown";
+          emitLog("error", `HTTP 请求出错：耗时毫秒=${Math.round(performance.now() - startedAt)}，错误=${detail}`, "plugin.http");
+        }
+        throw error;
+      });
     } }),
     log: Object.freeze({
       debug: (message: string) => emitLog("debug", message),
@@ -127,14 +148,14 @@ export async function createPluginContext(options: {
 const maximumPublicErrorTextLength = 512;
 
 function defaultPublicError(code: PluginPublicErrorCode): { readonly code: PluginPublicErrorCode; readonly detail?: string } | undefined {
-  if (code === "source_media_resolution_failed") return { code };
+  if (code === "interaction_required" || code === "source_media_resolution_failed") return { code };
   if (code === "source_access_blocked") return { code, detail: "访问异常，请稍后再试。" };
   return undefined;
 }
 
 function normalizePublicError(error: PluginPublicError): { readonly code: PluginPublicErrorCode; readonly detail: string } | undefined {
   const code = error?.code;
-  if (code !== "source_access_blocked" && code !== "source_media_resolution_failed") return undefined;
+  if (code !== "interaction_required" && code !== "source_access_blocked" && code !== "source_media_resolution_failed") return undefined;
   const message = boundedPublicErrorText(error.message);
   if (message === undefined) return undefined;
   const annotation = boundedPublicErrorText(error.annotation);

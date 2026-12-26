@@ -1,12 +1,15 @@
 {
   "name": "@mgread-plugin/baozimh-com",
-  "version": "1.0.6",
+  "version": "1.0.11",
   "private": true,
   "description": "MgRead conversion of the user-provided 包子漫画 source.",
   "type": "module",
   "main": "dist/index.mjs",
   "packageManager": "npm@11.19.1",
-  "engines": { "node": ">=24", "npm": "11.13.0 || 11.19.1" },
+  "engines": {
+    "node": ">=24",
+    "npm": "11.13.0 || 11.19.1"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node tools/mgread.mjs build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -15,16 +18,27 @@
     "pack:plugin": "npm run build && node tools/mgread.mjs pack",
     "verify": "npm run typecheck && npm test && npm run pack:plugin"
   },
-  "dependencies": { "cheerio": "1.1.0" },
-  "devDependencies": { "@mgread/source-api": "file:../../../packages/mg_read_source_api", "@types/node": "24.13.3", "esbuild": "0.28.2", "typescript": "5.9.3" },
+  "dependencies": {
+    "cheerio": "1.1.0"
+  },
+  "devDependencies": {
+    "@mgread/source-api": "file:../../../packages/mg_read_source_api",
+    "@types/node": "24.13.3",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
   "mgread": {
+    "sourceUrl": "https://www.baozimh.com/",
     "schemaVersion": 1,
     "id": "org.mgread.baozimh-com",
     "displayName": "包子漫画",
-    "description": "包子漫画数据源，支持分类、搜索、详情、章节目录与代理图片阅读。",
+    "description": "包子漫画是在线漫画阅读网站，按分类汇集漫画作品。提供漫画介绍和章节目录，可查找作品并按章节阅读漫画。",
     "pluginApi": 1,
     "packageMode": "single-file",
     "icon": "assets/icon.png",
-    "contentKinds": ["manga"]
+    "contentKinds": [
+      "manga"
+    ],
+    "r18": true
   }
 }

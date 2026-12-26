@@ -13,10 +13,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub const MAX_ARCHIVE: usize = 64 * 1024 * 1024;
+pub const MAX_ARCHIVE: usize = crate::limits::PLUGIN_ARCHIVE_BYTES;
 const SUPPORTED_TARGETS: &[&str] = &[
     "windows-x86_64",
     "android-arm64-v8a",
+    "android-armeabi-v7a",
     "android-x86_64",
     "ohos-arm64",
     "ohos-x86_64",
@@ -36,9 +37,47 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub description: String,
+    /// Optional display metadata; older archives and stored installs may omit it.
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub content_kinds: Vec<String>,
     pub capabilities: Vec<String>,
     pub targets: BTreeMap<String, Target>,
+    /// Source-declared adult-content marker; absent in older manifests.
+    #[serde(default)]
+    pub r18: bool,
+    /// Source availability restricts discovery/search, independently of loading.
+    #[serde(default = "available_source_state")]
+    pub source_state: String,
+    #[serde(default)]
+    pub source_state_reason: Option<String>,
+}
+
+fn available_source_state() -> String {
+    "available".into()
+}
+
+fn normalize_source_url(value: &str) -> Option<String> {
+    let mut url = url::Url::parse(value.trim()).ok()?;
+    if !["http", "https"].contains(&url.scheme())
+        || url.host_str().is_none_or(|host| {
+            host.is_empty()
+                || host == "localhost"
+                || host.ends_with(".localhost")
+                || host.ends_with(".local")
+        })
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    if url.path() != "/" {
+        let path = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&path);
+    }
+    Some(url.to_string())
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -60,6 +99,8 @@ pub fn target() -> &'static str {
     if cfg!(target_os = "android") {
         if cfg!(target_arch = "aarch64") {
             "android-arm64-v8a"
+        } else if cfg!(target_arch = "arm") {
+            "android-armeabi-v7a"
         } else {
             "android-x86_64"
         }
@@ -406,9 +447,11 @@ impl Catalog {
             archive
                 .by_name(&t.path)
                 .map_err(|_| invalid("Stored package has no target binary"))?
-                .take(32 * 1024 * 1024 + 1)
+                .take(crate::limits::PLUGIN_ARCHIVE_ENTRY_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)?;
-            if bytes.len() > 32 * 1024 * 1024 || hash(&bytes) != t.sha256.to_lowercase() {
+            if bytes.len() > crate::limits::PLUGIN_ARCHIVE_ENTRY_BYTES
+                || hash(&bytes) != t.sha256.to_lowercase()
+            {
                 return Err(invalid("Stored target checksum mismatch"));
             }
             atomic_write(&library, &bytes)?;
@@ -425,6 +468,13 @@ impl Catalog {
             || m.name.is_empty()
             || m.name.len() > 256
             || m.description.len() > 960
+            || m.source_url
+                .as_deref()
+                .is_some_and(|value| normalize_source_url(value).as_deref() != Some(value))
+            || !["available", "disabled", "invalid"].contains(&m.source_state.as_str())
+            || m.source_state_reason
+                .as_ref()
+                .is_some_and(|reason| reason.trim().is_empty() || reason.chars().count() > 240)
             || m.content_kinds.is_empty()
             || m.content_kinds.len() > 4
             || m.content_kinds
@@ -432,7 +482,7 @@ impl Catalog {
                 .any(|k| !["novel", "manga", "audio", "video"].contains(&k.as_str()))
             || m.content_kinds.iter().collect::<HashSet<_>>().len() != m.content_kinds.len()
             || m.targets.is_empty()
-            || m.targets.len() > 5
+            || m.targets.len() > SUPPORTED_TARGETS.len()
         {
             return Err(invalid("Unsupported native manifest"));
         }
@@ -502,9 +552,11 @@ impl Catalog {
             archive
                 .by_name(&t.path)
                 .map_err(|_| invalid("Missing target binary"))?
-                .take(32 * 1024 * 1024 + 1)
+                .take(crate::limits::PLUGIN_ARCHIVE_ENTRY_BYTES as u64 + 1)
                 .read_to_end(&mut data)?;
-            if data.len() > 32 * 1024 * 1024 || hash(&data) != t.sha256.to_lowercase() {
+            if data.len() > crate::limits::PLUGIN_ARCHIVE_ENTRY_BYTES
+                || hash(&data) != t.sha256.to_lowercase()
+            {
                 return Err(invalid("Native binary checksum mismatch"));
             }
             if t.path == selected.path {
@@ -643,6 +695,10 @@ impl Catalog {
             name,
             version,
             description,
+            source_url: None,
+            r18: false,
+            source_state: available_source_state(),
+            source_state_reason: None,
             content_kinds: vec!["novel".into()],
             capabilities: vec![
                 "discover".into(),
@@ -682,7 +738,7 @@ impl Catalog {
         let m = &e.manifest;
         json!({"id":m.id,"name":m.name,"displayName":m.name,"description":m.description,"iconUrl":null,
                "activeVersion":m.version,"pendingVersion":e.pending.as_ref().map(|p|&p.version),"enabled":e.enabled,
-               "status":if e.enabled {"active"}else{"disabled"},"contentKinds":m.content_kinds,"engine":"native"})
+               "status":if e.enabled {"active"}else{"disabled"},"contentKinds":m.content_kinds,"r18":m.r18,"sourceUrl":m.source_url,"sourceState":m.source_state,"sourceStateReason":m.source_state_reason,"engine":"native"})
     }
     pub fn list(&self) -> Value {
         Value::Array(
@@ -760,11 +816,57 @@ pub fn usage(path: &Path) -> Result<(u64, u64)> {
 mod tests {
     use super::*;
     #[test]
+    fn r18_defaults_false_for_older_manifests() {
+        let without = r#"{"format":"mgread-native","engine":"native","abi":3,"id":"org.mgread.alice","name":"Alice","version":"0.1.0","description":"","contentKinds":["novel"],"capabilities":["search"],"targets":{}}"#;
+        assert!(!serde_json::from_str::<Manifest>(without).unwrap().r18);
+        assert_eq!(
+            serde_json::from_str::<Manifest>(without)
+                .unwrap()
+                .source_state,
+            "available"
+        );
+        let with = without.replace("\"targets\":{}", "\"targets\":{},\"r18\":true");
+        assert!(serde_json::from_str::<Manifest>(&with).unwrap().r18);
+    }
+    #[test]
     fn rejects_path_escapes() {
         for p in ["../x", "/x", "C:/x", "x\\y", "."] {
             assert!(!safe_relative(p), "{p}");
         }
         assert!(safe_relative("android-x86_64/libsource.so"));
+    }
+    #[test]
+    fn source_homepage_is_optional_but_supplied_urls_are_validated() {
+        let mut manifest: Manifest = serde_json::from_value(json!({
+            "format":"mgread-native", "engine":"native", "abi":mgread_native_abi::ABI_VERSION,
+            "id":"org.mgread.legacy", "name":"Legacy", "version":"1.0.0", "description":"",
+            "contentKinds":["novel"], "capabilities":["search"],
+            "targets":{target():{"path":"native/source.dll", "sha256":"a".repeat(64)},
+                "android-armeabi-v7a":{"path":"native/armv7/source.so", "sha256":"b".repeat(64)}}
+        }))
+        .unwrap();
+        assert!(Catalog::validate_manifest(&manifest).is_ok());
+        for state in ["available", "disabled", "invalid"] {
+            manifest.source_state = state.into();
+            assert!(Catalog::validate_manifest(&manifest).is_ok());
+        }
+        manifest.source_state = "unknown".into();
+        assert!(Catalog::validate_manifest(&manifest).is_err());
+        manifest.source_state = "available".into();
+        manifest.source_state_reason = Some(" ".into());
+        assert!(Catalog::validate_manifest(&manifest).is_err());
+        manifest.source_state_reason = None;
+        manifest.source_url = Some("https://source.example/".into());
+        assert!(Catalog::validate_manifest(&manifest).is_ok());
+        for invalid_url in [
+            "",
+            "javascript:alert(1)",
+            "http://localhost/",
+            "https://source.example/?q=x",
+        ] {
+            manifest.source_url = Some(invalid_url.into());
+            assert!(Catalog::validate_manifest(&manifest).is_err());
+        }
     }
     #[test]
     fn identifiers_are_components() {
@@ -796,9 +898,13 @@ mod tests {
             name: "Alice".into(),
             version: "0.1.0".into(),
             description: String::new(),
+            source_url: Some("https://alice.example/".into()),
             content_kinds: vec!["novel".into()],
             capabilities: vec!["search".into()],
             targets: BTreeMap::from([(target().into(), selected.clone()), ("other".into(), other)]),
+            r18: false,
+            source_state: available_source_state(),
+            source_state_reason: None,
         };
         let mut subset = manifest.clone();
         subset.targets.retain(|name, _| name == target());

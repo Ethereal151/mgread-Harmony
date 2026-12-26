@@ -23,7 +23,6 @@ import 'package:mg_read/features/library/presentation/library_home_view_data.dar
 import 'package:mg_read/features/library/application/library_page_controller.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_home_shell.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
-import 'package:mg_read/platform/platform_capabilities.dart';
 import 'package:mg_read/features/media/presentation/source_audio_playback_host.dart';
 import 'package:mg_read/features/reader/presentation/chapter_cache_task_bar.dart';
 import 'package:mg_read/shared/presentation/widgets/app_back_navigation_scope.dart';
@@ -94,13 +93,8 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
   }
 
   Future<bool> _warmPluginRuntime() async {
-    if (!PluginRuntime.isPlatformSupported || !platformCapabilities.supportsPluginRuntimeNode) {
-      return true;
-    }
-    if (platformCapabilities.isOhos) {
-      final capabilities = await platformCapabilities.probe();
-      if (!capabilities.supportsOhosRuntime.available) return true;
-    }
+    if (!await ref.read(pluginRuntimeHostProbeProvider)()) return true;
+    if (!mounted) return false;
     try {
       final connection = await ref.read(pluginRuntimeConnectionProvider.future);
       if (!mounted) return false;

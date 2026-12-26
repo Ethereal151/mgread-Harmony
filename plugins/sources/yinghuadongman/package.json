@@ -1,6 +1,6 @@
 {
   "name": "@mgread-plugin/yinghuadongman",
-  "version": "0.1.8",
+  "version": "0.1.15",
   "private": true,
   "description": "MgRead video source for Yinghua Dongman.",
   "type": "module",
@@ -16,8 +16,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node tools/mgread.mjs build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/contract.test.mjs test/runtime-contract.test.mjs test/source.test.mjs",
-    "test:live": "npm run build && node --use-env-proxy --test test/live-source.test.mjs",
+    "test": "npm run build && node --test test/contract.test.mjs test/runtime-contract.test.mjs test/source.test.mjs test/library.test.mjs test/discovery.test.mjs",
+    "test:live": "npm run build && node --use-env-proxy --test test/live-source.test.mjs test/discovery-live.test.mjs",
     "pack:plugin": "npm run build && node tools/mgread.mjs pack",
     "verify": "npm run typecheck && npm test && npm run pack:plugin"
   },
@@ -28,14 +28,17 @@
     "typescript": "5.9.3"
   },
   "mgread": {
+    "sourceUrl": "https://www.yinhuadm.xyz/",
     "schemaVersion": 1,
     "id": "org.mgread.yinghuadongman",
     "displayName": "樱花动漫",
-    "description": "樱花动漫视频数据源，支持搜索、发现、详情、多线路目录与视频播放。",
+    "description": "樱花动漫是以动漫为主的视频网站，提供动漫作品列表与作品介绍。可搜索动漫、查看分集目录，并选择播放线路观看剧集。",
     "pluginApi": 1,
-    "packageMode": "single-file","icon":"assets/icon.png",
+    "packageMode": "single-file",
+    "icon": "assets/icon.png",
     "contentKinds": [
       "video"
-    ]
+    ],
+    "r18": true
   }
 }

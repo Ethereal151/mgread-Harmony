@@ -7,6 +7,9 @@
  * semantics with plugin-owned HTTP/cache; see native-source-contract.md.
  */
 
+/** Source-owned availability; omitted metadata means available. Blocks discovery/search only. */
+export type PluginSourceState = "available" | "disabled" | "invalid";
+
 export type PluginJsonValue =
   | null
   | boolean
@@ -32,6 +35,24 @@ export interface PluginChaptersRequest {
 
 export interface PluginWebViewCallOptions {
   readonly timeoutMs?: number;
+}
+
+export interface PluginWebViewOpenOptions extends PluginWebViewCallOptions {
+  readonly visible?: boolean;
+}
+
+export interface PluginWebViewTaskOptions extends PluginWebViewOpenOptions {
+  /** Opt in to native hidden input for this callback on Windows or Android.
+   * Incompatible with visible:true, show(), hide() and network:"source".
+   * Unsupported hosts reject before running the callback.
+   */
+  readonly input?: "headless";
+  /** Hidden anonymous reads only. Android follows the app's explicit source
+   * HTTP network setting when configured. Desktop keeps its usual network.
+   * No visible:true, input, show/hide, close, native input or raw CDP.
+   * Do not depend on login state or retry the callback on unsupported hosts.
+   */
+  readonly network?: "source";
 }
 
 export type PluginWebViewKey =
@@ -68,9 +89,13 @@ export interface PluginWebViewPage {
     params?: PluginJsonObject,
     options?: PluginWebViewCallOptions,
   ): Promise<T>;
+  /** Rendered HTML is bounded to 10 MiB of UTF-8 by the host. */
   getHtml(options?: PluginWebViewCallOptions): Promise<string>;
+  /** Browser-session response bodies are bounded to 10 MiB of UTF-8. */
   fetch(request: PluginWebViewFetchRequest): Promise<PluginWebViewFetchResponse>;
+  /** Browser input at CSS viewport coordinates, without DOM event synthesis. */
   click(request: { readonly x: number; readonly y: number; readonly timeoutMs?: number }): Promise<void>;
+  /** Commit text to the currently focused editor. Does not select a field or submit. */
   inputText(text: string, options?: PluginWebViewCallOptions): Promise<void>;
   key(request: {
     readonly key: PluginWebViewKey;
@@ -82,6 +107,8 @@ export interface PluginWebViewPage {
     readonly scope?: "text" | "html";
     readonly timeoutMs: number;
   }): Promise<{ readonly url: string }>;
+  /** Wait for a DOM match in the current document. No implicit navigation. */
+  waitForSelector(selector: string, options?: PluginWebViewCallOptions): Promise<{ readonly url: string }>;
   getUrl(options?: PluginWebViewCallOptions): Promise<string>;
   show(options?: PluginWebViewCallOptions): Promise<void>;
   hide(options?: PluginWebViewCallOptions): Promise<void>;
@@ -89,7 +116,27 @@ export interface PluginWebViewPage {
 }
 
 export interface PluginWebViewApi {
-  open(options?: { readonly visible?: boolean; readonly timeoutMs?: number }): Promise<PluginWebViewPage>;
+  open(options?: PluginWebViewOpenOptions): Promise<PluginWebViewPage>;
+  /** Exclusive from open through callback completion. Do not nest or retain the scoped page. */
+  withPage<T>(action: (page: PluginWebViewPage) => T | PromiseLike<T>): Promise<T>;
+  withPage<T>(options: PluginWebViewTaskOptions, action: (page: PluginWebViewPage) => T | PromiseLike<T>): Promise<T>;
+}
+
+export interface PluginBrowserHttpSession {
+  /** Host-owned HTTPS session. Never navigates the page or exposes credentials. */
+  fetch(request: {
+    readonly url: string;
+    readonly method?: "GET" | "POST";
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly body?: string | null;
+    readonly timeoutMs?: number;
+    readonly maxResponseBytes?: number;
+  }): Promise<{
+    readonly status: number;
+    readonly finalUrl: string;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+  }>;
 }
 
 export interface PluginBrowserSessionV1 {
@@ -101,6 +148,7 @@ export interface PluginBrowserSessionV1 {
 
 /** Stable failures that a source may intentionally surface to the host. */
 export type PluginPublicErrorCode =
+  | "interaction_required"
   | "source_access_blocked"
   | "source_media_resolution_failed";
 
@@ -132,9 +180,27 @@ export type PluginResourceTransform =
  * A Runtime resource-proxy descriptor. `proxyMode` applies when Runtime
  * retrieves the upstream media bytes, including HLS playlists and segments.
  */
+export type PluginHlsAdFilter = {
+  /** Opt-in structural VOD analysis; no directory, domain or ad marker blacklist.
+   * Runtime requires a short foreign sequence enclosed by the dominant content
+   * family, consecutive original filenames when numbered, and bounded MPEG-TS
+   * timestamp probes proving that the original stream resumes without the island.
+   * Unsupported, encrypted, live and ambiguous manifests remain unchanged.
+   */
+  readonly algorithm: "sequence-islands-v1";
+  readonly maximumInterstitialSeconds: number;
+  readonly maximumInterstitialSegments: number;
+  readonly minimumContentSegments: number;
+  readonly minimumContentDurationRatio: number;
+  /** Required separation from the content's 95th-percentile feature distance. */
+  readonly minimumFeatureContrast: number;
+};
+
 export type PluginResourceProxyRequest = PluginJsonObject & {
   readonly proxyMode?: "direct";
   readonly resourceTransform?: PluginResourceTransform;
+  /** Inherited by child HLS playlists only; media bytes remain Runtime-owned. */
+  readonly hlsAdFilter?: PluginHlsAdFilter;
   /** Optional source-owned image handler invoked when the loopback URL is read. */
   readonly handler?: string;
   readonly params?: PluginJsonObject;
@@ -165,6 +231,7 @@ export interface MgReadPluginContext {
     fetch(input: string | URL, init?: PluginHttpRequestInit): Promise<Response>;
   };
   readonly browser: {
+    readonly session: PluginBrowserHttpSession;
     readonly sessionV1: PluginBrowserSessionV1;
   };
   readonly webview: PluginWebViewApi;

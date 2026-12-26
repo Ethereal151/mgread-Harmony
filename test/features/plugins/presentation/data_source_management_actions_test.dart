@@ -90,7 +90,7 @@ void main() {
     expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-add'))).onPressed, isNotNull);
   });
 
-  testWidgets('native import choice returns the native intent', (tester) async {
+  testWidgets('native import is only offered on supported hosts and returns the native intent', (tester) async {
     DataSourceImportChoice? result;
     await tester.pumpWidget(
       MaterialApp(
@@ -103,6 +103,13 @@ void main() {
       ),
     );
     await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    if (!supportsNativeSourceImport && !const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME')) {
+      expect(find.byKey(const Key('data-source-add-native')), findsNothing);
+      expect(result, isNull);
+      return;
+    }
+    await tester.ensureVisible(find.byKey(const Key('data-source-add-native')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('data-source-add-native')));
     await tester.pumpAndSettle();
@@ -127,6 +134,11 @@ void main() {
     await tester.tap(find.byKey(const Key('data-source-add-collection')));
     await tester.pumpAndSettle();
     expect(result, DataSourceImportChoice.collection);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('data-source-add-online-repository')));
+    await tester.pumpAndSettle();
+    expect(result, DataSourceImportChoice.onlineRepository);
   });
 
   testWidgets('320dp large text keeps header clear and all tools reachable', (tester) async {
@@ -149,9 +161,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('data-source-add')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const Key('data-source-add-native')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('data-source-add-native')).hitTestable(), findsOneWidget);
+    for (final key in [
+      'data-source-add-online-repository',
+      'data-source-add-node',
+      'data-source-add-collection',
+      if (supportsNativeSourceImport) 'data-source-add-native',
+    ]) {
+      final action = find.byKey(Key(key));
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      expect(action.hitTestable(), findsOneWidget);
+    }
     expect(tester.takeException(), isNull);
   });
 }

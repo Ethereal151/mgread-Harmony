@@ -1,9 +1,11 @@
 /** 365小说网 parser and HTTP/resource boundary. No response body or user input is logged. */
+import { contentLimits } from './content-limits.js';
 import { Buffer } from 'node:buffer';
 import * as cheerio from 'cheerio/slim';
 const origin = 'http://www.shukuge.com';
-const maxCatalogPages = 50;
-const maxChapterItems = 5000;
+const maxCatalogPages = contentLimits.catalogItems;
+const maxChapterItems = contentLimits.catalogItems;
+const chapterGroupSize = 500;
 export const categories = Object.freeze([
     ['fantasy', '玄幻', '/i-xuanhuan/'], ['romance', '言情', '/i-yanqing/'],
     ['transmigration', '穿越', '/i-chuanyue/'], ['rebirth', '重生', '/i-chongsheng/'],
@@ -119,7 +121,7 @@ export class ShukugeSource {
             catalogUrl: catalogUrl.toString(),
         });
     }
-    async getChapters(id) {
+    async getChapters(id, request = {}) {
         const bookUrl = decodeBookId(id);
         const catalogUrl = new URL('index.html', bookUrl);
         const firstHtml = await this.#html(catalogUrl);
@@ -164,9 +166,24 @@ export class ShukugeSource {
         }
         if (chapters.length === 0)
             throw new Error('Catalog is empty.');
-        if (chapters.length > maxChapterItems)
-            throw new Error('Catalog exceeds the Runtime chapter limit.');
-        return Object.freeze({ items: Object.freeze(chapters) });
+        if (chapters.length <= maxChapterItems) {
+            if (request.groupId !== undefined)
+                throw new Error('Requested chapter group is unavailable.');
+            return Object.freeze({ items: Object.freeze(chapters) });
+        }
+        const groups = chapterGroups(chapters);
+        if (request.groupId !== undefined) {
+            const group = groups.find((candidate) => candidate.id === request.groupId);
+            if (group === undefined)
+                throw new Error('Requested chapter group is unavailable.');
+            return Object.freeze({ items: group.episodes, groups: [Object.freeze({ ...group, order: 0 })] });
+        }
+        if (request.supportsDeferredGroups !== true)
+            throw new Error('This catalog requires deferred chapter groups.');
+        const projected = groups.map((group, index) => index === 0
+            ? group
+            : Object.freeze({ ...group, episodes: Object.freeze([]), deferred: true }));
+        return Object.freeze({ items: groups[0]?.episodes ?? Object.freeze([]), groups: Object.freeze(projected) });
     }
     async getContent(id, chapterId) {
         const bookUrl = decodeBookId(id);
@@ -174,7 +191,7 @@ export class ShukugeSource {
         const visited = new Set();
         const paragraphs = [];
         let title = null;
-        for (let pageIndex = 0; pageIndex < 10 && !visited.has(url.toString()); pageIndex += 1) {
+        for (let pageIndex = 0; pageIndex < contentLimits.catalogItems && !visited.has(url.toString()); pageIndex += 1) {
             visited.add(url.toString());
             const $ = cheerio.load(await this.#html(url));
             title ??= clean($('.bookd-title h1').first().text());
@@ -215,10 +232,11 @@ export class ShukugeSource {
             throw new Error('Source page is unavailable.');
         return body;
     }
+    // This origin serves PNG bytes as image/jpeg; Runtime corrects MIME from the same response prefix.
     #proxyImage(url, referer) {
         if (url.origin !== origin)
             return null;
-        return this.context.resource.proxy({ kind: 'image', url: url.toString(), headers: { Accept: 'image/*', Referer: referer.toString() } });
+        return this.context.resource.proxy({ kind: 'image', url: url.toString(), resourceTransform: 'sniff-image-content-type-v1', headers: { Accept: 'image/*', Referer: referer.toString() } });
     }
 }
 function summary(input) {
@@ -309,4 +327,15 @@ function cleanDescription(value) {
 function parseInteger(value) { const number = Number(value); return Number.isSafeInteger(number) && number >= 0 ? number : null; }
 function uniqueUrls(values) { const seen = new Set(); return values.filter((url) => { const key = url.toString(); if (seen.has(key))
     return false; seen.add(key); return true; }); }
+function chapterGroups(chapters) {
+    const groups = [];
+    for (let start = 0; start < chapters.length; start += chapterGroupSize) {
+        const episodes = Object.freeze(chapters.slice(start, start + chapterGroupSize).map((chapter, order) => Object.freeze({ ...chapter, order })));
+        const first = episodes[0] === undefined ? undefined : episodes[0].id;
+        if (typeof first !== 'string')
+            throw new Error('Catalog chapter ID is invalid.');
+        groups.push(Object.freeze({ id: `group:${first}`, title: `第 ${start + 1}-${start + episodes.length} 章`, order: groups.length, episodes }));
+    }
+    return Object.freeze(groups);
+}
 function isChallenge(body) { return /(?:cf-challenge|cf-turnstile|Just a moment|Checking your browser|challenge-platform)/iu.test(body); }

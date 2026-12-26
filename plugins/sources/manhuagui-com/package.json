@@ -1,13 +1,18 @@
 {
   "name": "@mgread-plugin/manhuagui-com",
-  "version": "0.1.2",
+  "version": "0.1.5",
   "private": true,
   "description": "MgRead Node 24 source for public Manhuagui manga pages.",
   "type": "module",
   "main": "dist/index.mjs",
-  "bin": { "mgread": "tools/mgread.mjs" },
+  "bin": {
+    "mgread": "tools/mgread.mjs"
+  },
   "packageManager": "npm@11.19.1",
-  "engines": { "node": ">=24", "npm": "11.13.0 || 11.19.1" },
+  "engines": {
+    "node": ">=24",
+    "npm": "11.13.0 || 11.19.1"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node tools/mgread.mjs build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -16,7 +21,9 @@
     "pack:plugin": "npm run build && node tools/mgread.mjs pack",
     "verify": "npm run typecheck && npm test && npm run pack:plugin"
   },
-  "dependencies": { "lz-string": "1.5.0" },
+  "dependencies": {
+    "lz-string": "1.5.0"
+  },
   "devDependencies": {
     "@mgread/source-api": "file:../../../packages/mg_read_source_api",
     "@types/node": "24.13.3",
@@ -24,13 +31,17 @@
     "typescript": "5.9.3"
   },
   "mgread": {
+    "sourceUrl": "https://www.manhuagui.com/",
     "schemaVersion": 1,
     "id": "org.mgread.manhuagui-com",
     "displayName": "漫画柜",
-    "description": "漫画柜公开网页数据源，支持分类、搜索、漫画详情、章节与图片阅读。",
+    "description": "漫画柜是在线漫画阅读网站，按分类整理漫画作品。可查看漫画介绍和章节列表，通过作品名称搜索漫画并逐章阅读。",
     "pluginApi": 1,
     "packageMode": "single-file",
     "icon": "assets/icon.png",
-    "contentKinds": ["manga"]
+    "contentKinds": [
+      "manga"
+    ],
+    "r18": true
   }
 }

@@ -55,6 +55,11 @@ abstract interface class _RuntimeSupervisor {
   Future<void> dispose();
 }
 
+/// Optional Node-only capability; native-only supervisors retain their boundary.
+abstract interface class _PluginUpdateStager {
+  Future<void> stagePluginUpdates(List<_PluginArtifactInput> artifacts);
+}
+
 /// Keeps unsupported Flutter platforms constructible during staged adoption.
 ///
 /// The application can still render local-library pages while Runtime-backed
@@ -281,11 +286,10 @@ final class PluginRuntime {
   Future<void> configureNodeEnvironmentProxy(bool enabled) =>
       _supervisor.configureNodeEnvironmentProxy(enabled);
 
-  /// Routes only data-source `ctx.http.fetch` requests through [proxyUri].
-  ///
-  /// Runtime source resources share this direct upstream route. Runtime control
-  /// traffic, WebView and ambient Node.js requests
-  /// keep their existing routing behavior.
+  /// Routes source HTTP requests and source resources through [proxyUri].
+  /// On Android only, an anonymous withPage task may explicitly select this
+  /// network in a separate WebView process. Ordinary pages, browser-session
+  /// HTTP, Runtime control traffic and ambient Node requests are unchanged.
   Future<void> configurePluginHttpProxy(Uri? proxyUri, {String? noProxy}) {
     if (proxyUri != null &&
         (!const <String>{'http', 'https', 'socks5'}.contains(proxyUri.scheme) ||
@@ -480,6 +484,25 @@ final class PluginRuntime {
     );
   }
 
+  /// Verifies and stores installed Node source upgrades for the next app launch.
+  /// Does not restart Core, replace active modules, or expose storage paths.
+  /// Supply the complete latest update selection; it replaces deferred batches.
+  /// Existing manual imports keep their immediate activation behavior.
+  Future<void> stagePluginUpdates(
+    List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>
+    artifacts,
+  ) {
+    final supervisor = _supervisor;
+    if (supervisor is! _PluginUpdateStager ||
+        artifacts.any((input) => input.artifact.engine != PluginEngine.node)) {
+      throw const PluginRuntimeException(
+        'unsupported',
+        'Deferred updates support installed Node sources only.',
+      );
+    }
+    return (supervisor as _PluginUpdateStager).stagePluginUpdates(artifacts);
+  }
+
   /// Selects a desktop development-source directory.
   ///
   /// Android deliberately has no development-directory capability; Android
@@ -513,6 +536,7 @@ final class PluginRuntime {
     required Directory runtimeRepositoryRoot,
     File? entrypointOverride,
     File? nodeExecutableOverride,
+    DesktopRuntimeBackend backend = DesktopRuntimeBackend.node,
     Directory? runtimeDataRoot,
     Directory? developmentPluginRoot,
     Future<void> Function(Directory directory)? directoryLauncher,
@@ -524,6 +548,7 @@ final class PluginRuntime {
           runtimeRepositoryRoot,
           entrypointOverride: entrypointOverride,
           nodeExecutableOverride: nodeExecutableOverride,
+          backend: backend,
           runtimeDataRoot: runtimeDataRoot,
           developmentPluginDirectory: developmentPluginRoot,
           directoryLauncher: directoryLauncher,

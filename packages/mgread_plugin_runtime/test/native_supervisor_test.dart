@@ -13,8 +13,10 @@ void main() {
   late Completer<void> exportSeen;
   late Completer<void> releaseExport;
   late Completer<void> uninstallSeen;
+  var sourceState = 'available';
   var holdNextPing = false;
   var holdNativeExport = false;
+  int? unreachableContentPort;
 
   setUp(() async {
     requests = <Map<String, Object?>>[];
@@ -23,6 +25,8 @@ void main() {
     releaseExport = Completer<void>();
     uninstallSeen = Completer<void>();
     holdNativeExport = false;
+    unreachableContentPort = null;
+    sourceState = 'available';
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
       if (!{
@@ -77,11 +81,26 @@ void main() {
           'runtimeVersion': 'native-test',
         },
         'runtime.status.v1' => _nativeStatus(),
+        'plugins.list.v1' => [
+          {
+            'id': 'native-test',
+            'name': 'native-test',
+            'displayName': 'Native test',
+            'engine': 'native',
+            'activeVersion': '1.0.0',
+            'pendingVersion': null,
+            'enabled': true,
+            'status': 'active',
+            'contentKinds': ['novel'],
+            'iconUrl': null,
+            'sourceState': sourceState,
+          },
+        ],
         'plugins.native.initialize.v1' => {
           'pluginId': 'native-test',
           'sourceName': 'Native Test',
           'generation': 'a' * 64,
-          'port': server.port,
+          'port': unreachableContentPort ?? server.port,
           'controlToken': 'b' * 64,
         },
         'plugins.native.export.v1' => <String, Object?>{
@@ -154,6 +173,39 @@ void main() {
       expect(requests.single['params'], isEmpty);
     },
   );
+
+  for (final state in ['disabled', 'invalid']) {
+    test(
+      'blocks $state native discovery before initializing foreign code',
+      () async {
+        sourceState = state;
+        final runtime = createRuntime();
+        addTearDown(runtime.debugDispose);
+        await expectLater(
+          runtime.invoke(
+            const SourceDiscoverInvocation(pluginId: 'native-test'),
+          ),
+          throwsA(
+            isA<PluginRuntimeException>().having(
+              (e) => e.code,
+              'code',
+              'plugin_disabled',
+            ),
+          ),
+        );
+        expect(
+          requests.any(
+            (request) => request['method'] == 'plugins.native.initialize.v1',
+          ),
+          isFalse,
+        );
+        expect(
+          requests.any((request) => request['method'] == 'source.discover.v1'),
+          isFalse,
+        );
+      },
+    );
+  }
 
   test('restarts a stopped worker after cache removal fails', () async {
     final runtime = createRuntime();
@@ -344,6 +396,35 @@ void main() {
           'plugins.native.initialize.v1',
           'source.search.v1',
         ]),
+      );
+      expect(
+        (await runtime.invoke(const RuntimePingInvocation())).isHealthy,
+        isTrue,
+      );
+      expect(runtime.debugDesktopProcessStartCount, 1);
+    },
+  );
+
+  test(
+    'reports an unreachable source endpoint while keeping management available',
+    () async {
+      final runtime = createRuntime();
+      addTearDown(runtime.debugDispose);
+      final unused = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      unreachableContentPort = unused.port;
+      await unused.close();
+
+      await expectLater(
+        runtime.invoke(
+          const SourceSearchInvocation(pluginId: 'native-test', query: 'book'),
+        ),
+        throwsA(
+          isA<PluginRuntimeException>().having(
+            (error) => error.code,
+            'code',
+            'native_loopback_unreachable',
+          ),
+        ),
       );
       expect(
         (await runtime.invoke(const RuntimePingInvocation())).isHealthy,

@@ -76,7 +76,8 @@ final class _OhosRawResult {
 ///
 /// The native plugin owns all process/VM details. Dart only sees the same
 /// typed invocation envelope used by the other Runtime hosts.
-final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
+final class _OhosRuntimeSupervisor
+    implements _RuntimeSupervisor, _PluginUpdateStager {
   final StreamController<RuntimeDiagnostic> _diagnosticsController =
       StreamController<RuntimeDiagnostic>.broadcast();
   final List<RuntimeDiagnostic> _latestDiagnostics = <RuntimeDiagnostic>[];
@@ -339,35 +340,6 @@ final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
     });
   }
 
-  Future<void> _copyStream(
-    Stream<List<int>> source,
-    File target,
-    int expectedBytes,
-  ) async {
-    var copied = 0;
-    final sink = target.openWrite();
-    try {
-      await for (final chunk in source) {
-        copied += chunk.length;
-        if (copied > expectedBytes || copied > maxPluginTransferBytes) {
-          throw const PluginRuntimeException(
-            'plugin_transfer_size_mismatch',
-            'The plugin transfer artifact exceeded its declared size.',
-          );
-        }
-        sink.add(chunk);
-      }
-    } finally {
-      await sink.close();
-    }
-    if (copied != expectedBytes) {
-      throw const PluginRuntimeException(
-        'plugin_transfer_size_mismatch',
-        'The plugin transfer artifact was truncated.',
-      );
-    }
-  }
-
   Stream<List<int>> _readTemporary(File file, int expectedBytes) async* {
     var copied = 0;
     try {
@@ -411,9 +383,53 @@ final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
     }
   }
 
+  // The OHOS inbox is a sibling of dataRoot. Resolve it from the native
+  // host and share one admission queue across picker, LAN and staged imports.
+  _PluginImportDirectoryStore? _importStore;
+
+  Future<_PluginImportDirectoryStore> _store() async {
+    final roots = await _ensureRuntimeRoots();
+    return _importStore ??= _PluginImportDirectoryStore(
+      Directory(roots['inboxRoot']!),
+      promoteUpdates: false,
+    );
+  }
+
+  late final _artifactImporter = _PluginArtifactImporter(
+    assertOpen: () {
+      if (_disposed) {
+        throw const PluginRuntimeException(
+          'runtime_unavailable',
+          'The OHOS Runtime has been closed.',
+        );
+      }
+    },
+    plan: (artifacts, force) => invoke(
+      PluginTransferPlanInvocation(
+        artifacts: artifacts,
+        forceUpgradePluginIds: force,
+      ),
+    ),
+    begin: (artifacts) async => (await _store()).begin(artifacts),
+    verify: (batch, artifacts) =>
+        invoke(_VerifyPluginImportInvocation(batch.id, artifacts)),
+    publishAndRestart: (batch) async {
+      await (await _store()).publish(batch);
+      await _restartNativeRuntime();
+    },
+    publishForNextLaunch: (batch) async =>
+        (await _store()).publish(batch, nextLaunch: true),
+    cancel: (batch) async => (await _store()).cancel(batch),
+    installed: () => invoke(const InstalledPluginsInvocation()),
+  );
+
+  @override
+  Future<void> stagePluginUpdates(List<_PluginArtifactInput> artifacts) =>
+      _artifactImporter.stageUpdates(artifacts);
+
   @override
   Future<void> importLocalPlugin(String sourcePath) =>
-      _importLocalPlugin(sourcePath);
+      _artifactImporter.exclusive(() => _importLocalPlugin(sourcePath));
 
   @override
   Future<bool> pickAndImportLocalPlugin() => _pickAndImportLocalPlugin();
@@ -458,7 +474,7 @@ final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
     List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>
     artifacts, {
     Set<String> forceUpgradePluginIds = const <String>{},
-  }) => _importPluginArtifacts(
+  }) => _artifactImporter.importArtifacts(
     artifacts,
     forceUpgradePluginIds: forceUpgradePluginIds,
   );
@@ -484,9 +500,9 @@ final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
         'not_found',
         'The selected plugin artifact is unavailable.',
       );
-    final roots = await _ensureRuntimeRoots();
-    final inbox = Directory(roots['inboxRoot']!);
-    await inbox.create(recursive: true);
+    final store = await _store();
+    await store.prepareForLaunch();
+    final inbox = store.inbox;
     final suffix = format == PluginArtifactFormat.singleFile
         ? '.mgplugin.js'
         : '.mgplugin';
@@ -495,7 +511,14 @@ final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
     );
     final temporary = File('${target.path}.part');
     try {
-      await source.copy(temporary.path);
+      final length = await source.length();
+      if (length <= 0 || length > maxPluginTransferBytes) {
+        throw const PluginRuntimeException(
+          'plugin_transfer_artifact_too_large',
+          'The selected plugin has an invalid size.',
+        );
+      }
+      await _writePluginArtifactFile(source.openRead(), temporary, length);
       await temporary.rename(target.path);
       await _restartNativeRuntime();
       await invoke(const RuntimePingInvocation());
@@ -515,7 +538,7 @@ final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
         'pickLocalPlugin',
       );
       if (encoded == null || encoded.isEmpty) return false;
-      await _importLocalPlugin(encoded);
+      await importLocalPlugin(encoded);
       return true;
     } on PlatformException catch (error) {
       throw PluginRuntimeException(
@@ -627,86 +650,6 @@ final class _OhosRuntimeSupervisor implements _RuntimeSupervisor {
       return PluginDevelopmentPackage(artifact: artifact, fileName: fileName);
     } finally {
       if (await temporary.exists()) await temporary.delete();
-    }
-  }
-
-  Future<List<PluginTransferImportResult>> _importPluginArtifacts(
-    List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>
-    artifacts, {
-    required Set<String> forceUpgradePluginIds,
-  }) async {
-    if (artifacts.isEmpty)
-      throw const PluginRuntimeException(
-        'plugin_transfer_batch_too_large',
-        'The plugin transfer batch is invalid.',
-      );
-    final plan = await invoke(
-      PluginTransferPlanInvocation(
-        artifacts: [for (final item in artifacts) item.artifact],
-        forceUpgradePluginIds: forceUpgradePluginIds,
-      ),
-    );
-    if (plan.any(
-      (item) =>
-          item.action == PluginTransferPlanAction.developmentConflict ||
-          item.action == PluginTransferPlanAction.receiverNewer ||
-          item.action == PluginTransferPlanAction.same ||
-          item.action == PluginTransferPlanAction.unavailable,
-    ))
-      throw const PluginRuntimeException(
-        'invalid_request',
-        'The plugin transfer would downgrade or replace an equal Runtime version.',
-      );
-    var total = 0;
-    for (final item in artifacts) {
-      if (item.artifact.bytes <= 0 ||
-          item.artifact.bytes > maxPluginTransferBytes)
-        throw const PluginRuntimeException(
-          'plugin_transfer_artifact_too_large',
-          'The plugin transfer artifact is too large.',
-        );
-      total += item.artifact.bytes;
-      if (total > maxPluginTransferBatchBytes)
-        throw const PluginRuntimeException(
-          'plugin_transfer_batch_too_large',
-          'The plugin transfer batch is too large.',
-        );
-    }
-    final roots = await _ensureRuntimeRoots();
-    final inbox = Directory(roots['inboxRoot']!)..createSync(recursive: true);
-    final temporaryFiles = <File>[];
-    try {
-      for (final item in artifacts) {
-        final suffix = item.artifact.format == PluginArtifactFormat.singleFile
-            ? '.mgplugin.js'
-            : '.mgplugin';
-        final target = File(
-          '${inbox.path}${Platform.pathSeparator}transfer-${item.artifact.pluginId}-${DateTime.now().microsecondsSinceEpoch}$suffix',
-        );
-        final temporary = File('${target.path}.part');
-        temporaryFiles.add(temporary);
-        await _copyStream(item.bytes, temporary, item.artifact.bytes);
-        await temporary.rename(target.path);
-      }
-      await _invokeRaw('plugins.transfer.verify.v2', <String, Object?>{
-        'artifacts': artifacts
-            .map((item) => item.artifact.toJson())
-            .toList(growable: false),
-      }, timeout: const Duration(minutes: 2));
-      await _restartNativeRuntime();
-      await invoke(const RuntimePingInvocation());
-      return <PluginTransferImportResult>[
-        for (final item in artifacts)
-          PluginTransferImportResult(
-            pluginId: item.artifact.pluginId,
-            status: PluginTransferImportStatus.installed,
-            version: item.artifact.version,
-          ),
-      ];
-    } finally {
-      for (final file in temporaryFiles) {
-        if (await file.exists()) await file.delete();
-      }
     }
   }
 

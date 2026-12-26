@@ -7,25 +7,31 @@ import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/plugins/application/source_collection_import.dart';
 
-Future<SourceCollectionSelection?> showSourceCollectionImportSheet(BuildContext context, List<SourceCollectionCandidate> candidates) =>
-    showModalBottomSheet<SourceCollectionSelection>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => _SourceCollectionSelector(candidates: candidates),
-    );
+part 'source_collection_filters.dart';
+
+Future<SourceCollectionSelection?> showSourceCollectionImportSheet(
+  BuildContext context,
+  List<SourceCollectionCandidate> candidates, {
+  bool onlineRepository = false,
+}) => showModalBottomSheet<SourceCollectionSelection>(
+  context: context,
+  isScrollControlled: true,
+  showDragHandle: true,
+  builder: (_) => _SourceCollectionSelector(candidates: candidates, onlineRepository: onlineRepository),
+);
 
 Future<void> showSourceCollectionImportResults(
   BuildContext context,
   List<PluginTransferImportResult> results,
-  List<SourceCollectionCandidate> candidates,
-) => showDialog<void>(
+  List<SourceCollectionCandidate> candidates, {
+  bool onlineRepository = false,
+}) => showDialog<void>(
   context: context,
   builder: (dialogContext) {
     final failed = results.where((item) => item.status == PluginTransferImportStatus.failed).length;
     final names = <String, String>{for (final item in candidates) item.plugin.id: item.plugin.name};
     return AlertDialog(
-      title: Text(failed == 0 ? '合集导入完成' : '合集导入部分失败'),
+      title: Text(onlineRepository ? (failed == 0 ? '在线数据源安装完成' : '在线数据源安装部分失败') : (failed == 0 ? '合集导入完成' : '合集导入部分失败')),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 360),
         child: SingleChildScrollView(
@@ -39,7 +45,7 @@ Future<void> showSourceCollectionImportResults(
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
                   child: Text(
-                    '${result.status == PluginTransferImportStatus.installed ? '✓' : '×'}  ${names[result.pluginId] ?? result.pluginId}  v${result.version}  ${result.status == PluginTransferImportStatus.installed ? '已安装' : '安装失败或已隔离'}',
+                    '${result.status == PluginTransferImportStatus.installed ? '✓' : '×'}  ${names[result.pluginId] ?? result.pluginId}  v${_displayVersion(result.version)}  ${result.status == PluginTransferImportStatus.installed ? '已安装' : '安装失败或已隔离'}',
                   ),
                 ),
             ],
@@ -52,27 +58,55 @@ Future<void> showSourceCollectionImportResults(
 );
 
 class _SourceCollectionSelector extends StatefulWidget {
-  const _SourceCollectionSelector({required this.candidates});
+  const _SourceCollectionSelector({required this.candidates, required this.onlineRepository});
 
   final List<SourceCollectionCandidate> candidates;
+  final bool onlineRepository;
 
   @override
   State<_SourceCollectionSelector> createState() => _SourceCollectionSelectorState();
 }
 
 class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
+  _CollectionKind _kind = _CollectionKind.all;
+  bool _showR18 = false;
+
   late final Set<String> _selectedIds = <String>{
     for (final candidate in widget.candidates)
-      if (candidate.canImport && !candidate.requiresOverwriteChoice) candidate.plugin.id,
+      if (candidate.canImport && !candidate.requiresOverwriteChoice && (!widget.onlineRepository || candidate.plugin.r18 == false))
+        candidate.plugin.id,
   };
 
+  List<SourceCollectionCandidate> get _visibleCandidates => widget.candidates
+      .where(
+        (item) =>
+            (!widget.onlineRepository || _showR18 || item.plugin.r18 == false) &&
+            (_kind == _CollectionKind.all || item.plugin.contentKinds.contains(_kind.name)),
+      )
+      .toList();
+
+  void _changeFilters({_CollectionKind? kind, bool? showR18}) => setState(() {
+    _kind = kind ?? _kind;
+    _showR18 = showR18 ?? _showR18;
+    final visibleIds = _visibleCandidates.map((item) => item.plugin.id).toSet();
+    _selectedIds.removeWhere((id) => !visibleIds.contains(id));
+  });
+
   Set<String> get _importableIds => <String>{
-    for (final item in widget.candidates)
+    for (final item in _visibleCandidates)
       if (item.canImport) item.plugin.id,
   };
 
   @override
   Widget build(BuildContext context) {
+    final visibleCandidates = _visibleCandidates;
+    final filters = _CollectionFilters(
+      kind: _kind,
+      onKindChanged: (kind) => _changeFilters(kind: kind),
+      online: widget.onlineRepository,
+      showR18: _showR18,
+      onR18Changed: (value) => _changeFilters(showR18: value),
+    );
     final selectedInstalled = widget.candidates
         .where((item) => item.requiresOverwriteChoice && _selectedIds.contains(item.plugin.id))
         .length;
@@ -91,59 +125,112 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Text('导入数据源合集', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: AppSpacing.unit),
-              Text('${widget.candidates.length} 个数据源 · 选择要导入的项目', style: Theme.of(context).textTheme.bodyMedium),
-              const SizedBox(height: AppSpacing.compact),
-              Wrap(
-                spacing: AppSpacing.compact,
-                children: <Widget>[
-                  TextButton(
-                    onPressed: _importableIds.isEmpty ? null : () => setState(() => _selectedIds.addAll(_importableIds)),
-                    child: const Text('全选可导入'),
-                  ),
-                  TextButton(onPressed: _selectedIds.isEmpty ? null : () => setState(_selectedIds.clear), child: const Text('全不选')),
-                ],
-              ),
-              if (selectedInstalled > 0)
-                Container(
-                  margin: const EdgeInsets.only(bottom: AppSpacing.compact),
-                  padding: const EdgeInsets.all(AppSpacing.compact),
-                  decoration: BoxDecoration(color: AppThemeTokens.of(context).mutedSurface, borderRadius: AppRadii.detailControl),
-                  child: Text('将覆盖 $selectedInstalled 个已安装来源。相同版本也会重新安装；低于当前版本的降级不可选择。'),
-                ),
               Flexible(
                 child: ListView.builder(
                   shrinkWrap: true,
-                  itemCount: widget.candidates.length,
+                  itemCount: visibleCandidates.isEmpty ? 2 : visibleCandidates.length + 1,
                   itemBuilder: (context, index) {
-                    final candidate = widget.candidates[index];
+                    if (index == 0) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(widget.onlineRepository ? '在线插件仓库' : '导入数据源合集', style: Theme.of(context).textTheme.titleLarge),
+                          const SizedBox(height: AppSpacing.unit),
+                          Text('${visibleCandidates.length} 个数据源 · 选择要安装或更新的项目', style: Theme.of(context).textTheme.bodyMedium),
+                          const SizedBox(height: AppSpacing.compact),
+                          filters,
+                          Wrap(
+                            spacing: AppSpacing.compact,
+                            children: [
+                              TextButton(
+                                onPressed: _importableIds.isEmpty ? null : () => setState(() => _selectedIds.addAll(_importableIds)),
+                                child: const Text('全选可导入'),
+                              ),
+                              TextButton(
+                                onPressed: _selectedIds.isEmpty ? null : () => setState(_selectedIds.clear),
+                                child: const Text('全不选'),
+                              ),
+                            ],
+                          ),
+                          if (selectedInstalled > 0)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: AppSpacing.compact),
+                              padding: const EdgeInsets.all(AppSpacing.compact),
+                              decoration: BoxDecoration(
+                                color: AppThemeTokens.of(context).mutedSurface,
+                                borderRadius: AppRadii.detailControl,
+                              ),
+                              child: Text('将覆盖 $selectedInstalled 个已安装来源。相同版本也会重新安装；低于当前版本的降级不可选择。'),
+                            ),
+                        ],
+                      );
+                    }
+                    if (visibleCandidates.isEmpty) {
+                      return const Padding(padding: EdgeInsets.all(AppSpacing.compact), child: Text('当前筛选下暂无数据源'));
+                    }
+                    final candidate = visibleCandidates[index - 1];
                     final plugin = candidate.plugin;
                     final checked = _selectedIds.contains(plugin.id);
                     final enabled = candidate.canImport;
-                    final titlePrefix = switch (candidate.plan.action) {
-                      PluginTransferPlanAction.missing => '新增',
-                      PluginTransferPlanAction.upgrade => '覆盖更新',
-                      PluginTransferPlanAction.same => '同版覆盖',
-                      PluginTransferPlanAction.receiverNewer => '不可降级',
-                      PluginTransferPlanAction.developmentConflict => '开发目录冲突',
-                      PluginTransferPlanAction.unavailable => '不可用',
+                    final action = candidate.plan.action;
+                    final statusColor = _statusColor(action, Theme.of(context).colorScheme);
+                    final guidance = switch (action) {
+                      PluginTransferPlanAction.upgrade =>
+                        '本地 v${_displayVersion(candidate.plan.receiverVersion ?? '--')} → 最新 v${_displayVersion(plugin.version)}',
+                      PluginTransferPlanAction.same =>
+                        '本地 v${_displayVersion(candidate.plan.receiverVersion ?? '--')} · 已是最新版本\n勾选后重新安装此版本',
+                      PluginTransferPlanAction.receiverNewer =>
+                        '本地 v${_displayVersion(candidate.plan.receiverVersion ?? '--')} → 仓库 v${_displayVersion(plugin.version)}\n合集版本可能造成降级',
+                      PluginTransferPlanAction.missing => '仓库版本 v${_displayVersion(plugin.version)}',
+                      PluginTransferPlanAction.developmentConflict => '由开发目录管理，需先处理来源冲突',
+                      PluginTransferPlanAction.unavailable => _blockedReason(action),
                     };
-                    final detail = candidate.isInstalled
-                        ? '已安装 ${candidate.installedName ?? plugin.id} · 当前 v${candidate.plan.receiverVersion} → 合集 v${plugin.version}${candidate.plan.action == PluginTransferPlanAction.same ? '（相同版本，需明确覆盖）' : ''}'
-                        : '合集版本 v${plugin.version}';
-                    return CheckboxListTile(
-                      key: Key('source-collection-${plugin.id}'),
-                      value: checked,
-                      onChanged: enabled
-                          ? (value) => setState(() => value == true ? _selectedIds.add(plugin.id) : _selectedIds.remove(plugin.id))
-                          : null,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: Text('$titlePrefix：${plugin.name}'),
-                      subtitle: Text(
-                        '$detail\n${enabled ? (candidate.requiresOverwriteChoice ? '勾选即明确同意替换已安装版本。' : '可导入') : _blockedReason(candidate.plan.action)}',
+                    return Container(
+                      key: Key('source-collection-card-${plugin.id}'),
+                      margin: const EdgeInsets.only(bottom: AppSpacing.compact),
+                      child: Material(
+                        color: checked
+                            ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.28)
+                            : AppThemeTokens.of(context).mutedSurface.withValues(alpha: 0.55),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: AppRadii.detailCard,
+                          side: BorderSide(
+                            color: checked
+                                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.38)
+                                : Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: CheckboxListTile(
+                          key: Key('source-collection-${plugin.id}'),
+                          value: checked,
+                          onChanged: enabled
+                              ? (value) => setState(() => value == true ? _selectedIds.add(plugin.id) : _selectedIds.remove(plugin.id))
+                              : null,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
+                          visualDensity: VisualDensity.compact,
+                          title: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  '${plugin.name}${plugin.r18 == true ? ' · R18' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.compact),
+                              _SourceStatusBadge(label: _statusLabel(action), color: statusColor),
+                            ],
+                          ),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: AppSpacing.unit),
+                            child: Text(guidance, style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.35)),
+                          ),
+                          isThreeLine: action == PluginTransferPlanAction.same || action == PluginTransferPlanAction.receiverNewer,
+                        ),
                       ),
-                      isThreeLine: true,
                     );
                   },
                 ),
@@ -151,18 +238,25 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
               const SizedBox(height: AppSpacing.compact),
               Row(
                 children: <Widget>[
-                  Expanded(
-                    child: OutlinedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('取消')),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
                   ),
                   const SizedBox(width: AppSpacing.compact),
                   Expanded(
                     child: FilledButton(
                       key: const Key('source-collection-import-selected'),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
+                      ),
                       onPressed: _selectedIds.isEmpty
                           ? null
                           : () {
                               try {
-                                Navigator.of(context).pop(sourceCollectionSelection(widget.candidates, _selectedIds));
+                                Navigator.of(context).pop(sourceCollectionSelection(visibleCandidates, _selectedIds));
                               } on SourceCollectionImportException catch (error) {
                                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
                               }
@@ -178,6 +272,48 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
       ),
     );
   }
+}
+
+class _SourceStatusBadge extends StatelessWidget {
+  const _SourceStatusBadge({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(999)),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color, fontWeight: FontWeight.w700),
+      ),
+    ),
+  );
+}
+
+String _statusLabel(PluginTransferPlanAction action) => switch (action) {
+  PluginTransferPlanAction.missing => '未安装',
+  PluginTransferPlanAction.upgrade => '有更新',
+  PluginTransferPlanAction.same => '已安装',
+  PluginTransferPlanAction.receiverNewer => '不可降级',
+  PluginTransferPlanAction.developmentConflict => '开发冲突',
+  PluginTransferPlanAction.unavailable => '不可用',
+};
+
+Color _statusColor(PluginTransferPlanAction action, ColorScheme colorScheme) => switch (action) {
+  PluginTransferPlanAction.missing => colorScheme.tertiary,
+  PluginTransferPlanAction.upgrade => colorScheme.primary,
+  PluginTransferPlanAction.same => colorScheme.secondary,
+  PluginTransferPlanAction.receiverNewer ||
+  PluginTransferPlanAction.developmentConflict ||
+  PluginTransferPlanAction.unavailable => colorScheme.error,
+};
+
+String _displayVersion(String version) {
+  final buildMarker = version.indexOf('-devsync.');
+  return buildMarker > 0 ? version.substring(0, buildMarker) : version;
 }
 
 String _blockedReason(PluginTransferPlanAction action) => switch (action) {

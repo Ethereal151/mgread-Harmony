@@ -1,13 +1,18 @@
 {
   "name": "@mgread-plugin/shudugu",
-  "version": "0.1.8",
+  "version": "0.1.12",
   "private": true,
   "description": "MgRead standard Node content-source plugin for 速读谷.",
   "type": "module",
   "main": "dist/index.mjs",
-  "bin": { "mgread": "tools/mgread.mjs" },
+  "bin": {
+    "mgread": "tools/mgread.mjs"
+  },
   "packageManager": "npm@11.19.1",
-  "engines": { "node": ">=24", "npm": "11.13.0 || 11.19.1" },
+  "engines": {
+    "node": ">=24",
+    "npm": "11.13.0 || 11.19.1"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node tools/mgread.mjs build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -27,13 +32,17 @@
     "typescript": "5.9.3"
   },
   "mgread": {
+    "sourceUrl": "https://www.suduguu.com/",
     "schemaVersion": 1,
     "id": "org.mgread.shudugu",
     "displayName": "速读谷",
-    "description": "速读谷小说数据源，支持分类发现、搜索、详情、目录与正文阅读。",
+    "description": "速读谷是网络小说阅读网站，分类页面整理小说作品。可搜索书名、查看作品介绍与章节目录，按章节阅读小说正文。",
     "pluginApi": 1,
     "packageMode": "single-file",
     "icon": "assets/icon.png",
-    "contentKinds": ["novel"]
+    "contentKinds": [
+      "novel"
+    ],
+    "r18": true
   }
 }

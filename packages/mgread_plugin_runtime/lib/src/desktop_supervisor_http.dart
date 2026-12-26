@@ -22,43 +22,63 @@ extension _DesktopRuntimeSupervisorHttp on _DesktopRuntimeSupervisor {
       port: ready.port,
       path: '/health/ready',
     );
+    final probeBudget = _startupRemaining(deadline) ?? Duration.zero;
+    final probeElapsed = Stopwatch()..start();
+    int? lastConnectOsError;
+    var failure = 'startup deadline expired before the probe could connect';
     while (true) {
       final remaining = _startupRemaining(deadline);
       if (remaining == null) break;
 
-      final client = HttpClient();
+      final client = _runtimeLoopbackTransport.createClient();
       HttpClientRequest? request;
-      var responseStarted = false;
-      var connectedAttempt = false;
+      var phase = 'connecting';
       try {
         request = await client.getUrl(uri).timeout(remaining);
-        connectedAttempt = true;
+        request.followRedirects = false;
+        phase = 'waiting for headers';
         final response = await request.close().timeout(
           _startupRemaining(deadline) ?? Duration.zero,
         );
-        responseStarted = true;
+        if (response.statusCode != HttpStatus.ok) {
+          failure = 'HTTP ${response.statusCode}';
+          break;
+        }
+
+        phase = 'reading the response body';
         final body = await _readHttpResponseBody(
           response,
           _startupRemaining(deadline) ?? Duration.zero,
         );
-        if (response.statusCode == HttpStatus.ok) {
-          final decoded = _jsonObject(
-            jsonDecode(body),
-            'Runtime health response',
-          );
-          if (decoded['status'] == 'ready' &&
-              decoded['bootId'] == ready.bootId &&
-              decoded['nodeVersion'] == ready.nodeVersion &&
-              decoded['protocolVersion'] == _protocolVersion) {
-            return;
-          }
+        phase = 'decoding the response body';
+        final decoded = _jsonObject(
+          jsonDecode(body),
+          'Runtime health response',
+        );
+        if (decoded['status'] == 'ready' &&
+            decoded['bootId'] == ready.bootId &&
+            decoded['nodeVersion'] == ready.nodeVersion &&
+            decoded['bunVersion'] == ready.bunVersion &&
+            decoded['protocolVersion'] == _protocolVersion) {
+          return;
         }
+        failure = 'response did not match the ready signal';
+        break;
       } on TimeoutException {
-        // A connected request that cannot produce headers/body must not be
-        // retried while its socket remains open.
-        if (connectedAttempt || responseStarted) break;
+        final earlierError = request == null ? lastConnectOsError : null;
+        failure = earlierError == null
+            ? 'timed out while $phase'
+            : 'timed out while $phase after OS error $earlierError';
+        break;
+      } on SocketException catch (error) {
+        final osCode = error.osError?.errorCode;
+        final detail = osCode == null ? '' : ' (OS error $osCode)';
+        failure = 'socket error while $phase$detail';
+        if (request != null) break;
+        lastConnectOsError = osCode ?? lastConnectOsError;
       } on Object {
-        // Connection refusal is the only expected retryable startup race.
+        failure = 'failed while $phase';
+        break;
       } finally {
         try {
           request?.abort();
@@ -77,17 +97,18 @@ extension _DesktopRuntimeSupervisorHttp on _DesktopRuntimeSupervisor {
       );
     }
 
+    final message =
+        'The desktop Runtime did not pass its HTTP readiness check ($failure, '
+        'probe elapsed ${probeElapsed.elapsedMilliseconds} ms, '
+        'budget at probe start ${probeBudget.inMilliseconds} ms).';
     _recordDiagnostic(
-      const RuntimeDiagnostic(
+      RuntimeDiagnostic(
         code: 'runtime_http_readiness_failed',
         level: RuntimeDiagnosticLevel.error,
-        message: 'The desktop Runtime did not pass its HTTP readiness check.',
+        message: message,
       ),
     );
-    throw _failure(
-      'runtime_not_ready',
-      'The desktop Runtime did not pass its readiness check.',
-    );
+    throw _failure('runtime_not_ready', message);
   }
 
   /// Reads the response while retaining a subscription that can be cancelled

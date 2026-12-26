@@ -9,7 +9,13 @@ import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'test_paths.dart';
 
 void main() {
-  test('one Facade lists and invokes Node and native sources together', () async {
+  for (final backend in DesktopRuntimeBackend.values) {
+    _registerHybridTest(backend);
+  }
+}
+
+void _registerHybridTest(DesktopRuntimeBackend backend) {
+  test('one Facade lists and invokes $backend and native sources together', () async {
     final repository = nodeRuntimeRepositoryRoot.parent.parent;
     final fixture = Directory.fromUri(
       repository.uri.resolve(
@@ -91,6 +97,7 @@ void main() {
             'enabled': true,
             'status': 'active',
             'contentKinds': <String>['novel'],
+            'sourceUrl': null,
             'engine': 'native',
           },
         ],
@@ -136,6 +143,7 @@ void main() {
     final node = PluginRuntime.desktopForTesting(
       runtimeRepositoryRoot: nodeRuntimeRepositoryRoot,
       runtimeDataRoot: nodeRoot,
+      backend: backend,
     );
     final native = PluginRuntime.nativeForTesting(
       executablePath: 'unused-in-http-fixture',
@@ -229,6 +237,42 @@ void main() {
     expect(
       requests.where((method) => method == 'runtime.sourceResource.decode.v1'),
       isEmpty,
+    );
+    final hlsToken = base64Url
+        .encode(
+          utf8.encode(
+            jsonEncode({
+              'version': 1,
+              'pluginId': 'org.mgread.android-runtime-fixture',
+              'request': {
+                'kind': 'hls',
+                'url': 'http://127.0.0.1:1/stream.m3u8',
+              },
+            }),
+          ),
+        )
+        .replaceAll('=', '');
+    final filteredHls = await hybrid.invoke(
+      SourceResourceResolveInvocation(
+        url: 'http://127.0.0.1:12345/v1/source-resource/$hlsToken',
+        filterVideoAds: true,
+      ),
+    );
+    final filteredRequest = await hybrid.invoke(
+      SourceResourceDecodeInvocation(url: filteredHls),
+    );
+    expect(
+      (filteredRequest.request['hlsAdFilter'] as Map)['algorithm'],
+      'sequence-islands-v1',
+    );
+    final unfilteredHls = await hybrid.invoke(
+      SourceResourceResolveInvocation(url: filteredHls, filterVideoAds: false),
+    );
+    expect(
+      (await hybrid.invoke(
+        SourceResourceDecodeInvocation(url: unfilteredHls),
+      )).request.containsKey('hlsAdFilter'),
+      isFalse,
     );
     String nativeUrlFor(String id) =>
         'http://127.0.0.1:${server.port}/v1/source-resource/${base64Url.encode(utf8.encode(jsonEncode({

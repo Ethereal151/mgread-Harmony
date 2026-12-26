@@ -5,8 +5,11 @@
 宿主不提供 HTTP/storage 回调，不搬运媒体字节。每个动态库在一个 worker 中只有一个实例。
 只有已启用来源的首次内容调用可以加载动态库；导入、列表、冷启动只检查元数据。
 ABI 仅 mg_source_init_v3；成功后内容、资源与关闭均走插件 HTTP。独立请求支持异步并发，断连取消对应上游，无 cancel RPC。
+Windows App 用 `--stdio` 启动管理管道，Android 和独立验收工具仍用认证回环 HTTP。两种管理传输共用同一 Rust 分发器。
+空安装检查只依赖缺失的 `catalog.json` 或其空对象，待卸载条目继续由 `Catalog::open` 处理。
 资源沿用 Node 自包含 payload；统一 Facade 在下载前按引擎/来源解析当前端口，不设置内存令牌表或闲置 TTL。
 启停、更新、卸载、缓存清理及代理变更由 Facade 关闭准入、确认旧进程退出后冷重启；动态库始终固定在旧 worker 中。
 旧 ABI 不兼容，重新导入 abi:3 归档。初始化失败禁用来源；初始化期间崩溃由持久化 loading 标记隔离。
+来源主页 `sourceUrl` 是可缺省的展示元数据；旧归档与已有安装缺省时不阻断导入或执行，显式提供的 URL 仍验证。
 直接验证：宿主、sdk、参考来源分别 `cargo test --locked`；再执行真实 DLL worker 与 Dart Facade 测试。
 协议测试不能替代 Windows/Android App、图片和播放器验收，Android 仍需真实私有 Service 退出证据。

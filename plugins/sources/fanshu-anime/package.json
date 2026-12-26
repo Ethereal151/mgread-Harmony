@@ -1,12 +1,15 @@
 {
   "name": "@mgread-plugin/fanshu-anime",
-  "version": "1.0.1",
+  "version": "1.0.8",
   "private": true,
   "description": "Native MgRead source for Fanshu Anime's current Yoapp API.",
   "type": "module",
   "main": "dist/index.mjs",
   "packageManager": "npm@11.19.1",
-  "engines": { "node": ">=24", "npm": "11.13.0 || 11.19.1" },
+  "engines": {
+    "node": ">=24",
+    "npm": "11.13.0 || 11.19.1"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node tools/mgread.mjs build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -22,12 +25,17 @@
     "typescript": "5.9.3"
   },
   "mgread": {
+    "sourceUrl": "https://yoapp.bytegooty.com/",
     "schemaVersion": 1,
     "id": "org.mgread.fanshu-anime",
     "displayName": "番薯动漫",
-    "description": "番薯动漫视频数据源，支持分类、搜索、详情、分组目录与视频播放。",
+    "description": "番薯动漫是以动漫为主的视频网站，按分类整理动漫作品。提供作品介绍和分集列表，可搜索想看的动漫并按集观看。",
     "pluginApi": 1,
-    "packageMode": "single-file","icon":"assets/icon.png",
-    "contentKinds": ["video"]
+    "packageMode": "single-file",
+    "icon": "assets/icon.png",
+    "contentKinds": [
+      "video"
+    ],
+    "r18": true
   }
 }

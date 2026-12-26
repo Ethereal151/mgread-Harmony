@@ -5,11 +5,13 @@
  * page's same-origin fetch. The page stays hidden unless verification requires
  * user interaction, then hides again after success.
  */
+import { contentLimits } from './content-limits.js';
 import { Buffer } from 'node:buffer';
 import * as cheerio from 'cheerio/slim';
 import { PluginCache } from '@mgread/plugin-cache';
 const origin = 'https://www.bz777777777.com';
 const browserTimeoutMs = 120000;
+const verificationWaitMs = 90000;
 const listing = Object.freeze({ namespace: 'listing', staleAfterMs: 10 * 60 * 1000, serveStaleWhileRevalidate: true });
 const detail = Object.freeze({ namespace: 'detail', staleAfterMs: 60 * 60 * 1000, allowStaleOnError: false });
 const catalog = Object.freeze({ namespace: 'catalog', staleAfterMs: 60 * 60 * 1000, allowStaleOnError: false });
@@ -90,7 +92,7 @@ export class BzSource {
         const values = [];
         const seen = new Set();
         let url = first;
-        for (let page = 0; page < 60; page += 1) {
+        for (let page = 0; page < contentLimits.catalogItems; page += 1) {
             const html = await this.#cache.getOrFetchText(url, catalog, () => this.#browser(url, 'GET', null));
             const $ = cheerio.load(html);
             const links = $('#list dd a,#chapterlist a,.chapterlist a,.chapter-list a,.listmain dd a,#catalog a,.directoryArea a').toArray();
@@ -122,7 +124,7 @@ export class BzSource {
         let url = decode(chapterId, 'chapter');
         const lines = [];
         const seen = new Set();
-        for (let page = 0; page < 15 && !seen.has(url.toString()); page += 1) {
+        for (let page = 0; page < contentLimits.catalogItems && !seen.has(url.toString()); page += 1) {
             seen.add(url.toString());
             const html = await this.#browser(url, 'GET', null);
             const $ = cheerio.load(html);
@@ -145,11 +147,24 @@ export class BzSource {
             throw new Error('Chapter text is empty.');
         return Object.freeze({ chapterId, contentKind: 'novel', title: null, updatedAt: null, text, pages: Object.freeze([]) });
     }
-    #browser(url, method, body) { const operation = this.#browserTail.then(() => this.#browserNow(url, method, body)); this.#browserTail = operation.then(() => undefined, () => undefined); return operation; }
-    async #browserNow(url, method, body) {
+    #browser(url, method, body) {
+        const browser = this.context.webview;
+        if (typeof browser.withPage === 'function') {
+            return browser.withPage({ timeoutMs: browserTimeoutMs }, async (page) => {
+                // A newly created page can replace an idle one after host eviction.
+                if (this.#readyPromise && new URL((await page.getUrl()) || 'about:blank').origin !== origin)
+                    this.#readyPromise = undefined;
+                return this.#browserNow(url, method, body, page);
+            });
+        }
+        const operation = this.#browserTail.then(() => this.#browserNow(url, method, body));
+        this.#browserTail = operation.then(() => undefined, () => undefined);
+        return operation;
+    }
+    async #browserNow(url, method, body, current) {
         let stage = 'page_open';
         try {
-            const page = await this.#page();
+            const page = current ?? await this.#page();
             stage = 'ready';
             await this.#ready(page);
             stage = 'initial_fetch';
@@ -204,15 +219,11 @@ export class BzSource {
         let html = await page.getHtml({ timeoutMs: browserTimeoutMs });
         if (isChallenge(html)) {
             this.context.log.warn('source_browser_challenge_detected');
-            try {
-                await page.show({ timeoutMs: browserTimeoutMs });
-                this.context.log.info('source_browser_verification_wait_started');
-                await this.#waitForVerification(page);
-            }
-            catch (error) {
+            await page.show({ timeoutMs: browserTimeoutMs });
+            this.context.log.info('source_browser_verification_wait_started');
+            const verified = await this.#waitForVerification(page);
+            if (!verified)
                 this.#raiseAccessBlocked();
-                throw error;
-            }
             this.context.log.info('source_browser_verification_wait_completed');
             const current = new URL(await page.getUrl({ timeoutMs: browserTimeoutMs }));
             if (current.origin !== origin)
@@ -231,13 +242,13 @@ export class BzSource {
         });
     }
     async #waitForVerification(page) {
-        const deadline = Date.now() + browserTimeoutMs;
+        const deadline = Date.now() + verificationWaitMs;
         while (Date.now() < deadline) {
             await delay(1000);
             if (!isChallenge(await page.getHtml({ timeoutMs: browserTimeoutMs })))
-                return;
+                return true;
         }
-        throw new Error('Browser verification is incomplete.');
+        return false;
     }
     async #fetchWithDiagnostics(page, url, method, body, attempt) { this.context.log.info(`source_browser_${attempt}_fetch_started`); const response = await this.#fetch(page, url, method, body); this.context.log.info(`source_browser_${attempt}_fetch_completed_${statusClass(response.status)}`); return response; }
     #fetch(page, url, method, body) { return page.fetch({ url: url.toString(), method, headers: method === 'POST' ? { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/html' } : { accept: 'text/html' }, body, responseType: 'text', timeoutMs: browserTimeoutMs }); }

@@ -9,7 +9,10 @@ const EventChannel _androidRuntimeProgressChannel = EventChannel(
 const Duration _androidStartupTimeout = Duration(seconds: 30);
 
 /// Flutter-facing Android supervisor backed by the Runtime-owned Javet host.
-final class _AndroidRuntimeSupervisor implements _RuntimeSupervisor {
+final class _AndroidRuntimeSupervisor
+    implements _RuntimeSupervisor, _PluginUpdateStager {
+  int _proxyGeneration = 0;
+  Uri? _readerProxy;
   @override
   Future<void> configureNodeEnvironmentProxy(bool enabled) async {
     if (_disposed) {
@@ -31,6 +34,7 @@ final class _AndroidRuntimeSupervisor implements _RuntimeSupervisor {
         'The Android Runtime has been closed.',
       );
     }
+    final generation = ++_proxyGeneration;
     final deadline = DateTime.now()
         .add(_androidStartupTimeout)
         .millisecondsSinceEpoch;
@@ -81,6 +85,15 @@ final class _AndroidRuntimeSupervisor implements _RuntimeSupervisor {
         throw const PluginRuntimeException(
           'invalid_response',
           'The Android Runtime returned an invalid plugin HTTP proxy result.',
+        );
+      }
+      if (!_disposed &&
+          generation == _proxyGeneration &&
+          _readerProxy != proxyUri) {
+        _readerProxy = proxyUri;
+        await _androidRuntimeChannel.invokeMethod<void>(
+          'configureReaderProxy',
+          {'proxyUrl': proxyUri?.toString()},
         );
       }
     } on PluginRuntimeException {
@@ -167,12 +180,35 @@ final class _AndroidRuntimeSupervisor implements _RuntimeSupervisor {
         message: 'The Android Runtime capability invocation started.',
       ),
     );
+    final params = invocation._wireParams;
+    final scheduled = _scheduledParams(
+      invocation._wireMethod,
+      params,
+      requestId,
+      cancellation,
+    );
+    final unsubscribe = identical(scheduled, params)
+        ? null
+        : cancellation!.onPromote(() {
+            _androidRuntimeChannel.invokeMethod<String>(
+              'invoke',
+              <String, Object?>{
+                'requestId': 'promotion-${++_invocationSequence}',
+                'method': 'runtime.browser.promote.v1',
+                'params': {
+                  'ticket': requestId,
+                  'priority': cancellation.priority.index,
+                },
+                'deadlineUnixMs': deadline,
+              },
+            ).ignore();
+          });
     try {
       final nativeInvocation = _androidRuntimeChannel
           .invokeMethod<String>('invoke', <String, Object?>{
             'requestId': requestId,
             'method': invocation._wireMethod,
-            'params': invocation._wireParams,
+            'params': scheduled,
             'deadlineUnixMs': deadline,
           });
       final encoded =
@@ -271,6 +307,8 @@ final class _AndroidRuntimeSupervisor implements _RuntimeSupervisor {
         'runtime_unavailable',
         'The Android Runtime capability call failed.',
       );
+    } finally {
+      unsubscribe?.call();
     }
   }
 
@@ -285,7 +323,10 @@ final class _AndroidRuntimeSupervisor implements _RuntimeSupervisor {
   }
 
   @override
-  Future<bool> pickAndImportLocalPlugin() async {
+  Future<bool> pickAndImportLocalPlugin() =>
+      _artifactImporter.exclusive(_pickAndImportLocalPlugin);
+
+  Future<bool> _pickAndImportLocalPlugin() async {
     if (_disposed) {
       throw const PluginRuntimeException(
         'runtime_unavailable',
@@ -441,135 +482,60 @@ final class _AndroidRuntimeSupervisor implements _RuntimeSupervisor {
     }
   }
 
-  @override
-  Future<List<PluginTransferImportResult>> importPluginArtifacts(
-    List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>
-    artifacts, {
-    Set<String> forceUpgradePluginIds = const <String>{},
-  }) async {
-    if (artifacts.isEmpty) {
-      throw const PluginRuntimeException(
-        'plugin_transfer_batch_too_large',
-        'The plugin transfer batch is invalid.',
-      );
-    }
-    try {
-      final plan = await invoke(
-        PluginTransferPlanInvocation(
-          artifacts: [for (final item in artifacts) item.artifact],
-          forceUpgradePluginIds: forceUpgradePluginIds,
-        ),
-      );
-      if (plan.any(
-        (item) =>
-            item.action == PluginTransferPlanAction.developmentConflict ||
-            item.action == PluginTransferPlanAction.receiverNewer ||
-            item.action == PluginTransferPlanAction.same ||
-            item.action == PluginTransferPlanAction.unavailable,
-      )) {
+  late final _artifactImporter = _PluginArtifactImporter(
+    assertOpen: () {
+      if (_disposed)
         throw const PluginRuntimeException(
-          'invalid_request',
-          'The plugin transfer would downgrade or replace an equal Runtime version.',
+          'runtime_unavailable',
+          'Android Runtime is closed.',
         );
-      }
-      var total = 0;
-      for (final item in artifacts) {
-        if (item.artifact.bytes <= 0 ||
-            item.artifact.bytes > maxPluginTransferBytes) {
-          throw const PluginRuntimeException(
-            'plugin_transfer_artifact_too_large',
-            'The plugin transfer artifact is too large.',
-          );
-        }
-        total += item.artifact.bytes;
-        if (total > maxPluginTransferBatchBytes) {
-          throw const PluginRuntimeException(
-            'plugin_transfer_batch_too_large',
-            'The plugin transfer batch is too large.',
-          );
-        }
-      }
-
-      // Native IO closes completed files as they arrive. Activate once after
-      // the entire byte-bounded selection has been verified.
-      await _importPluginArtifactBatch(artifacts);
-      _started = false;
-      return _pluginImportResults(
-        artifacts.map((item) => item.artifact),
-        await invoke(const InstalledPluginsInvocation()),
-      );
-    } on PlatformException catch (error) {
-      throw PluginRuntimeException(
-        error.code,
-        'The Android Runtime could not import the plugin transfer.',
-      );
-    }
-  }
-
-  Future<void> _importPluginArtifactBatch(
-    List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>
-    artifacts,
-  ) async {
-    final ids = <String>[];
-    try {
-      for (final item in artifacts) {
-        final id = await _androidRuntimeChannel
-            .invokeMethod<String>('beginPluginTransfer', <String, Object?>{
-              'bytes': item.artifact.bytes,
-              'format': item.artifact.format.name,
-              'pluginId': item.artifact.pluginId,
-              'checksum': item.artifact.checksum,
-              'version': item.artifact.version,
-            });
-        if (id == null || id.isEmpty) {
-          throw const PluginRuntimeException(
-            'runtime_no_response',
-            'Android Runtime returned no transfer session.',
-          );
-        }
-        ids.add(id);
-        var copied = 0;
-        await for (final chunk in item.bytes) {
-          copied += chunk.length;
-          if (copied > item.artifact.bytes) {
-            throw const PluginRuntimeException(
-              'plugin_transfer_size_mismatch',
-              'The plugin transfer artifact exceeded its declared size.',
-            );
-          }
-          await _androidRuntimeChannel.invokeMethod<void>(
-            'writePluginTransferChunk',
-            <String, Object?>{'chunk': Uint8List.fromList(chunk), 'id': id},
-          );
-        }
-        if (copied != item.artifact.bytes) {
-          throw const PluginRuntimeException(
-            'plugin_transfer_size_mismatch',
-            'The plugin transfer artifact was truncated.',
-          );
-        }
-      }
+    },
+    plan: (artifacts, force) => invoke(
+      PluginTransferPlanInvocation(
+        artifacts: artifacts,
+        forceUpgradePluginIds: force,
+      ),
+    ),
+    begin: (artifacts) =>
+        _beginAndroidPluginImport(_androidRuntimeChannel, artifacts),
+    verify: (batch, artifacts) =>
+        invoke(_VerifyPluginImportInvocation(batch.id, artifacts)),
+    publishAndRestart: (batch) async {
       await _androidRuntimeChannel.invokeMethod<void>(
         'finishPluginTransferBatch',
-        <String, Object?>{'ids': ids},
+        {'id': batch.id},
       );
-    } on Object catch (error, stackTrace) {
-      if (ids.isNotEmpty) {
-        try {
-          await _androidRuntimeChannel.invokeMethod<void>(
-            'cancelPluginTransferBatch',
-            <String, Object?>{'ids': ids},
-          );
-        } on Object {
-          // Preserve the transfer failure if native cleanup also fails.
-        }
-      }
-      Error.throwWithStackTrace(error, stackTrace);
-    }
-  }
+      _started = false;
+    },
+    cancel: (batch) => _androidRuntimeChannel.invokeMethod<void>(
+      'cancelPluginTransferBatch',
+      {'id': batch.id},
+    ),
+    publishForNextLaunch: (batch) => _androidRuntimeChannel.invokeMethod<void>(
+      'stagePluginUpdateBatch',
+      {'id': batch.id},
+    ),
+    installed: () => invoke(const InstalledPluginsInvocation()),
+  );
 
   @override
-  Future<void> importLocalPlugin(String sourcePath) async {
+  Future<List<PluginTransferImportResult>> importPluginArtifacts(
+    List<_PluginArtifactInput> artifacts, {
+    Set<String> forceUpgradePluginIds = const {},
+  }) => _artifactImporter.importArtifacts(
+    artifacts,
+    forceUpgradePluginIds: forceUpgradePluginIds,
+  );
+
+  @override
+  Future<void> importLocalPlugin(String sourcePath) =>
+      _artifactImporter.exclusive(() => _importLocalPlugin(sourcePath));
+
+  @override
+  Future<void> stagePluginUpdates(List<_PluginArtifactInput> artifacts) =>
+      _artifactImporter.stageUpdates(artifacts);
+
+  Future<void> _importLocalPlugin(String sourcePath) async {
     if (_disposed) {
       throw const PluginRuntimeException(
         'runtime_unavailable',
