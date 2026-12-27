@@ -9,7 +9,7 @@ import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 /// page can keep its semantic composition, but decorative image backdrops are
 /// intentionally not rendered. This keeps every theme's page background
 /// faithful to its configured surface color.
-enum AppPageBackdropStyle { home, search, discover, profile }
+enum AppPageBackdropStyle { home, discover, profile }
 
 class AppPageBackdrop extends StatelessWidget {
   const AppPageBackdrop({required this.style, required this.child, super.key});

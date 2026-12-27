@@ -13,6 +13,14 @@
 
 ## Package 所有权
 
+- 账号清单与底栏由 `plugin-package.ts` 校验，冷启动索引和单文件均须保留声明。
+  `plugin-account.ts` 拥有网站授权、独立浏览器资料及串行调度。只有该来源在途的账号回调能读取已声明的
+  同源 GET。不得记录账号请求、返回内容或浏览器资料标识。回归见 `test/plugin-account.test.mjs`。
+  `plugin-account-binding.ts` 按来源 ID、安装或开发渠道、登录网址及固定 GET 权限复用资料。旧记录须先用
+  当前包或保留的已安装版本核对原指纹，迁移不执行旧代码。权限缩减后原子收窄授权，扩大时须重新授权。
+  两种账号模式共用 `getState().entries` 投影，登录后的个人栏目沿用发现文档的类别校验。
+  未声明与显式空数组语义不同。禁止依据底栏补写来源返回的栏目。
+
 - `browser-work.ts` 按 provider 和 pluginId 协调页面任务，跨热更新上下文共享。`withPage` 回调内的命令
   走局部队列，不能重新申请外层队列。超时、主动取消与关闭均需唤醒等待者，失效任务不得再操作页面。
   新增入口同时覆盖 `browser-work.test.mjs` 和桌面反向桥。新增控制方法同步协议 fixture。
@@ -39,6 +47,8 @@
   `tools/verify_android_release.py` 校验最终 APK 的平台资产、双入口、ABI、ELF 和原生库压缩。
   本地与 Actions 发布入口见 [发布打包](docs/release-packaging.md)。
 
+- 发现表单的请求与返回值由 `plugin-content-dialog.ts` 校验，网页回传的单次本机地址和窗口生命周期由
+  `plugin-web-dialog.ts` 持有。仅用户触发的请求、提交能打开页面。直接回归为 `test/plugin-dialog.test.mjs`。
 - 发现 `filters` 的分组/选项预算与选中 ID 关联由 `plugin-content-discovery.ts` 校验；`plugin-content-tree.test.mjs`
   保留 45 选项与非法选择/重复/超限回归。原有首个根 `tabs` 的约束不变。
 - 通用内容响应预算由 `runtime-payload-limits.ts` 统一设为 10 MiB；控制帧另留 64 KiB 信封空间，写队列容纳两个最大帧。

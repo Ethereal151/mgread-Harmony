@@ -166,6 +166,8 @@ export interface PluginPublicError {
  * configured source HTTP proxy. It never accepts a source-supplied proxy URL.
  */
 export interface PluginHttpRequestInit extends RequestInit {
+  /** Suppress HTTP debug output for session-bound requests, including response previews. */
+  readonly sensitive?: boolean;
   readonly proxyMode?: "direct";
 }
 
@@ -215,7 +217,108 @@ export interface PluginImageResourceResponse {
 /** Optional source module export for source-specific image decoding or assembly. */
 export type PluginImageResourceHandler = (request: PluginResourceProxyRequest) => Promise<PluginImageResourceResponse> | PluginImageResourceResponse;
 
+/** Optional website-account extension. The host owns the visible login page,
+ * session and GET endpoints. Plugins only receive validated response text. */
+export interface PluginWebsiteAccount {
+  readonly version: 1;
+  readonly loginUrl: string;
+  readonly reads: readonly { readonly id: string; readonly method: "GET"; readonly url: string }[];
+}
+/** The source owns its session. getState supplies the form action for the current status.
+ * No host website read permission or login URL is granted in this mode. */
+export interface PluginFormAccount {
+  readonly version: 1;
+  readonly mode: "form";
+}
+export type PluginBottomItem = {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: "books" | "star" | "history";
+  readonly insertBefore: "discover" | "profile";
+  readonly visibleWhen: "active" | "signedIn";
+  readonly page: { readonly kind: "account"; readonly target: string };
+}
+export interface PluginAccountSession {
+  fetch(request: { readonly id: string }): Promise<{ readonly status: number; readonly body: string }>;
+}
+/** Ordered shortcuts on the signed-in profile. A matching bottom tab is optional.
+ * The host opens getPage(target) and owns the route, layout and selected tab. */
+export type PluginAccountEntry = {
+  readonly id: string;
+  readonly label: string;
+  readonly target: string;
+  readonly icon?: "books" | "star" | "history" | "audio" | "book" | "video";
+  readonly count?: number | null;
+};
+
+/** Details appear in the account menu. Use a verified badge, or null. */
+export type PluginAccountProfile = {
+  readonly type: "profileCard";
+  readonly id: string;
+  readonly name: string;
+  readonly avatarUrl: string | null;
+  readonly subtitle: string | null;
+  readonly badge: string | null;
+  readonly details: readonly { readonly label: string; readonly value: string }[];
+};
+
+export interface PluginAccountModule {
+  getState(): Promise<{
+    readonly status: "signedIn" | "signedOut" | "unknown";
+    /** A PluginAccountProfile and, for form accounts, one current formDialog.
+     * Older sources may still supply a categoryCollection instead of entries. */
+    readonly components: readonly PluginJsonObject[];
+    /** An explicit empty list suppresses the legacy bottom-tab fallback. */
+    readonly entries?: readonly PluginAccountEntry[];
+  }>;
+  getPage(request: {
+    readonly target: string | null;
+    readonly collectionId: string | null;
+    readonly cursor: string | null;
+    readonly pageSize: number;
+  }): Promise<PluginJsonObject>;
+}
+
+/** A discovery button. Values are transient and never used as discovery targets. */
+export type PluginDiscoveryFormDialogComponent = {
+  readonly type: "formDialog";
+  readonly id: string;
+  readonly label: string;
+  readonly title: string;
+  readonly description: string | null;
+  /** Zero fields displays a confirmation. A request button sends only the first field. */
+  readonly fields: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly kind: "phone" | "code" | "text" | "password";
+    readonly maxLength: number;
+  }[];
+  readonly requestLabel: string | null;
+  readonly submitLabel: string;
+};
+
+export type PluginDialogSubmission = {
+  readonly id: string;
+  readonly action: "request" | "submit" | "cancel";
+  readonly values: Readonly<Record<string, string>>;
+};
+
+/** Return alongside an empty discovery document in response to a submission. */
+export type PluginDialogReply = {
+  readonly state: "stay" | "done" | "error";
+  readonly message: string;
+  readonly retryAfterSeconds: number;
+};
+
+export interface PluginDialogApi {
+  /** Only during a user form action. Page calls window.mgreadDialog.complete(object),
+   * cancel() or fail(). Cancellation returns null. No browser session is exported. */
+  openWebView(options: { readonly html: string; readonly title: string; readonly timeoutMs?: number }): Promise<PluginJsonObject | null>;
+}
+
 export interface MgReadPluginContext {
+  readonly dialog?: PluginDialogApi;
+  readonly account?: { readonly session: PluginAccountSession };
   readonly app: {
     readonly nodeVersion: string;
     readonly pluginApi: number;

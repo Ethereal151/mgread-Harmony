@@ -16,6 +16,7 @@ export interface SourcePlugin {
   searchSuggestions?(request: Record<string, unknown>): Promise<unknown>;
   getDetail(request: { readonly id: string }): Promise<unknown>;
   deferredGroups?: true;
+  account?: import('../mg_read_source_api/index.js').PluginAccountModule;
   getChapters(request: { readonly id: string; readonly groupId?: string; readonly supportsDeferredGroups?: boolean }): Promise<unknown>;
   getContent(request: { readonly id: string; readonly chapterId: string }): Promise<unknown>;
 }
@@ -38,6 +39,8 @@ export declare function createSourceTestHarness(options: {
   readonly fetch?: typeof globalThis.fetch;
   readonly prefix?: string;
   readonly runtimeVersion?: string;
+  /** Optional offline dialog double. The default refuses interactive actions. */
+  readonly openWebView?: import('../mg_read_source_api/index.js').PluginDialogApi['openWebView'];
   readonly resourceProxy?: (
     request: Readonly<Record<string, unknown>>,
     index: number,

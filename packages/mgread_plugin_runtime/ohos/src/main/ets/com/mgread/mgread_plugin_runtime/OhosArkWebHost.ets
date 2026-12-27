@@ -201,6 +201,12 @@ export default class OhosArkWebHost implements MethodCallHandler {
     // hide or close the next user's page. OHOS has no native headless input.
     if (operation === 'page.release') return {}
     if (operation === 'page.close' && !this.sessions.has(pluginId)) return {}
+    // Account pages and account-scoped web dialogs require isolated persistent
+    // profiles. ArkWeb only exposes global normal/incognito stores, so never
+    // fall back to shared cookies.
+    if (pluginId.startsWith('mgaccount_')) {
+      throw new OhosArkWebError('unsupported')
+    }
     if (operation === 'page.open' && this.stringValue(raw, 'input') === 'headless') {
       throw new OhosArkWebError('unsupported')
     }

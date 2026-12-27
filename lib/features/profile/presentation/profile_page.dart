@@ -35,6 +35,7 @@ class ProfilePage extends StatefulWidget {
     this.onPendingSettingRequested,
     this.onDiagnosticsRequested,
     this.onEditRequested,
+    this.accountHeader,
     required this.appVersion,
     this.profileIdentity = ProfileIdentity.defaults,
     this.readingStats,
@@ -57,6 +58,7 @@ class ProfilePage extends StatefulWidget {
   final ValueChanged<String>? onPendingSettingRequested;
   final VoidCallback? onDiagnosticsRequested;
   final VoidCallback? onEditRequested;
+  final Widget? accountHeader;
   final String appVersion;
   final ProfileIdentity profileIdentity;
 
@@ -79,7 +81,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   Widget build(BuildContext context) {
-    final data = ProfileViewData(widget.profileIdentity, widget.readingStats);
+    final data = ProfileViewData(widget.profileIdentity, widget.readingStats, hasSourceAccount: widget.accountHeader != null);
     final mode = TvModeScope.maybeOf(context);
     if (mode?.enabled ?? false) {
       return TvProfilePage(
@@ -88,10 +90,12 @@ class _ProfilePageState extends State<ProfilePage> {
         onSettingRequested: _handleSettingsItemPressed,
         data: data,
         onEditRequested: widget.onEditRequested,
+        accountHeader: widget.accountHeader,
         showDownloads: widget.onVideoDownloadsRequested != null,
       );
     }
-    final summary = ProfileOverviewCard(
+    final overview = ProfileOverviewCard(
+      showIdentity: widget.accountHeader == null,
       data: data,
       onEdit: widget.onEditRequested ?? _showUnavailableMessage,
       actions: [
@@ -116,6 +120,18 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
       ],
     );
+    final summary = widget.accountHeader == null
+        ? overview
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              widget.accountHeader!,
+              const SizedBox(height: AppSpacing.comfortable),
+              const _ProfileSectionTitle(title: '本机阅读'),
+              const SizedBox(height: AppSpacing.comfortable / 2),
+              overview,
+            ],
+          );
     final settings = [
       ..._settingsGroup('使用偏好', ProfileSettingsCatalog.preferences),
       const SizedBox(height: AppSpacing.comfortable),

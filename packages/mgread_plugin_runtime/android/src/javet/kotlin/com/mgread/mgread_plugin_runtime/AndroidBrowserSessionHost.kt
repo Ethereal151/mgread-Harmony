@@ -30,6 +30,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.TextView
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
@@ -273,6 +274,22 @@ internal class AndroidBrowserSessionHost(private val context: Context, private v
         if (job.request.operation == "page.close") {
             debugPinnedPlugins.remove(id)
             if (existing != null) closePage(existing, "cancelled")
+            if (request.pageParams?.optBoolean("clearAccount") == true &&
+                id.matches(Regex("mgaccount_[a-f0-9]{32}")) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+            ) {
+                // The binding was already revoked. Never clear the app-default profile.
+                runCatching {
+                    val store = ProfileStore.getInstance()
+                    val name = AndroidBrowserWebView.profileName(id)
+                    store.getProfile(name)?.let { profile ->
+                        profile.webStorage.deleteAllData()
+                        profile.cookieManager.removeAllCookies(null)
+                        profile.cookieManager.flush()
+                    }
+                    store.deleteProfile(name)
+                }.onFailure { Log.w(TAG, "account_profile_cleanup_incomplete") }
+            }
             completePageSuccess(job, JSONObject())
             return
         }
@@ -298,16 +315,21 @@ internal class AndroidBrowserSessionHost(private val context: Context, private v
             return
         }
         val profileMode = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            Log.i(TAG, "browser_session_profile_mode=isolated plugin_id=${job.request.pluginId}")
+            Log.i(TAG, "browser_session_profile_mode=isolated plugin_id=${logId(job.request.pluginId)}")
             ProfileMode.ISOLATED
         } else {
             Log.w(
                 TAG,
                 "browser_session_profile_mode=single_fallback " +
                     "reason=multi_profile_unsupported " +
-                    "plugin_id=${job.request.pluginId} cookie_scope=app_default_webview",
+                    "plugin_id=${logId(job.request.pluginId)} cookie_scope=app_default_webview",
             )
             ProfileMode.SINGLE_FALLBACK
+        }
+        // Account pages must never share the app-default cookie store.
+        if (profileMode == ProfileMode.SINGLE_FALLBACK && request.pluginId.startsWith("mgaccount_")) {
+            completeError(job, "unsupported")
+            return
         }
         val session = runCatching { sessionFor(job, profileMode) }.getOrElse {
             completeError(job, "unsupported")
@@ -318,7 +340,7 @@ internal class AndroidBrowserSessionHost(private val context: Context, private v
             Log.w(
                 TAG,
                 "browser_session_profile_mode_changed " +
-                    "plugin_id=${job.request.pluginId} expected=$profileMode actual=${session.profileMode}",
+                    "plugin_id=${logId(job.request.pluginId)} expected=$profileMode actual=${session.profileMode}",
             )
             completeError(job, "unsupported")
             return
@@ -353,7 +375,7 @@ internal class AndroidBrowserSessionHost(private val context: Context, private v
     private fun sessionFor(job: Job, profileMode: ProfileMode): Session? {
         sessions[job.request.pluginId]?.let {
             if (job.request.pageParams != null) it.pluginName = job.request.pluginName
-            Log.i(TAG, "browser_session_reuse plugin_id=${job.request.pluginId}")
+            Log.i(TAG, "browser_session_reuse plugin_id=${logId(job.request.pluginId)}")
             return it
         }
         if (sessions.size >= MAX_RESIDENT_WEBVIEWS) {
@@ -992,7 +1014,7 @@ internal class AndroidBrowserSessionHost(private val context: Context, private v
         foregroundPluginId = job.request.pluginId
         session.statusView = dialog.titleView
         session.urlView = dialog.addressView
-        Log.i(TAG, "browser_session_window_shown plugin_id=${job.request.pluginId}")
+        Log.i(TAG, "browser_session_window_shown plugin_id=${logId(job.request.pluginId)}")
         return true
     }
 
@@ -1028,7 +1050,7 @@ internal class AndroidBrowserSessionHost(private val context: Context, private v
         detachOffscreen(session, reason, rendererGone)
         if (!rendererGone) session.webView.stopLoading()
         session.webView.destroy()
-        Log.i(TAG, "browser_session_closed plugin_id=${session.pluginId} reason=$reason")
+        Log.i(TAG, "browser_session_closed plugin_id=${logId(session.pluginId)} reason=$reason")
     }
 
     private fun dispatchWebViewTap(session: Session, cssX: Double, cssY: Double, hidden: Boolean = false): Boolean {
@@ -1038,6 +1060,7 @@ internal class AndroidBrowserSessionHost(private val context: Context, private v
         return AndroidBrowserWebView.dispatchWebViewTap(session.webView, session.viewportScale, cssX, cssY)
     }
 
+    private fun logId(id: String) = if (id.startsWith("mgaccount_")) "account" else id
     private companion object {
         const val MAX_WRAPPER_BYTES = 1024 * 1024
         const val CONTROL_RESERVE = 4

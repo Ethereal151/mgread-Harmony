@@ -34,6 +34,7 @@ final class PluginSourceDescriptor {
     required Iterable<PluginContentKind> contentKinds,
     this.description,
     this.iconUrl,
+    this.account,
     this.pluginVersion = 'unknown',
   }) : contentKinds = List<PluginContentKind>.unmodifiable(contentKinds);
 
@@ -41,6 +42,7 @@ final class PluginSourceDescriptor {
   final String displayName;
   final String? description;
   final String? iconUrl;
+  final PluginWebsiteAccount? account;
   final String pluginVersion;
   final List<PluginContentKind> contentKinds;
 }
@@ -154,6 +156,7 @@ final class MgReadSourceContentGateway
                   displayName: plugin.displayName,
                   description: plugin.description,
                   iconUrl: plugin.iconUrl,
+                  account: plugin.account,
                   pluginVersion: plugin.activeVersion!,
                   contentKinds: plugin.contentKinds.map(_contentKind),
                 ),
@@ -241,6 +244,9 @@ final class MgReadSourceContentGateway
       resultCount: (result) => result.items.length,
     );
   }
+
+  /// Form actions can change the access flags of every catalog under this source.
+  void invalidateSourceGroups(String pluginId) => _groupCache.invalidateSource(pluginId);
 
   SourceChapterGroupCache get _groupCache => _sourceGroupCaches[this] ??= SourceChapterGroupCache();
 

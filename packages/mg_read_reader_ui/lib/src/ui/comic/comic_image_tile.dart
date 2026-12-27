@@ -193,7 +193,6 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
   Uint8List? _decodedBytes;
   ImageProvider<Object>? _decodedProvider;
   ui.Image? _animationPreview;
-  double? _decodedAspectRatio;
   int? _decodeWidth;
   int? _reservedPixels;
   int? _reservedImagePixelLimit;
@@ -254,7 +253,6 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
     _decodedProvider = null;
     _animationPreview?.dispose();
     _animationPreview = null;
-    _decodedAspectRatio = null;
     _decodeWidth = null;
     if (provider != null) provider.evict().ignore();
   }
@@ -326,7 +324,17 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
           final double devicePixelRatio = MediaQuery.devicePixelRatioOf(
             context,
           );
-          final double logicalRatio = _declaredAspectRatio;
+          // Dimensions can arrive after the provider was created, even when
+          // bytes and decode width are unchanged. Follow the list's geometry.
+          final intrinsicRatio = widget.cache.aspectRatio(
+            widget.chapterId,
+            widget.image,
+          );
+          final logicalRatio = comicImageAspectRatio(
+            widget.image,
+            intrinsicRatio,
+          );
+          final fit = intrinsicRatio == null ? BoxFit.contain : BoxFit.fill;
           final double idealWidth = widget.width * devicePixelRatio;
           final int maxDecodedPixels = widget.decodeBudget.reserve(
             this,
@@ -353,17 +361,13 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
             _evictDecodedImage();
             _decodedBytes = bytes;
             _decodeWidth = decodeWidth;
-            _decodedProvider =
-                widget.predecodedImages?.providerFor(
-                  widget.chapterId,
-                  widget.image,
-                  bytes,
-                  decodeWidth,
-                ) ??
-                ResizeImage(MemoryImage(bytes), width: decodeWidth);
-            _decodedAspectRatio = widget.cache.aspectRatio(
-              widget.chapterId,
-              widget.image,
+            _decodedProvider = ComicResizeImage(
+              cache: widget.cache,
+              predecoded: widget.predecodedImages,
+              chapterId: widget.chapterId,
+              image: widget.image,
+              bytes: bytes,
+              width: decodeWidth,
             );
             if (!_presented) {
               _animationPreview = widget.predecodedImages
@@ -375,6 +379,7 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
                   );
             }
           }
+          final effectiveFit = widget.pageMode ? BoxFit.contain : fit;
           final Widget content = Semantics(
             image: true,
             label: ComicReaderStrings.imageSemantics(widget.image.index + 1),
@@ -393,9 +398,7 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
                       if (preview != null) {
                         return RawImage(
                           image: preview,
-                          fit: widget.pageMode || _decodedAspectRatio == null
-                              ? BoxFit.contain
-                              : BoxFit.fill,
+                          fit: effectiveFit,
                           alignment: Alignment.topCenter,
                         );
                       }
@@ -423,15 +426,8 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
                       child: child,
                     );
                   },
-                  // The outer tile already uses the encoded image ratio.
-                  // Fill it once that ratio is known so integer decode-size
-                  // rounding cannot expose a fractional black row between
-                  // vertically adjacent pages at non-integer desktop DPI.
-                  fit: widget.pageMode
-                      ? BoxFit.contain
-                      : _decodedAspectRatio == null
-                      ? BoxFit.contain
-                      : BoxFit.fill,
+                  // Fill only a measured tile so decode rounding leaves no seam.
+                  fit: effectiveFit,
                   alignment: Alignment.topCenter,
                   filterQuality: FilterQuality.medium,
                   errorBuilder:
@@ -464,7 +460,7 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
           return widget.pageMode
               ? SizedBox.expand(child: content)
               : AspectRatio(
-                  aspectRatio: _decodedAspectRatio ?? _declaredAspectRatio,
+                  aspectRatio: logicalRatio,
                   child: content,
                 );
         }
@@ -476,11 +472,6 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
       },
     );
   }
-
-  double get _declaredAspectRatio => comicImageAspectRatio(
-    widget.image,
-    widget.cache.aspectRatio(widget.chapterId, widget.image),
-  );
 
   Widget _loadingPlaceholder() => _placeholder(
     Icon(

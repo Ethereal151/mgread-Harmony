@@ -4,6 +4,10 @@
 
 ## 按任务读取
 
+- 网站账号的公开入口为 `SourceAccountInvocation` 和 `InstalledPlugin.account`。Windows 与支持独立资料的
+  Android WebView 使用专属资料，关窗保留登录，本机退出只清理被撤销的账号资料。禁止回退到共享 Cookie。
+  桌面回归见 `test/website_account_test.dart`，Android 覆盖 Hybrid、Javet 两种宿主。
+
 - Facade 与 Supervisor：先读 `lib/mgread_plugin_runtime.dart`、目标 part 和相邻测试。
 - Android Javet 或私有 Node 进程/WebView：读所选后端的 Kotlin、Dart Supervisor、公开 provider 类型和直接 contract。
 - Windows WebView2/Job：读目标 C++ 或 Dart host、reverse-wire fixture 和直接测试。
@@ -121,6 +125,8 @@
   禁止将 Git LFS 指针打入 APK。GitHub Android 构建先精确拉取该 LFS 文件；ARMv7 本地/CI 构建另执行
   `python3 tools/stage_android_node_runtime.py`，该脚本验证固定 ZIP 与 ARMv7 ELF 哈希；原生独立包不需要 Node 库。
 - Dart/Facade：运行目标 Flutter 测试；Node 桌面 transport 变化时追加 Node package 的 `test:flutter-desktop`。
+- 发现 `formDialog` 的不可变模型和专用 `SourceDialogInvocation` 属于 `plugin_discovery_dialog.dart`。
+  表单值只用于一次动作，不能作为发现目标。真实 Node 和模拟窗口的联调覆盖在 `test/discovery_search_input_test.dart`。
 - 发现 `searchInput` 的公开模型和解码属于 `plugin_discovery_input.dart`，输入请求和结果状态由主应用拥有。
   原生 transport 使用 `test/native_supervisor_test.dart` 和真实原生宿主验收；共享类型需覆盖旧 decoder 测试。
 - 双引擎并存或按来源路由变化：运行 `test/hybrid_runtime_test.dart`；Android 正常包的实际内容调用另用根目录

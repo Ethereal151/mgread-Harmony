@@ -111,4 +111,66 @@ void main() {
     });
     expect(calls.last.arguments, <String, Object?>{'proxyUri': null});
   });
+
+  test(
+    'rejects account-scoped ArkWeb sessions without touching the channel',
+    () async {
+      const channel = MethodChannel('mgread_plugin_runtime/ohos_browser_session');
+      final calls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return <String, Object?>{};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final host = OhosBrowserSessionHost(channel: channel);
+      const accountId = 'mgaccount_0123456789abcdef0123456789abcdef';
+      final deadline = DateTime.now().millisecondsSinceEpoch + 5000;
+
+      await expectLater(
+        host.request(
+          jobId: 'account-open',
+          deadlineUnixMs: deadline,
+          raw: const <String, Object?>{
+            'pluginId': accountId,
+            'operation': 'page.open',
+          },
+        ),
+        throwsA(
+          isA<OhosBrowserSessionException>().having(
+            (error) => error.code,
+            'code',
+            'unsupported',
+          ),
+        ),
+      );
+      expect(
+        await host.request(
+          jobId: 'account-close',
+          deadlineUnixMs: deadline,
+          raw: const <String, Object?>{
+            'pluginId': accountId,
+            'operation': 'page.close',
+            'clearAccount': true,
+          },
+        ),
+        isEmpty,
+      );
+      expect(
+        await host.request(
+          jobId: 'account-release',
+          deadlineUnixMs: deadline,
+          raw: const <String, Object?>{
+            'pluginId': accountId,
+            'operation': 'page.release',
+          },
+        ),
+        isEmpty,
+      );
+      expect(calls, isEmpty);
+      await host.dispose();
+    },
+  );
 }

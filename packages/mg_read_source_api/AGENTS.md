@@ -5,6 +5,18 @@
 `packages/mg_read_node_runtime`、数据源 typecheck、直接测试和 `mgread-source-development` 技能文档。
 数据源通过 `@mgread/source-api` 的 `import type` 引用，禁止在来源目录复制 Context 或 WebView 子集。
 
+声明账号时导出 `PluginAccountModule`，可通过 `PluginBottomItem` 声明账号页面。网页模式 `PluginWebsiteAccount`
+只在 `getState/getPage` 回调内按清单 ID 调用 `ctx.account.session.fetch`。表单模式 `PluginFormAccount`
+由来源管理自己的登录态，`getState` 返回一个当前可用的表单，不能申请网页会话或在状态检查时启动验证。
+
+`PluginAccountProfile` 只描述身份和详情，`getState().entries` 按 `PluginAccountEntry` 声明登录后的个人栏目。
+栏目与 `navigation.bottom` 独立，指向同一个 `target` 时复用页面。显式空数组表示不展示栏目。
+保留旧来源的 `categoryCollection` 兼容路径，不能与 `entries` 混用。
+
+通用表单的组件、提交、回复与网页回调契约由 `PluginDiscoveryFormDialogComponent`、`PluginDialogSubmission`、
+`PluginDialogReply` 和 `PluginDialogApi` 定义。来源通过 `ctx.dialog` 判断宿主支持，带登录态的请求声明
+`sensitive: true`。表单数据不进入搜索、发现导航、持久化或诊断。
+
 页面回调 `withPage` 的句柄只在回调内有效。兼容旧宿主的来源通过方法存在性判断选择原有路径，
 不得在新接口抛错后重新执行旧路径。`browser.session.fetch` 由宿主管理 HTTPS 会话，无页面导航。
 `network: "source"` 仅供 `withPage` 的隐藏匿名阅读任务使用。Android 跟随显式来源 HTTP 网络配置，

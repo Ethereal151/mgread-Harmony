@@ -58,6 +58,18 @@ final class OhosBrowserSessionHost implements BrowserSessionHost {
     }
     if (!_jobs.add(jobId))
       throw const OhosBrowserSessionException('overloaded');
+    final pluginId = raw['pluginId'];
+    final operation = raw['operation'];
+    // Account pages and account-scoped web dialogs require isolated persistent
+    // profiles. ArkWeb only exposes global normal/incognito stores, so never
+    // fall back to shared cookies or clear shared storage on account close.
+    if (pluginId is String && pluginId.startsWith('mgaccount_')) {
+      _jobs.remove(jobId);
+      if (operation == 'page.close' || operation == 'page.release') {
+        return <String, Object?>{};
+      }
+      throw const OhosBrowserSessionException('unsupported');
+    }
     try {
       final value = await _channel.invokeMethod<Object?>(
         'request',
