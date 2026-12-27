@@ -98,10 +98,16 @@ void main() {
       );
       final inbox = Directory('${root.path}${Platform.pathSeparator}inbox');
       await inbox.create(recursive: true);
-      final artifact = File(
-        '${root.path}${Platform.pathSeparator}source.mgplugin.js',
+      const artifact = PluginTransferArtifact(
+        bytes: 3,
+        checksum: '55bc801d',
+        format: PluginArtifactFormat.singleFile,
+        pluginId: 'org.test.ohos',
+        version: '2.0.0',
+        provenance: PluginArtifactProvenance.installed,
+        developmentFingerprint: null,
+        developmentRevision: null,
       );
-      await artifact.writeAsString('test artifact');
       addTearDown(() async {
         if (await root.exists()) await root.delete(recursive: true);
       });
@@ -113,6 +119,29 @@ void main() {
           .setMockMethodCallHandler(channel, (call) async {
             switch (call.method) {
               case 'invoke':
+                final method = (call.arguments as Map)['method'];
+                if (method == 'plugins.transfer.plan.v2') {
+                  return jsonEncode({
+                    'ok': true,
+                    'result': [
+                      {
+                        'id': artifact.pluginId,
+                        'version': artifact.version,
+                        'action': 'upgrade',
+                        'receiverVersion': '1.0.0',
+                      },
+                    ],
+                  });
+                }
+                if (method == 'plugins.transfer.verify.v2') {
+                  return jsonEncode({
+                    'ok': true,
+                    'result': {'verified': true},
+                  });
+                }
+                if (method == 'plugins.list.v1') {
+                  return jsonEncode({'ok': true, 'result': []});
+                }
                 if (!invokeStarted.isCompleted) {
                   invokeStarted.complete();
                   await releaseInvoke.future;
@@ -140,7 +169,9 @@ void main() {
 
       final inFlight = runtime.invoke(const RuntimePingInvocation());
       await invokeStarted.future;
-      final importing = runtime.importLocalPluginForTesting(artifact.path);
+      final importing = runtime.importPluginArtifacts([
+        (artifact: artifact, bytes: Stream.value([1, 2, 3])),
+      ]);
       await Future<void>.delayed(Duration.zero);
       expect(restartCalled, isFalse);
 
