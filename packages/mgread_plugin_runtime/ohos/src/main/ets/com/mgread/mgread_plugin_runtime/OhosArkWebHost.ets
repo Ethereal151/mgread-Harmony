@@ -140,6 +140,11 @@ export default class OhosArkWebHost implements MethodCallHandler {
         this.cancel(call.args as Map<string, Any> | null)
         result.success(null)
         break
+      case 'dismiss':
+        this.dismiss(call.args as Map<string, Any> | null)
+          .then((): void => result.success(null))
+          .catch((error: Object): void => result.error(this.errorCode(error), this.errorMessage(error), null))
+        break
       case 'configureProxy':
         this.configureProxy(call.args as Map<string, Any> | null, result)
         break
@@ -150,6 +155,19 @@ export default class OhosArkWebHost implements MethodCallHandler {
       default:
         result.notImplemented()
         break
+    }
+  }
+
+  private async dismiss(args: Map<string, Any> | null): Promise<void> {
+    const pluginId = args?.get('pluginId')
+    if (typeof pluginId !== 'string') return
+    const page = this.sessions.get(pluginId)
+    if (page === undefined || !page.visible) return
+    await page.setVisible(false)
+    if (isAccountPluginId(pluginId)) {
+      await this.accountStore.runExclusive(async (): Promise<void> => {
+        await this.accountStore.persist(pluginId)
+      })
     }
   }
 

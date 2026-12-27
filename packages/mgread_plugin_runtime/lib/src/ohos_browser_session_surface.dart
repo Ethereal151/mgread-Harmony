@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 /// Keeps native ArkWeb pages alive for Runtime browser.session.v1 requests.
@@ -108,12 +108,45 @@ final class _OhosBrowserSessionSurfaceState
         ),
       ),
     );
-    if (visible) return Positioned.fill(child: view);
+    // Keep the same widget hierarchy when visibility changes so the native
+    // controller survives hiding and showing the session.
+    return Positioned(
+      left: 0,
+      top: 0,
+      right: visible ? 0 : null,
+      bottom: visible ? 0 : null,
+      width: visible ? null : 1,
+      height: visible ? null : 1,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          view,
+          if (visible)
+            Positioned(
+              top: 0,
+              right: 0,
+              child: SafeArea(
+                child: IconButton.filledTonal(
+                  tooltip: '关闭网页',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => unawaited(_dismiss(pluginId)),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
-    // A hidden platform view must stay mounted for the browser session, but a
-    // full-screen transparent ArkWeb surface still participates in OHOS
-    // composition and can make Flutter reject later SurfaceFrames. Keep its
-    // native state alive in a tiny footprint until it is shown.
-    return Positioned(left: 0, top: 0, width: 1, height: 1, child: view);
+  Future<void> _dismiss(String pluginId) async {
+    try {
+      await const MethodChannel(
+        'mgread_plugin_runtime/ohos_browser_session',
+      ).invokeMethod<void>('dismiss', <String, Object?>{'pluginId': pluginId});
+    } on MissingPluginException {
+      // The native host may already have been disposed.
+    } on PlatformException {
+      // Visibility remains owned by the native host.
+    }
   }
 }

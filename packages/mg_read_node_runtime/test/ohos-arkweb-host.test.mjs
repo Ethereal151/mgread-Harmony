@@ -22,6 +22,11 @@ const api = {};
 compileFunction(compiled.outputText, ["exports", "require"])(api, name => {
   if (name === "@ohos/flutter_ohos") return { PlatformView: class {}, PlatformViewFactory: class {} };
   if (name === "@ohos.web.webview") return { default: { WebviewController: class {} } };
+  if (name === "./OhosArkWebAccountStore") return {
+    default: class {},
+    isAccountPluginId: id => id.startsWith("mgaccount_"),
+    isValidAccountId: id => /^mgaccount_[0-9a-f]{32}$/.test(id),
+  };
   throw new Error("Unexpected native dependency: " + name);
 });
 
@@ -37,6 +42,20 @@ function fixture() {
   }
   return { host, page, send, events };
 }
+
+test("user dismissal hides the page without disposing its session", async () => {
+  const { host, page, send, events } = fixture();
+  page.markReady();
+  await send("page.open", { visible: true });
+  await new Promise((resolve, reject) => host.onMethodCall(
+    { method: "dismiss", args: new Map([["pluginId", "books"]]) },
+    { success: resolve, error: reject },
+  ));
+  assert.equal(page.visible, false);
+  assert.equal(events.at(-1).get("visible"), false);
+  await send("page.show");
+  assert.equal(page.visible, true);
+});
 
 test("release, stale close and unsupported input never mount or change an ArkWeb page", async () => {
   const { page, send, events } = fixture();
