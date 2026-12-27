@@ -159,8 +159,8 @@ export default class OhosArkWebHost implements MethodCallHandler {
   }
 
   private async dismiss(args: Map<string, Any> | null): Promise<void> {
-    const pluginId = args?.get('pluginId')
-    if (typeof pluginId !== 'string') return
+    if (args === null) return
+    const pluginId: string = this.stringValue(args, 'pluginId')
     const page = this.sessions.get(pluginId)
     if (page === undefined || !page.visible) return
     await page.setVisible(false)
