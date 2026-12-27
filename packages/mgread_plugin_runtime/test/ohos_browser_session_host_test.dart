@@ -113,7 +113,7 @@ void main() {
   });
 
   test(
-    'rejects account-scoped ArkWeb sessions without touching the channel',
+    'forwards account-scoped ArkWeb sessions to the isolated native host',
     () async {
       const channel = MethodChannel('mgread_plugin_runtime/ohos_browser_session');
       final calls = <MethodCall>[];
@@ -129,9 +129,55 @@ void main() {
       const accountId = 'mgaccount_0123456789abcdef0123456789abcdef';
       final deadline = DateTime.now().millisecondsSinceEpoch + 5000;
 
+      expect(
+        await host.request(
+          jobId: 'account-open',
+          deadlineUnixMs: deadline,
+          raw: const <String, Object?>{
+            'pluginId': accountId,
+            'operation': 'page.open',
+          },
+        ),
+        isEmpty,
+      );
+      expect(
+        await host.request(
+          jobId: 'account-close',
+          deadlineUnixMs: deadline,
+          raw: const <String, Object?>{
+            'pluginId': accountId,
+            'operation': 'page.close',
+            'clearAccount': true,
+          },
+        ),
+        isEmpty,
+      );
+      expect(calls.length, 2);
+      expect(calls.first.method, 'request');
+      expect((calls.first.arguments as Map)['pluginId'], accountId);
+      expect((calls.last.arguments as Map)['clearAccount'], isTrue);
+      await host.dispose();
+    },
+  );
+
+  test(
+    'maps native unsupported on account sessions without fallback',
+    () async {
+      const channel = MethodChannel('mgread_plugin_runtime/ohos_browser_session');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'unsupported');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final host = OhosBrowserSessionHost(channel: channel);
+      const accountId = 'mgaccount_0123456789abcdef0123456789abcdef';
+      final deadline = DateTime.now().millisecondsSinceEpoch + 5000;
+
       await expectLater(
         host.request(
-          jobId: 'account-open',
+          jobId: 'account-open-unsupported',
           deadlineUnixMs: deadline,
           raw: const <String, Object?>{
             'pluginId': accountId,
@@ -146,30 +192,6 @@ void main() {
           ),
         ),
       );
-      expect(
-        await host.request(
-          jobId: 'account-close',
-          deadlineUnixMs: deadline,
-          raw: const <String, Object?>{
-            'pluginId': accountId,
-            'operation': 'page.close',
-            'clearAccount': true,
-          },
-        ),
-        isEmpty,
-      );
-      expect(
-        await host.request(
-          jobId: 'account-release',
-          deadlineUnixMs: deadline,
-          raw: const <String, Object?>{
-            'pluginId': accountId,
-            'operation': 'page.release',
-          },
-        ),
-        isEmpty,
-      );
-      expect(calls, isEmpty);
       await host.dispose();
     },
   );

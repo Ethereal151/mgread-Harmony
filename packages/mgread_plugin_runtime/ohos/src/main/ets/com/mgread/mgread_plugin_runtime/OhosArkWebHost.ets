@@ -13,6 +13,7 @@ import {
 import { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/PlatformView'
 import common from '@ohos.app.ability.common'
 import webview from '@ohos.web.webview'
+import OhosArkWebAccountStore, { isAccountPluginId, isValidAccountId } from './OhosArkWebAccountStore'
 
 const VIEW_TYPE = 'mgread_ohos_arkweb'
 const MAX_WAIT_MS = 120_000
@@ -76,9 +77,9 @@ export class OhosArkWebSessionStreamHandler implements StreamHandler {
  *
  * The Node Runtime never receives a WebView object, cookie, profile or window
  * handle. Flutter only receives the bounded result maps defined by the
- * browser-session contract. The supported ArkWeb API exposes global normal
- * and incognito stores rather than named persistent profiles, so the Dart
- * capability probe deliberately reports profile isolation as unavailable.
+ * browser-session contract. Account pages (mgaccount_*) always mount with
+ * incognitoMode=true and persist their cookies per account ID through
+ * OhosArkWebAccountStore so they never share or mutate the normal cookie jar.
  */
 export default class OhosArkWebHost implements MethodCallHandler {
   private readonly sessions = new Map<string, OhosArkWebPlatformView>()
@@ -87,6 +88,20 @@ export default class OhosArkWebHost implements MethodCallHandler {
   private readonly cancelled = new Set<string>()
   private readonly activeJobs = new Map<string, OhosArkWebPlatformView>()
   private readonly stream = new OhosArkWebSessionStreamHandler()
+  private readonly accountStore = new OhosArkWebAccountStore()
+
+  setStorageDirectory(filesDir: string): void {
+    this.accountStore.setStorageDirectory(filesDir)
+  }
+
+  persistAccountIfActive(pluginId: string): void {
+    if (!isAccountPluginId(pluginId) || !this.accountStore.isConfigured()) return
+    this.accountStore.runExclusive(async (): Promise<void> => {
+      await this.accountStore.persist(pluginId)
+    }).catch((): void => {
+      // Best-effort checkpoint; explicit page operations re-save and surface errors.
+    })
+  }
 
   getStreamHandler(): OhosArkWebSessionStreamHandler {
     return this.stream
@@ -200,11 +215,27 @@ export default class OhosArkWebHost implements MethodCallHandler {
     // The Node scheduler owns the lease. A late release must not create,
     // hide or close the next user's page. OHOS has no native headless input.
     if (operation === 'page.release') return {}
-    if (operation === 'page.close' && !this.sessions.has(pluginId)) return {}
-    // Account pages and account-scoped web dialogs require isolated persistent
-    // profiles. ArkWeb only exposes global normal/incognito stores, so never
-    // fall back to shared cookies.
-    if (pluginId.startsWith('mgaccount_')) {
+    const isAccount = isAccountPluginId(pluginId)
+    if (isAccount && !isValidAccountId(pluginId)) {
+      throw new OhosArkWebError('plugin_execution_failed')
+    }
+    if (operation === 'page.close') {
+      const clearAccount = this.booleanValue(raw, 'clearAccount')
+      if (isAccount) {
+        await this.accountStore.runExclusive(async (): Promise<void> => {
+          if (clearAccount) {
+            this.accountStore.clear(pluginId)
+          } else {
+            await this.accountStore.persist(pluginId)
+          }
+          const existing = this.sessions.get(pluginId)
+          if (existing !== undefined) await existing.close()
+        })
+        return {}
+      }
+      if (!this.sessions.has(pluginId)) return {}
+    }
+    if (isAccount && !this.accountStore.isConfigured()) {
       throw new OhosArkWebError('unsupported')
     }
     if (operation === 'page.open' && this.stringValue(raw, 'input') === 'headless') {
@@ -216,28 +247,53 @@ export default class OhosArkWebHost implements MethodCallHandler {
       this.pendingJobs.add(jobId)
     }
     try {
-      const page = await this.pageFor(pluginId, pluginName, jobId, deadline)
-      const run = async (): Promise<Any> => {
-        // Recheck after both mounting and queueing. A foreground page can
-        // become visible while a download waits for the previous operation.
-        this.ensureNotCancelled(jobId, deadline)
-        if (this.sessions.get(pluginId) !== page) throw new OhosArkWebError('cancelled')
-        if (page.visible && this.booleanValue(raw, 'background')) {
-          throw new OhosArkWebError('interaction_required')
+      const execute = async (): Promise<Any> => {
+        const page = await this.pageFor(pluginId, pluginName, jobId, deadline)
+        if (isAccount) {
+          if (!page.incognitoMode) throw new OhosArkWebError('unsupported')
+          const activeAccountId = this.accountStore.getActiveAccountId()
+          const otherVisible = activeAccountId.length > 0 &&
+            activeAccountId !== pluginId &&
+            this.sessions.get(activeAccountId)?.visible === true
+          const activated = await this.accountStore.activate(pluginId, !otherVisible)
+          if (!activated) throw new OhosArkWebError('interaction_required')
         }
-        if (operation === 'debug') {
-          await page.setVisible(true)
-          return {version: 1, accepted: true, action: this.stringValue(raw, 'action')}
+        const run = async (): Promise<Any> => {
+          // Recheck after both mounting and queueing. A foreground page can
+          // become visible while a download waits for the previous operation.
+          this.ensureNotCancelled(jobId, deadline)
+          if (this.sessions.get(pluginId) !== page) throw new OhosArkWebError('cancelled')
+          if (page.visible && this.booleanValue(raw, 'background')) {
+            throw new OhosArkWebError('interaction_required')
+          }
+          if (operation === 'debug') {
+            await page.setVisible(true)
+            return {version: 1, accepted: true, action: this.stringValue(raw, 'action')}
+          }
+          if (jobId.length > 0 && (operation === 'page.navigate' || operation === 'request')) {
+            this.activeJobs.set(jobId, page)
+          }
+          let result: Any
+          if (operation.startsWith('page.')) result = await this.pageOperation(page, raw, jobId, deadline)
+          else if (operation === 'interaction') result = await this.interaction(page, raw, jobId, deadline)
+          else result = await this.legacyRequest(page, raw, jobId, deadline)
+          if (isAccount && (
+            operation === 'page.navigate' ||
+            operation === 'page.fetch' ||
+            operation === 'page.evaluate' ||
+            operation === 'page.hide' ||
+            operation === 'request'
+          )) {
+            await this.accountStore.persist(pluginId)
+          }
+          return result
         }
-        if (jobId.length > 0 && (operation === 'page.navigate' || operation === 'request')) {
-          this.activeJobs.set(jobId, page)
-        }
-        if (operation.startsWith('page.')) return await this.pageOperation(page, raw, jobId, deadline)
-        if (operation === 'interaction') return await this.interaction(page, raw, jobId, deadline)
-        return await this.legacyRequest(page, raw, jobId, deadline)
+        return isPageControlOperation(operation) || operation === 'debug'
+          ? await run() : await page.runExclusive(run)
       }
-      const response: Any = isPageControlOperation(operation) || operation === 'debug'
-        ? await run() : await page.runExclusive(run)
+      const response: Any = isAccount
+        ? await this.accountStore.runExclusive(execute)
+        : await execute()
       this.ensureNotCancelled(jobId, deadline)
       return response
     } catch (error) {
@@ -508,6 +564,14 @@ export default class OhosArkWebHost implements MethodCallHandler {
   }
 
   dispose(): void {
+    const activeAccount = this.accountStore.getActiveAccountId()
+    if (activeAccount.length > 0) {
+      this.accountStore.runExclusive(async (): Promise<void> => {
+        await this.accountStore.persist(activeAccount)
+      }).catch((): void => {
+        // Disposal is best effort when the WebEngine is tearing down.
+      })
+    }
     this.pendingJobs.clear()
     this.cancelled.clear()
     this.pendingPluginIds.length = 0
@@ -637,6 +701,7 @@ class OhosArkWebPlatformViewFactory extends PlatformViewFactory {
 
 export class OhosArkWebPlatformView extends PlatformView {
   readonly controller: webview.WebviewController
+  readonly incognitoMode: boolean
   visible = false
   private disposed = false
   pluginId: string
@@ -652,12 +717,14 @@ export class OhosArkWebPlatformView extends PlatformView {
   constructor(pluginId: string, host: OhosArkWebHost) {
     super()
     this.controller = new webview.WebviewController()
+    this.incognitoMode = isAccountPluginId(pluginId)
     this.pluginId = pluginId
     this.host = host
   }
 
   bindPluginId(pluginId: string): void {
     if (this.pluginId.length > 0 || pluginId.length === 0) return
+    if (this.incognitoMode !== isAccountPluginId(pluginId)) return
     this.pluginId = pluginId
     if (this.ready) this.host.attach(pluginId, this)
   }
@@ -694,6 +761,9 @@ export class OhosArkWebPlatformView extends PlatformView {
       this.pageEndUrl = endedUrl
     } catch (_) {
       this.pageEndUrl = ''
+    }
+    if (this.incognitoMode) {
+      this.host.persistAccountIfActive(this.pluginId)
     }
   }
 
@@ -993,7 +1063,11 @@ export class OhosArkWebPlatformView extends PlatformView {
 
 @Builder
 function buildOhosArkWeb(params: Params): void {
-  Web({src: 'about:blank', controller: (params.platformView as OhosArkWebPlatformView).controller})
+  Web({
+    src: 'about:blank',
+    controller: (params.platformView as OhosArkWebPlatformView).controller,
+    incognitoMode: (params.platformView as OhosArkWebPlatformView).incognitoMode,
+  })
     .width('100%')
     .height('100%')
     .javaScriptAccess(true)

@@ -61,6 +61,7 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
 
   onAttachedToAbility(binding: AbilityPluginBinding): void {
     this.context = binding.getAbility().context as common.UIAbilityContext
+    this.browserHost?.setStorageDirectory(this.context.filesDir)
   }
 
   onDetachedFromAbility(): void {
