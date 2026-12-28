@@ -23,6 +23,18 @@
   `update-*` 提升为 `batch-*`。运行 `test/ohos_plugin_batch_test.dart` 和 Node 包的
   `test/ohos-runtime-startup.test.mjs` 验证两个边界。下文 Android、Windows 专项集成测试路径以
   上游 `lingy-Mg/mg_read@6d597556` 为准，鸿蒙分支只同步了相关 package 内的测试。
+- 表单账号的前台间隔由 `PluginAccountResult.foregroundInterval` 传给应用，生命周期由当前来源的
+  `SourceAccountController` 管理。零字段按钮和开关沿用 `SourceDialogInvocation`，表单必须由用户操作。
+  对应行为测试见主应用 `test/features/source_account/source_account_test.dart`。
+
+- Android 表单验证由非导出的 `AndroidVerificationActivity` 在 `:mgread_verification` 进程中显示。
+  先确认进程与独立 WebView 目录，再初始化控件。只接受 Runtime 生成的一次性回环地址。进程间消息只控制窗口生命周期。
+  不把网站账号降级到单用户资料。回归见 `AndroidBrowserSessionContractTest` 和
+  `integration_test/android_source_dialog_test.dart`，后者使用隔离后缀 `xmverify` 与 `MGREAD_TEST_DIRECT_IMPORTS=true`。
+
+- `SourceContentInvocation.playbackSession` 仅用于前台播放器发起的音频会话。带计量确认信息的资源仅限
+  会话级音频。宿主使用 `SourceAudioUsageInvocation` 发送累计毫秒，禁止将临时会话标识持久化。
+  表单成功切换身份可返回 `PluginDialogReply.accountChanged`。直接回归见 `test/discovery_search_input_test.dart`。
 
 - `PluginInvocationCancellation` 在 JS 内容调用上携带浏览器排队优先级，提级只调整等待顺序。
   平台在 `page.open` 与匹配的 `page.release` 之间保留页面，过期可回收。可见或调试固定的页面拒绝后台操作。

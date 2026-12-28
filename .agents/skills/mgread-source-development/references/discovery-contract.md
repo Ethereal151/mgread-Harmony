@@ -18,14 +18,19 @@
 - 容器：`tabs`、`section`、`group`、`text`、`divider`。
 - 输入：`searchInput` 提供必填有界 `label/placeholder/submitLabel`；宿主在内容区收集文本，仅提交时调用
   当前来源 `source.search.v1`，就地显示结果并复用详情入口。来源负责链接/BV/关键词解析；不得在宿主硬编码站点入口。
-- 接入“我的”时，来源自管会话声明 `mgread.account: {version: 1, mode: "form"}`，不声明 loginUrl 或 reads。
-  导出 `account.getState/getPage`。getState 返回状态和一个登录或退出表单，已登录可附 profileCard。
-  可声明 `navigation.bottom`，私人页面使用 `visibleWhen: "signedIn"`。状态查询不能打开验证页。
+- 接入「我的」时按[当前源账号](source-account.md)选择网页登录或来源自管表单。`getState().entries` 与
+  `navigation.bottom` 独立声明，相同 `target` 共用账号页。`active` 允许先显示登录引导，`signedIn` 仅登录后显示。
+  来源自管账号在状态中保留一个登录或退出表单，状态查询不能打开验证页。
 - 通用弹窗使用 `formDialog`，仅在有 `ctx.dialog` 时声明。字段为 `id/label/title/description/fields/requestLabel/submitLabel`。
-  最多 8 个字段，每个用 `id/label/kind/maxLength` 指定，支持 `text/phone/code/password`，长度 1 到 1024。
+  最多 8 个字段，每个用 `id/label/kind/maxLength` 指定，支持 `text/phone/code/password`，通常长度 1 到 1024。
+  仅一个 `password` 字段且 `requestLabel: null` 时可用 `ctx.dialog.maxPasswordLength ?? 1024`，新宿主上限 16384。
   空字段表用于确认，`requestLabel: null` 隐藏附加动作。来源在 `discover({dialog})` 中单独处理
   `{id,action,values}`，request 仅收到第一个字段，submit 收到全部，cancel 收到空对象。返回空 document 和同级
   `dialogReply: {state,message,retryAfterSeconds}`，stay 保留弹窗，error 就地提示，done 关闭并刷新。
+  只有成功改变当前账号时在 done 回复中加 `accountChanged: true`，让宿主停止同源旧音频会话。
+  空字段动作可设置 `toggleValue: boolean` 展示当前开关值，点按后默认仍需确认。
+  查询余额等无需确认的动作可设置 `direct: true`，仅用户点击时提交，返回 done 或 error。
+  领取、开启自动操作等需要确认的动作保留弹窗，旧宿主会沿用确认按钮。将动作绑定到当前身份，切换账号后拒绝过期操作。
 - 请求或提交中可调用 `await ctx.dialog.openWebView({title,html,timeoutMs})` 加载来源自带 HTML（最多 256 KiB）。
   页面通过 `window.mgreadDialog.complete(object)` 回传最多 32 KiB 的 JSON 对象，`cancel()` 返回 null，`fail()` 抛错。
   如有 CSP 需允许 `connect-src 'self'`。默认等待 120 秒，上限 180 秒且不超过外层调用期限。关闭或取消会回收窗口。

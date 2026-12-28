@@ -40,7 +40,7 @@ test("OHOS promotes complete updates before initialization and isolates broken o
   const host = {
     runtimeVersion: () => "26.10.0",
     setProgressCallback() {},
-    initialize(root, data, path) { events.push(["initialize", path]); },
+    async initializeAsync(root, data, path) { events.push(["initialize", path]); },
   };
   compileFunction(compiled.outputText, ["exports", "require", "console"])(api, name => {
     if (name === "@ohos.file.fs") return {default: fs};
@@ -51,9 +51,9 @@ test("OHOS promotes complete updates before initialization and isolates broken o
   const plugin = new api.default();
   plugin.context = {filesDir: "/files"};
   plugin.assets = {getAssetFilePathBySubpath: path => path};
-  plugin.copyRuntimeAssets = () => {};
-  plugin.startRuntime();
-  plugin.startRuntime();
+  plugin.prepareRuntimeAssets = async () => {};
+  await plugin.startRuntime();
+  await plugin.startRuntime();
   assert.deepEqual(events, [
     ["stat", inbox + "/update-" + id("b")], ["warning"],
     ["stat", inbox + "/update-" + id("d")],

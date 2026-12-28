@@ -1,11 +1,11 @@
-/** 一次激活只持有一个账号。仅在首次使用时读盘，切换和撤销使在途的旧请求失效。 */
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+/** 短信、用户主动提交的 Cookie 与已保存账号共用校验及原子切换流程。 */
+import { MemberStore, uid } from './member-store.mjs';
+import { UsageLedger } from './usage-ledger.mjs';
+import { ListeningRewards } from './listening-rewards.mjs';
 import type {
   MgReadPluginContext, PluginJsonObject, PluginDialogReply, PluginDialogSubmission, PluginDiscoveryFormDialogComponent,
 } from '@mgread/source-api';
-import { Account, type Captcha, type Credentials } from './account.mjs';
+import { Account, LoginError, SessionExpired, type Captcha, type Credentials } from './account.mjs';
 import { SmsCooldown, validCredentials } from './auth-policy.mjs';
 import { captchaHtml } from './captcha.mjs';
 
@@ -19,69 +19,106 @@ const login: PluginDiscoveryFormDialogComponent = {
 };
 const logout: PluginDiscoveryFormDialogComponent = {
   type:'formDialog', id:'member-logout', label:'退出登录', title:'退出喜马拉雅',
-  description:'清除本机的登录凭据，之后只能收听公开单集。', fields:[], requestLabel:null, submitLabel:'退出登录',
+  description:'删除本机当前账号的登录凭据。其他已保存账号会保留。', fields:[], requestLabel:null, submitLabel:'退出登录',
 };
 
+const cookieLogin: PluginDiscoveryFormDialogComponent = {
+  type:'formDialog',id:'member-cookie',label:'Cookie 登录',title:'用喜马拉雅 Cookie 登录',
+  description:'仅粘贴本人账号的 1&_token 和 1&_device 两项，用分号分隔。校验成功后在本机保存账号和设备信息，原始 Cookie 不保存。',
+  fields:[{id:'cookie',kind:'password',label:'账号 Cookie',maxLength:1024}],requestLabel:null,submitLabel:'验证并登录',
+};
+
+function cookieCredentials(value: string): Credentials {
+  const tokens = [...value.matchAll(/(?:^|[;\s])1&_token=([^;\s]+)/g)];
+  const devices = [...value.matchAll(/(?:^|[;\s])1&_device=android&([^&;\s]+)&/g)];
+  const token = tokens[0]?.[1], device = devices[0]?.[1];
+  if (tokens.length!==1 || devices.length!==1 || !token || !device || !validCredentials(token,device)) {
+    throw new LoginError('请检查 Cookie 中的账号和设备信息，且只粘贴一个账号。');
+  }
+  return {token,device};
+}
+
+function confirm(id:string,label:string,description:string,submitLabel:string) {
+  return {type:'formDialog',id,label,title:label,description,fields:[],requestLabel:null,submitLabel};
+}
+
+const retry = confirm('member-retry','重新读取账号','本机账号暂时无法读取，已保留登录记录。请稍后重试。','重试');
+
 export class Member {
-  #session: Credentials | undefined;
-  #restoring?: Promise<void>;
+  #store: MemberStore;
   #challenge: Account | undefined;
+  #revision = 0;
   #cooldown = new SmsCooldown();
   #busy = false;
-  #expired = false;
-  #readError = false;
-  #writing = Promise.resolve();
-  constructor(readonly ctx: MgReadPluginContext) {}
+  readonly usage: UsageLedger;
+  readonly rewards: ListeningRewards;
+  constructor(readonly ctx: MgReadPluginContext) {
+    this.#store = new MemberStore(ctx.dataDir);
+    this.usage = new UsageLedger(ctx,c=>this.matches(c));
+    this.rewards = new ListeningRewards(ctx,this.usage);
+  }
 
-  get file() { return join(this.ctx.dataDir, 'member.json'); }
+  async foreground(signal:AbortSignal) {
+    const current=await this.current();
+    if(!current || !this.ctx.dialog?.accountForeground || this.#busy || signal.aborted) return;
+    await this.rewards.foreground([current,...this.#store.saved],c=>
+      this.matches(current) && (c===current || this.#store.saved.some(saved=>saved===c)),signal);
+  }
 
-  async #restore() {
-    try {
-      const stored = JSON.parse(await readFile(this.file, 'utf8'));
-      if (typeof stored?.token !== 'string' || typeof stored?.device !== 'string' ||
-          !validCredentials(stored.token, stored.device)) throw new Error();
-      this.#session = Object.freeze({token:stored.token,device:stored.device});
-    } catch (error) {
-      this.#readError = (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+  async current() { return this.ctx.dialog ? this.#store.current() : undefined; }
+  get retryForm() { return this.#store.unavailable ? retry : undefined; }
+  matches(c: Credentials | undefined) { return this.#store.matches(c); }
+  private cookieForm() {
+    return {...cookieLogin,fields:cookieLogin.fields.map(field=>({...field,maxLength:this.ctx.dialog?.maxPasswordLength ?? 1024}))};
+  }
+  async expire(c: Credentials) {
+    if (!this.matches(c)) return;
+    this.usage.discardOffer();
+    await this.#store.logout(c,true).catch(()=>{ this.#store.readError = true; });
+  }
+
+  async management(): Promise<PluginJsonObject[]> {
+    if (!this.ctx.dialog) return [];
+    const current = await this.current();
+    if (this.retryForm) return [this.retryForm];
+    if (this.#store.readError) return [confirm('member-reset','清理损坏的账号记录',
+      '清理后将删除本机保存的全部喜马拉雅登录凭据。请先确认文件无法恢复。','删除记录')];
+    const items: PluginJsonObject[] = [current ? {...login,label:'添加账号'} : login,this.cookieForm()];
+    for (const [i,account] of this.#store.saved.entries()) {
+      const name = '账号 ' + (i+1) + ' · 尾号 ' + uid(account).slice(-4);
+      items.push(confirm('member-switch-'+account.ref,'切换到'+name,'验证成功后切换。当前账号的登录信息会保留。','切换'),
+        confirm('member-remove-'+account.ref,'移除'+name,'仅删除该账号在本机的登录信息。','移除'));
     }
+    return items;
   }
 
-  async current() {
-    if (!this.ctx.dialog) return undefined;
-    await (this.#restoring ??= this.#restore());
-    return this.#session;
-  }
-
-  matches(session: Credentials | undefined) { return this.#session === session; }
-
-  #write(work:()=>Promise<void>) {
-    const task = this.#writing.then(work);
-    this.#writing = task.catch(()=>{});
-    return task;
-  }
-
-  async expire(session: Credentials) {
-    if (!this.matches(session)) return;
-    this.#expired = true;
-    this.#session = undefined;
-    await this.#write(async()=>{
-      if (!this.#session) await rm(this.file,{force:true});
-    }).catch(()=>{ this.#readError = true; });
+  async discovery(): Promise<PluginJsonObject[]> {
+    if (!this.ctx.dialog) return [];
+    const components = await this.components();
+    if (this.retryForm) return components;
+    if (!this.#store.readError) components.push(this.cookieForm());
+    if (await this.current() || this.#store.saved.length || this.#store.readError) {
+      components.push({type:'categoryCollection',id:'account-management',layout:'chips',
+        categories:[{id:'accounts',title:'账号管理',target:'member-accounts',icon:'star',count:null,url:null}]});
+    }
+    return components;
   }
 
   async components(): Promise<PluginJsonObject[]> {
     if (!this.ctx.dialog) return [];
     const c = await this.current();
+    if (this.retryForm) return [this.retryForm];
     if (c) return [{
       type:'profileCard', id:'member', name:'喜马拉雅账号 · 尾号 ' + c.token.split('&')[0]!.slice(-4),
       badge:'已登录', avatarUrl:null, subtitle:'会员及已购内容以每集实际授权为准。', details:[],
     }, logout];
-    const message = this.#readError ? '本机登录凭据无法读取，请重新登录。' :
-      this.#expired ? '登录已失效，请重新登录。' : '';
+    const message = this.#store.readError ? '本机登录凭据无法读取，请重新登录。' :
+      this.#store.expired ? '登录已失效，请重新登录。' : '';
     return message ? [{ type:'text', id:'member-notice', text:message }, login] : [login];
   }
 
   cancel() {
+    this.#revision++;
     this.#challenge?.cancel();
     this.#challenge = undefined;
   }
@@ -97,16 +134,57 @@ export class Member {
     if (this.#busy) return reply('error','请等待上次操作结束。');
     this.#busy = true;
     try {
+      const revision = this.#revision;
       const current = await this.current();
-      if (id === logout.id && action === 'submit') {
-        this.cancel();
-        await this.#write(async()=>{ await rm(this.file,{force:true}); this.#session = undefined; });
-        this.#expired = this.#readError = false;
-        return reply('done','已退出喜马拉雅');
+      if (revision !== this.#revision) return reply('done','已取消');
+      if (!this.ctx.dialog) return reply('error','请更新应用后重试。');
+      if (this.retryForm) return reply('error',this.retryForm.description);
+      if (id === retry.id && action === 'submit') return reply('done','已重新读取本机账号。');
+      if (id !== login.id) {
+        if (action !== 'submit') return reply('error','操作无效。');
+        if (id.startsWith('listen-')) {
+          if (!current) return reply('error','请先登录。');
+          try {
+            const message=await this.rewards.submit(id,current,()=>revision===this.#revision && this.matches(current));
+            return reply('done',message);
+          } catch(error) {
+            if (error instanceof LoginError) return reply('error',error.message);
+            if (error instanceof SessionExpired) {
+              await this.expire(current);
+              return reply('error',error.message);
+            }
+            if (await this.rewards.paused(current)) return reply('error','领取已暂停，请先在官方 App 核对余额，刷新后可恢复领取。');
+            return reply('error','听时操作未完成，请先核对余额和扣时记录。');
+          }
+        }
+        this.#challenge?.cancel();
+        this.#challenge = undefined;
+        if (id === 'member-reset') {
+          await this.#store.clearDamaged();
+          return reply('done','已清理账号记录');
+        }
+        if (id === logout.id) {
+          if (current) await this.#store.logout(current);
+          this.usage.discardOffer();
+          return {...reply('done','已退出喜马拉雅'),accountChanged:true};
+        }
+        const saved = this.#store.saved.find(a=>id==='member-switch-'+a.ref || id==='member-remove-'+a.ref);
+        if (saved && id.startsWith('member-remove-')) {
+          await this.#store.remove(saved.ref);
+          return reply('done','已移除保存的账号');
+        }
+        const c = id===cookieLogin.id ? cookieCredentials(values.cookie?.trim() ?? '') : saved;
+        if (!c) return reply('error','该账号不可用，请刷新列表。');
+        try { await new Account(this.ctx,this.#cooldown).quota(c); }
+        catch (error) {
+          return reply('error',error instanceof SessionExpired ? '账号授权已失效，请重新登录。' : '账号校验失败，请检查登录信息和网络。');
+        }
+        await this.#store.activate(c,()=>revision===this.#revision);
+        this.usage.discardOffer();
+        return {...reply('done',saved ? '已切换账号' : '已登录喜马拉雅'),accountChanged:true};
       }
-      if (id !== login.id || !this.ctx.dialog) return reply('error','请更新应用后重试。');
-      if (current) return reply('done','已登录喜马拉雅');
       const phone = values.phone?.trim() ?? '';
+      this.#challenge?.phoneChanged(phone);
       if (!/^\+?[0-9]{6,18}$/u.test(phone)) return reply('error','请检查手机号。');
       const pending = this.#challenge ??= new Account(this.ctx, this.#cooldown);
       if (action === 'request') {
@@ -123,22 +201,12 @@ export class Member {
       }
       if (action !== 'submit') return reply('error','操作无效。');
       const c = await pending.verify(values.code?.trim() ?? '',phone);
-      await this.#write(async()=>{
-        const tmp = this.file + '.' + randomUUID();
-        try {
-          await writeFile(tmp, JSON.stringify(c), {mode:0o600,flag:'wx'});
-          if (pending !== this.#challenge) throw new Error();
-          await rename(tmp,this.file);
-          if (pending !== this.#challenge) { await rm(this.file,{force:true}); throw new Error(); }
-          this.#session = Object.freeze(c);
-          this.#readError = this.#expired = false;
-        } finally { await rm(tmp,{force:true}).catch(()=>{}); }
-      });
+      await this.#store.activate(c,()=>pending===this.#challenge);
+      this.usage.discardOffer();
       this.cancel();
-      return reply('done','已登录喜马拉雅');
+      return {...reply('done','已登录喜马拉雅'),accountChanged:true};
     } catch (error) {
-      const safe = error instanceof Error && /^(?:请检查手机号和验证状态|发送失败|请为当前手机号发送验证码|验证码已过期，请重新发送|请输入 4 至 8 位验证码|验证码尝试次数已用完，请重新发送|(?:短信验证|快捷登录|账号校验)失败 · (?:服务拒绝请求（错误码 (?:-?\d{1,9}|未知)）|请求未完成))$/u.test(error.message);
-      return reply('error',safe ? error.message : '操作失败，请检查网络和本机存储后重试。',this.#cooldown.remaining(Date.now()));
+      return reply('error',error instanceof LoginError ? error.message : '操作失败，请检查网络和本机存储后重试。',this.#cooldown.remaining(Date.now()));
     } finally { this.#busy = false; }
   }
 }

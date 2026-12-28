@@ -21,7 +21,22 @@ const check = value=>validateDiscoverResult(source.id,source.displayName,value);
 test('dialog payloads validate independently from discovery navigation and ordinary input',()=>{
   const validate = form=>check({kind:'document',document:{components:[form]}});
   assert.deepEqual(validate(form).document.components[0],form);
+  const toggle={...form,requestLabel:null,fields:[],toggleValue:false};
+  assert.deepEqual(validate(toggle).document.components[0],toggle);
+  const direct={...toggle,toggleValue:true,direct:true};
+  assert.deepEqual(validate(direct).document.components[0],direct);
+  for(const bad of [{...toggle,toggleValue:1},{...toggle,direct:'yes'},{...form,direct:true},{...form,toggleValue:true}]) {
+    assert.throws(()=>validate(bad));
+  }
   assert.deepEqual(check(reply).dialogReply,reply.dialogReply);
+  const password={...form,requestLabel:null,fields:[{id:'secret',label:'凭据',kind:'password',maxLength:16384}]};
+  assert.deepEqual(validate(password).document.components[0],password);
+  assert.throws(()=>validate({...password,requestLabel:'不适用'}));
+  const submit=size=>parseDiscoverParams({...params,dialog:{id:'login',action:'submit',values:{secret:'x'.repeat(size)}}});
+  assert.equal(submit(16384).request.dialog.values.secret.length,16384);
+  assert.throws(()=>submit(16385));
+  assert.throws(()=>check({...reply,dialogReply:{...reply.dialogReply,accountChanged:true}}));
+  assert.equal(check({...reply,dialogReply:{...reply.dialogReply,state:'done',accountChanged:true}}).dialogReply.accountChanged,true);
   assert.ok(Object.isFrozen(parseDiscoverParams(params).request.dialog.values));
   for(const fields of [[],[...form.fields,...form.fields],[{...form.fields[0],maxLength:1025}],[{...form.fields[0],kind:'url'}]]) {
     assert.throws(()=>validate({...form,fields}));
@@ -61,6 +76,40 @@ test('visible dialog receives one bounded result only from its own origin, close
     else if (state==='cancel') assert.equal(await task,null);
     else await assert.rejects(task);
     assert.equal(calls.at(-1),'page.close');
+  }
+});
+
+test('Android verification uses one cancellable window and never opens an account profile', async () => {
+  for (const mode of ['done','dismiss','fail','timeout','cancel']) {
+    const caller = new AbortController();
+    const calls = [];
+    const provider = {async request(req) {
+      calls.push(req);
+      if (mode === 'dismiss') return {dismissed:true};
+      if (mode === 'fail') return {__mgreadBrowserSessionError:'unsupported'};
+      if (mode === 'timeout') return {__mgreadBrowserSessionError:'timeout'};
+      if (mode === 'cancel') caller.abort();
+      else {
+        const {origin} = new URL(req.dialogUrl);
+        const page = await fetch(req.dialogUrl);
+        assert.match(await page.text(),/mgreadDialog/);
+        await fetch(req.dialogUrl,{method:'POST',headers:{origin,'content-type':'application/json'},
+          body:JSON.stringify({state:'done',value:{answer:42}})});
+      }
+      if (!req.signal.aborted) await new Promise(resolve => req.signal.addEventListener('abort',resolve,{once:true}));
+      return {dismissed:true};
+    }};
+    const task = openWebDialog({title:'验证',html:'<!doctype html><p>验证</p>',timeoutMs:4000},source,provider,
+      {signal:caller.signal,deadlineUnixMs:String(Date.now()+10000)},'android');
+    if (mode === 'done') assert.deepEqual(await task,{answer:42});
+    else if (mode === 'dismiss') assert.equal(await task,null);
+    else await assert.rejects(task,{code:mode === 'fail' ? 'plugin_execution_failed' : 'timeout'});
+    assert.equal(calls.length,1);
+    assert.match(calls[0].pluginId,/^mgdialog_[a-f0-9]{32}$/);
+    assert.match(calls[0].dialogUrl,/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}$/);
+    assert.equal(calls[0].operation,'page.open');
+    assert.equal(calls[0].visible,true);
+    assert.equal(calls[0].signal.aborted,true);
   }
 });
 
