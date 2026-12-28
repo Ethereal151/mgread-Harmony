@@ -304,6 +304,7 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
   private async pickLocalFile(args: Map<string, Object> | null, result: MethodResult): Promise<void> {
     const context = this.context
     const image = args?.get('image')
+    const torrent = args?.get('torrent') === true
     const maxBytes = args?.get('maxBytes')
     if (context === undefined || typeof image !== 'boolean' || typeof maxBytes !== 'number' || maxBytes <= 0) {
       result.error('invalid_argument', 'A UIAbility context, content type and size limit are required.', null)
@@ -312,14 +313,14 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
     try {
       const options = new filePicker.DocumentSelectOptions()
       options.maxSelectNumber = 1
-      options.fileSuffixFilters = image ? ['.jpg,.jpeg,.png,.webp'] : ['.txt,.epub']
+      options.fileSuffixFilters = torrent ? ['.torrent'] : image ? ['.jpg,.jpeg,.png,.webp'] : ['.txt,.epub']
       const selected = await new filePicker.DocumentViewPicker(context).select(options)
       if (selected.length === 0) {
         result.success(null)
         return
       }
       const name = new fileUri.FileUri(selected[0]).name
-      const allowed = image ? /\.(jpg|jpeg|png|webp)$/i : /\.(txt|epub)$/i
+      const allowed = torrent ? /\.torrent$/i : image ? /\.(jpg|jpeg|png|webp)$/i : /\.(txt|epub)$/i
       if (!allowed.test(name)) throw new Error('unsupported_local_format')
       // Never use the external display name to form the sandbox path.
       const path = `${context.cacheDir}/mgread-local-${Date.now()}-${this.nextLocalFile++}`

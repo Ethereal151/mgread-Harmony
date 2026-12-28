@@ -181,6 +181,12 @@ export default class OhosArkWebHost implements MethodCallHandler {
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
     switch (call.method) {
+      case 'siteCookieInfo':
+      case 'setSiteCookies':
+        this.transferSiteCookies(call.method, call.args as Map<string, Any> | null)
+          .then((value: Any): void => result.success(value))
+          .catch((error: Object): void => result.error(this.errorCode(error), 'Cookie transfer failed.', null))
+        break
       case 'request':
         this.request(call.args as Map<string, Any> | null)
           .then((response: Any): void => result.success(response))
@@ -267,7 +273,97 @@ export default class OhosArkWebHost implements MethodCallHandler {
     this.sessions.delete(pluginId)
   }
 
+  private cookieTransferActive = false
+  private siteRequests = 0
+
+  private async transferSiteCookies(method: string, args: Map<string, Any> | null): Promise<Any> {
+    if (args === null || args.get('pluginId') !== 'org.mgread.hgeme' ||
+      args.get('url') !== 'https://www.hgeme.com/') throw new OhosArkWebError('unsupported')
+    if (this.cookieTransferActive || this.siteRequests > 0 || this.sessions.get('org.mgread.hgeme')?.visible === true) {
+      throw new OhosArkWebError('busy')
+    }
+    this.cookieTransferActive = true
+    try {
+      const url = 'https://www.hgeme.com/'
+      if (method === 'siteCookieInfo') {
+        const cookies = await webview.WebCookieManager.fetchAllCookies(false)
+        const result = new Array<Map<string, Any>>()
+        for (const cookie of cookies) {
+          const domain = cookie.domain.toLowerCase()
+          if ((domain !== 'www.hgeme.com' && domain !== '.hgeme.com' && domain !== '.www.hgeme.com') ||
+            cookie.path !== '/') continue
+          const item = new Map<string, Any>()
+          item.set('name', cookie.name)
+          item.set('value', cookie.value)
+          item.set('domain', domain)
+          item.set('path', '/')
+          item.set('secure', cookie.isSecure)
+          item.set('httpOnly', cookie.isHttpOnly)
+          if (cookie.samesitePolicy === webview.WebHttpCookieSameSitePolicy.NONE) item.set('sameSite', 'none')
+          if (cookie.samesitePolicy === webview.WebHttpCookieSameSitePolicy.LAX) item.set('sameSite', 'lax')
+          if (cookie.samesitePolicy === webview.WebHttpCookieSameSitePolicy.STRICT) item.set('sameSite', 'strict')
+          if (!cookie.isSessionCookie) {
+            const expires = Date.parse(cookie.expiresDate)
+            if (Number.isFinite(expires)) item.set('expires', expires)
+          }
+          result.push(item)
+        }
+        return result
+      }
+      const updates = args.get('updates') as Array<Map<string, Any>>
+      if (!Array.isArray(updates) || updates.length > 256) throw new OhosArkWebError('unsupported')
+      // Validate the complete batch before touching the normal cookie scope.
+      const headers = new Array<string>()
+      for (const item of updates) {
+        const name = item.get('name') as string
+        const value = item.get('value') as string
+        const domain = item.get('domain') as string
+        if (typeof name !== 'string' || typeof value !== 'string' ||
+          !/^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$/.test(name) ||
+          /[;\r\n\x00]/.test(value) || name.length + value.length > 4096 ||
+          (domain !== 'www.hgeme.com' && domain !== '.www.hgeme.com' && domain !== '.hgeme.com') ||
+          item.get('path') !== '/') throw new OhosArkWebError('unsupported')
+        const parts = new Array<string>()
+        parts.push(`${name}=${value}`)
+        parts.push('Path=/')
+        if (domain.startsWith('.')) parts.push(`Domain=${domain}`)
+        if (item.get('remove') === true) {
+          parts.push('Max-Age=0')
+        } else {
+          if (item.get('secure') === true) parts.push('Secure')
+          if (item.get('httpOnly') === true) parts.push('HttpOnly')
+          const sameSite = item.get('sameSite') as string
+          if (sameSite === 'none') parts.push('SameSite=None')
+          if (sameSite === 'lax') parts.push('SameSite=Lax')
+          if (sameSite === 'strict') parts.push('SameSite=Strict')
+          const expires = item.get('expires') as number
+          if (typeof expires === 'number' && Number.isFinite(expires)) {
+            parts.push(`Expires=${new Date(expires).toUTCString()}`)
+          }
+        }
+        headers.push(parts.join('; '))
+      }
+      for (const header of headers) webview.WebCookieManager.configCookieSync(url, header, false, true)
+      return true
+    } finally {
+      this.cookieTransferActive = false
+    }
+  }
+
   async request(args: Map<string, Any> | null): Promise<Any> {
+    const nested: Any = args?.get('raw')
+    const raw = nested instanceof Map ? nested as Map<string, Any> : args
+    const site = raw?.get('pluginId') === 'org.mgread.hgeme'
+    if (site && this.cookieTransferActive) throw new OhosArkWebError('busy')
+    if (site) this.siteRequests++
+    try {
+      return await this.requestInternal(args)
+    } finally {
+      if (site) this.siteRequests--
+    }
+  }
+
+  private async requestInternal(args: Map<string, Any> | null): Promise<Any> {
     const envelope: Map<string, Any> = args ?? new Map<string, Any>()
     const nested: Any = envelope.get('raw')
     const raw: Map<string, Any> = nested instanceof Map ? nested as Map<string, Any> : envelope

@@ -12,8 +12,12 @@ final class OhosSystemClient {
   static const EventChannel _networkEvents = EventChannel('mgread/network_environment/events');
 
   /// Returns the original display name and a private, short-lived cache copy.
-  static Future<({String name, File file})?> pickLocalFile({required bool image, required int maxBytes}) async {
-    final result = await _channel.invokeMapMethod<String, Object?>('pickLocalFile', <String, Object>{'image': image, 'maxBytes': maxBytes});
+  static Future<({String name, File file})?> pickLocalFile({required bool image, required int maxBytes, bool torrent = false}) async {
+    final result = await _channel.invokeMapMethod<String, Object?>('pickLocalFile', <String, Object>{
+      'image': image,
+      'maxBytes': maxBytes,
+      'torrent': torrent,
+    });
     if (result == null) return null;
     final path = result['path'];
     final name = result['name'];

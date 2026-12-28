@@ -11,6 +11,8 @@
 library mgread_plugin_runtime;
 
 import 'src/content_limits.dart';
+import 'src/webview_cookie_transfer.dart';
+export 'src/webview_cookie_transfer.dart' show CookieTransferFailure;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
@@ -62,6 +64,7 @@ part 'src/plugin_invocation_cancellation.dart';
 part 'src/plugin_transfer_invocation.dart';
 part 'src/plugin_artifact_importer.dart';
 part 'src/plugin_runtime.dart';
+part 'src/source_cookie_transfer.dart';
 part 'src/source_resource_url.dart';
 part 'src/source_resource_resolve_invocation.dart';
 part 'src/plugin_audio_usage.dart';

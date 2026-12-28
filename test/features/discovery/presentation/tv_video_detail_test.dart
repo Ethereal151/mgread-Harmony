@@ -15,6 +15,52 @@ import '../../../support/tv_media_test_fixture.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 void main() {
+  testWidgets('TV lets the remote choose the BT release before playback', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(960, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final release = PluginChapterSummary(
+      id: 'btih:0123456789abcdef0123456789abcdef01234567',
+      title: '1080p · 合集',
+      order: 0,
+      url: null,
+      volumeTitle: '磁力资源',
+      wordCount: null,
+      updatedAt: null,
+      isLocked: false,
+      attributes: const [],
+    );
+    String? selected;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: appTvTheme(AppTheme.dark()),
+          builder: (_, child) => TvModeScope(
+            enabled: true,
+            onChanged: (_) {},
+            child: TvRemoteShortcuts(child: child!),
+          ),
+          home: TvDetailFixtureEntry(
+            catalog: PluginChaptersResult(
+              pluginId: 'tv-fixture',
+              sourceName: '影视测试源',
+              items: [release],
+              groups: [
+                PluginMediaGroup(id: 'mgread.btih.v1', title: '磁力资源', order: 0, episodes: [release]),
+              ],
+            ),
+            onPlay: ({required detail, required firstCatalogPage, required chapter}) async => selected = chapter.id,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(selected, isNull);
+    expect(find.text('开始播放'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(selected, release.id);
+  });
+
   for (final wideHero in [false, true]) {
     testWidgets('TV hero (wide=$wideHero) and recommendation keep decoded proportions with an incorrect source hint', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));

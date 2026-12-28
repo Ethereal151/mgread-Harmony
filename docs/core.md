@@ -188,6 +188,10 @@ plugins/sources/                    真实数据源及其他能力参考实现
   插件 artifact 单文件 256 MiB、批次 2 GiB；正文单次尝试 90 秒、内容调用 300 秒、阅读器等待 330 秒，外层不得提前截断内层。
 
 - 统一称“数据源”；只有项目、artifact、安装、启停和 Runtime 生命周期使用“数据源插件”。
+- BT 视频目录使用单一分组 `mgread.btih.v1`，每项 ID 为 `btih:` 加 40 位小写十六进制哈希。
+  用户选择后由宿主构建磁链、解析文件并启动本地播放器，来源不接触节点和播放地址。
+- 无名小站的 Cookie 迁移由应用固定来源 ID 和 HTTPS 站点。鸿蒙使用 ArkWeb 普通资料，
+  在页面空闲时导出或导入，验证失败恢复原 Cookie。账号独立资料不参与迁移。
 - 调用链为 `discover/search -> contentId -> getDetail/getChapters -> chapterId -> getContent`。ID、cursor 和
   target 是插件内稳定不透明值，URL、标题、数组位置和页码不得作主键。
 - 固定键必须存在；未知可空标量显式为 `null`，`0` 不等于未知，集合始终是数组。Runtime 不修补无效响应。

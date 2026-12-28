@@ -575,6 +575,25 @@ if (-not (Test-Path -LiteralPath $entryBuildProfile -PathType Leaf)) {
 
 Assert-OhosAotToolchainCompatibility
 Assert-OhosRequiredNativeInputs
+# Build the same torrent engine used by the player with the selected OHOS NDK.
+# Stage only the selected ABI. The frozen Hvigor project consumes entry/libs.
+$ohosNative = Join-Path $toolchain.Harmony.SdkRoot 'openharmony\native'
+$torrentCmake = Join-Path $ohosNative 'build-tools\cmake\bin\cmake.exe'
+$torrentNinja = Join-Path $ohosNative 'build-tools\cmake\bin\ninja.exe'
+$torrentToolchain = Join-Path $ohosNative 'build\cmake\ohos.toolchain.cmake'
+$torrentAbi = if ($Architecture -eq 'arm64') { 'arm64-v8a' } else { 'x86_64' }
+$torrentBuild = Join-Path $projectRoot "build\torrent-ohos-$Architecture"
+& $torrentCmake -S (Join-Path $projectRoot 'native\torrent') -B $torrentBuild -G Ninja `
+  "-DCMAKE_MAKE_PROGRAM=$torrentNinja" "-DCMAKE_TOOLCHAIN_FILE=$torrentToolchain" `
+  "-DOHOS_ARCH=$torrentAbi" '-DCMAKE_BUILD_TYPE=Release'
+if ($LASTEXITCODE -ne 0) { throw 'OHOS torrent configuration failed.' }
+& $torrentCmake --build $torrentBuild --target mg_torrent --parallel 6
+if ($LASTEXITCODE -ne 0) { throw 'OHOS torrent build failed.' }
+$torrentDestination = Join-Path $nativeLibsRoot $torrentAbi
+New-Item -ItemType Directory -Force -Path $torrentDestination | Out-Null
+Copy-Item -LiteralPath (Join-Path $torrentBuild 'libmg_torrent.so') `
+  -Destination (Join-Path $torrentDestination 'libmg_torrent.so') -Force
+
 New-Item -ItemType Directory -Force -Path $protectedNativeRoot | Out-Null
 
 try {
