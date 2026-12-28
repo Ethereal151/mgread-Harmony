@@ -1,9 +1,25 @@
 
 import window from '@ohos.window';
-import { FlutterAbility, FlutterEngine } from '@ohos/flutter_ohos';
+import { FlutterAbility, FlutterEngine, MethodChannel } from '@ohos/flutter_ohos';
+import Want from '@ohos.app.ability.Want';
+import AbilityConstant from '@ohos.app.ability.AbilityConstant';
+import common from '@ohos.app.ability.common';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
+import { OhosLocalDocumentIngress } from './OhosLocalDocumentIngress';
 
 export default class EntryAbility extends FlutterAbility {
+  private readonly documentIngress = new OhosLocalDocumentIngress();
+
+  override onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    super.onCreate(want, launchParam);
+    this.documentIngress.accept(want, this.context as common.UIAbilityContext);
+  }
+
+  override onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    super.onNewWant(want, launchParam);
+    this.documentIngress.accept(want, this.context as common.UIAbilityContext);
+  }
+
   /**
    * The FlutterAbility base class applies its default full-screen layout after
    * loading the Flutter page. That changes the XComponent window after the
@@ -24,5 +40,7 @@ export default class EntryAbility extends FlutterAbility {
   configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     GeneratedPluginRegistrant.registerWith(flutterEngine)
+    this.documentIngress.attach(new MethodChannel(
+      flutterEngine.getDartExecutor().getBinaryMessenger(), 'mg_read/local_import'));
   }
 }

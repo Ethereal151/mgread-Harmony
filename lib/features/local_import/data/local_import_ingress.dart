@@ -1,5 +1,5 @@
 /// File picker and open-with ingress. Android sources stream bounded native
-/// SAF chunks; desktop exposes an internal path adapter to File.openRead.
+/// SAF chunks; OHOS copies granted URIs to its cache and desktop exposes paths.
 library;
 
 import 'dart:async';
@@ -146,6 +146,10 @@ class LocalImportIngress {
 
   Future<void> _handleNativeCall(MethodCall call) async {
     if (call.method != 'filesOpened') return;
+    if (Platform.operatingSystem == 'ohos') {
+      await drainPending();
+      return;
+    }
     final values = call.arguments is List ? call.arguments as List : const <Object?>[];
     final inputs = _nativeInputs(values, markOpened: true);
     if (inputs.isNotEmpty) _publish(inputs);
@@ -170,6 +174,9 @@ class LocalImportIngress {
       final bytes = item['bytes'] as int?;
       if (path != null) {
         final input = LocalImportInput(fileName: name, bytes: bytes, openRead: () => File(path).openRead());
+        if (Platform.operatingSystem == 'ohos' && item['temporaryCopy'] == true) {
+          _ohosCopies[input] = File(path);
+        }
         if (securityToken != null) _inputTokens[input] = securityToken;
         inputs.add(input);
       } else if (token != null) {
@@ -208,7 +215,7 @@ class LocalImportIngress {
   }
 
   Future<void> drainPending() async {
-    if (!(Platform.isAndroid || Platform.isMacOS || Platform.isWindows)) return;
+    if (!(Platform.isAndroid || Platform.isMacOS || Platform.isWindows || Platform.operatingSystem == 'ohos')) return;
     try {
       final values = await _channel.invokeListMethod<Object?>('drainPending');
       final inputs = _nativeInputs(values ?? const <Object?>[], markOpened: true);

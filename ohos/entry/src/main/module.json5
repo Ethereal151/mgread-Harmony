@@ -33,6 +33,13 @@
             "actions": [
               "action.system.home"
             ]
+          },
+          {
+            "actions": ["ohos.want.action.viewData"],
+            "uris": [
+              {"scheme": "file", "type": "text/plain", "linkFeature": "FileOpen"},
+              {"scheme": "file", "type": "application/epub+zip", "linkFeature": "FileOpen"}
+            ]
           }
         ]
       }
