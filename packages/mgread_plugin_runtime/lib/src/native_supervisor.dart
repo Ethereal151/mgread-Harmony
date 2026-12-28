@@ -340,7 +340,14 @@ final class _NativeRuntimeSupervisor implements _RuntimeSupervisor {
       } finally {
         if (_isOhos) {
           try {
-            await File(path).delete();
+            final picked = File(path);
+            await picked.delete();
+            if (picked.parent.uri.pathSegments
+                .where((part) => part.isNotEmpty)
+                .last
+                .startsWith('mgread-native-pick-')) {
+              await picked.parent.delete();
+            }
           } on FileSystemException {
             // Preserve the import result if the cache copy was already removed.
           }

@@ -18,6 +18,7 @@ import nativeRuntime from 'libmgread_ohos_native_runtime.so'
 export default class OhosNativeRuntimePlugin implements FlutterPlugin, MethodCallHandler, AbilityAware {
   private channel?: MethodChannel
   private context?: common.UIAbilityContext
+  private nextPick: number = 0
 
   getUniqueClassName(): string {
     return 'OhosNativeRuntimePlugin'
@@ -127,7 +128,9 @@ export default class OhosNativeRuntimePlugin implements FlutterPlugin, MethodCal
       // allowing an external name to select a sandbox path.
       const stem = sourceName.substring(0, sourceName.length - suffix.length)
         .replace(/[^A-Za-z0-9._-]/g, '_').substring(0, 100)
-      const target = `${context.cacheDir}/${stem}-${Date.now()}${suffix}`
+      const directory = `${context.cacheDir}/mgread-native-pick-${Date.now()}-${this.nextPick++}`
+      const target = `${directory}/${stem.length === 0 ? 'source' : stem}${suffix}`
+      await fs.mkdir(directory)
       try {
         await this.copyFile(selected[0], target, suffix === '.so' ? 32 * 1024 * 1024 : 256 * 1024 * 1024)
         result.success({ path: target })
@@ -137,6 +140,7 @@ export default class OhosNativeRuntimePlugin implements FlutterPlugin, MethodCal
         } catch (_) {
           // The destination may not have been created; preserve the copy error.
         }
+        try { await fs.rmdir(directory) } catch (_) { /* directory may be absent */ }
         result.error('picker_failed', String(error), null)
       }
     } catch (error) {
