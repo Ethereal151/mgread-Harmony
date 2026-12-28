@@ -39,11 +39,12 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
   // Android must remain below the legacy eight-second peer lifetime while old
   // desktop builds can still be paired, otherwise each announcement looks like
   // a fresh online edge and repeatedly triggers automatic synchronization.
-  Duration get _announcementInterval => Platform.isAndroid ? const Duration(seconds: 6) : const Duration(seconds: 3);
-  Duration get _advertisedPeerLifetime => Platform.isAndroid ? const Duration(seconds: 20) : const Duration(seconds: 12);
-  Duration get _endpointCheckInterval => Platform.isAndroid ? const Duration(seconds: 12) : const Duration(seconds: 3);
-  Duration get _networkProbeInterval => Platform.isAndroid ? const Duration(seconds: 30) : const Duration(seconds: 15);
-  Duration get _reconciliationInterval => Platform.isAndroid ? const Duration(minutes: 15) : const Duration(minutes: 5);
+  bool get _isMobileSyncPlatform => Platform.isAndroid || Platform.operatingSystem == 'ohos';
+  Duration get _announcementInterval => _isMobileSyncPlatform ? const Duration(seconds: 6) : const Duration(seconds: 3);
+  Duration get _advertisedPeerLifetime => _isMobileSyncPlatform ? const Duration(seconds: 20) : const Duration(seconds: 12);
+  Duration get _endpointCheckInterval => _isMobileSyncPlatform ? const Duration(seconds: 12) : const Duration(seconds: 3);
+  Duration get _networkProbeInterval => _isMobileSyncPlatform ? const Duration(seconds: 30) : const Duration(seconds: 15);
+  Duration get _reconciliationInterval => _isMobileSyncPlatform ? const Duration(minutes: 15) : const Duration(minutes: 5);
 
   void _startNetworkMonitor() {
     if (_networkProbeTimer != null || !_hostDesired || !_needsHost) return;
@@ -169,7 +170,7 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
         (device.platform == PairedDevicePlatform.android || device.platform == PairedDevicePlatform.ohos)) {
       return true;
     }
-    if (Platform.isAndroid && device.platform.isDesktop) return false;
+    if (_isMobileSyncPlatform && device.platform.isDesktop) return false;
     return (_identity?.deviceId.compareTo(device.deviceId) ?? 1) < 0;
   }
 
