@@ -128,6 +128,11 @@ void main() {
           'version': '1.0.0',
           'restartRequired': true,
         },
+        'plugins.native.import.v1' => <String, Object?>{
+          'pluginId': 'first-source',
+          'version': '1.0.0',
+          'restartRequired': true,
+        },
         'runtime.native.shutdown.v1' => <String, Object?>{},
         'plugins.uninstall.v1' => <String, Object?>{
           'removed': true,
@@ -155,6 +160,34 @@ void main() {
     dataRoot: dataRoot.path,
     testControlUri: Uri(scheme: 'http', host: '127.0.0.1', port: server.port),
     testToken: 'native-test-token',
+  );
+
+  test(
+    'reports native import and reload without exposing the selected path',
+    () async {
+      final runtime = createRuntime();
+      addTearDown(runtime.debugDispose);
+      final artifact = File.fromUri(dataRoot.uri.resolve('source.mgplugin'));
+      await artifact.writeAsBytes(<int>[1, 2, 3]);
+      final progress = <RuntimeInitializationProgress>[];
+      final subscription = runtime.initialization.listen(progress.add);
+      addTearDown(subscription.cancel);
+
+      await runtime.importLocalPluginForTesting(artifact.path);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(progress.map((item) => item.detail), <String>[
+        '正在安装原生数据源',
+        '正在重新加载原生数据源',
+      ]);
+      expect(
+        progress.every(
+          (item) => item.stage == RuntimeInitializationStage.pluginInstalling,
+        ),
+        isTrue,
+      );
+    },
+    skip: !const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME'),
   );
 
   test(

@@ -297,6 +297,7 @@ final class _NativeRuntimeSupervisor implements _RuntimeSupervisor {
         '所选 Rust 原生数据源文件不存在或无法访问。',
       );
     }
+    _reportImportProgress('正在安装原生数据源');
     await _runLifecycleTransition<void>(() async {
       try {
         final raw = await _invokeRpc(
@@ -307,11 +308,25 @@ final class _NativeRuntimeSupervisor implements _RuntimeSupervisor {
           timeout: const Duration(minutes: 2),
         );
         _artifactTransfer.validateNativeImportResult(raw);
+        _reportImportProgress('正在重新加载原生数据源');
         await _restartAfterManagementChange();
       } finally {
         await _stopIfCatalogEmpty();
       }
     });
+  }
+
+  // The management UI receives the same progress stream for Node and native
+  // imports. Keep local paths and library names out of these messages.
+  void _reportImportProgress(String detail) {
+    if (_initializationController.isClosed) return;
+    final progress = RuntimeInitializationProgress.fromPlatform(
+      completedBytes: 0,
+      totalBytes: 0,
+      stage: 'plugin_installing',
+      detail: detail,
+    );
+    if (progress != null) _initializationController.add(progress);
   }
 
   @override
