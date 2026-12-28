@@ -110,8 +110,25 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // An open-with request can arrive before the root installs its listener.
+      _openPendingLocalDocuments(ref.read(localImportControllerProvider));
       unawaited(_warmAfterLibrary(startup));
     });
+  }
+
+  void _openPendingLocalDocuments(LocalImportController controller) {
+    var hasRequest = false;
+    while (controller.takePendingOpenRequest()) {
+      hasRequest = true;
+    }
+    if (!hasRequest) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final router = ref.read(appRouterProvider);
+      final current = router.routerDelegate.currentConfiguration;
+      if (current.isEmpty || current.last.matchedLocation != '/local-import') router.push('/local-import');
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> _warmAfterLibrary(AppStartupController startup) async {
@@ -264,14 +281,7 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(localImportControllerProvider, (_, controller) {
-      if (!controller.takePendingOpenRequest()) return;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final router = ref.read(appRouterProvider);
-        if (router.routeInformationProvider.value.uri.path != '/local-import') router.push('/local-import');
-      });
-    });
+    ref.listen(localImportControllerProvider, (_, controller) => _openPendingLocalDocuments(controller));
     // SettingsManager keeps a stable identity, so watch its status stream to
     // rebuild the root when an appearance setting changes.
     ref.watch(appSettingsStatusProvider);

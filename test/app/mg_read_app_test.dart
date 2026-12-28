@@ -17,6 +17,8 @@ import 'package:mg_read/features/library/domain/library_item_summary.dart';
 import 'package:mg_read/features/library/domain/library_overview.dart';
 import 'package:mg_read/features/library/presentation/library_page.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_list.dart';
+import 'package:mg_read/features/local_import/application/local_import_controller.dart';
+import 'package:mg_read/features/local_import/presentation/local_import_page.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_destination_page.dart';
 import 'package:mg_read/features/discovery/presentation/search_page.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
@@ -29,6 +31,32 @@ import '../core/diagnostics/diagnostics_testkit.dart';
 import 'mg_read_app_test_support.dart';
 
 void main() {
+  testWidgets('opens documents received before the root listener is installed', (tester) async {
+    final settings = await createTestAppSettings();
+    addTearDown(settings.close);
+    final library = Completer<Never>();
+    final controller = LocalImportController(() => library.future);
+    controller.queuePaths(['/tmp/first.txt']);
+    controller.queuePaths(['/tmp/second.epub']);
+    final app = testMgReadApp(settings) as ProviderScope;
+    await tester.pumpWidget(
+      ProviderScope(overrides: [...app.overrides, localImportControllerProvider.overrideWith((ref) => controller)], child: app.child),
+    );
+    for (var frame = 0; frame < 5; frame++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(LocalImportPage), findsOneWidget);
+    expect(controller.pendingOpenCount, 0);
+    expect(controller.selected, hasLength(2));
+    controller.queuePaths(['/tmp/third.txt']);
+    for (var frame = 0; frame < 5; frame++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(LocalImportPage, skipOffstage: false), findsOneWidget);
+    expect(controller.selected, hasLength(3));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('shows loading then retains successful content on refresh failure', (WidgetTester tester) async {
     final settings = await createTestAppSettings();
     addTearDown(settings.close);
