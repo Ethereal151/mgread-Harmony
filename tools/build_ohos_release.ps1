@@ -717,6 +717,18 @@ try {
   Ensure-OhosLocalPluginOverrides
   Remove-StaleFlutterBuildOutputs
   Install-OhosDependencies
+  # The loader reads the installed embedding profile to choose debug snapshots
+  # versus the AOT library. Keep it aligned with the selected build mode.
+  $embeddingModule = Join-Path $projectRoot 'ohos\entry\oh_modules\@ohos\flutter_ohos'
+  $embeddingProfile = Join-Path $embeddingModule 'BuildProfile.ets'
+  if (-not (Test-Path -LiteralPath $embeddingProfile -PathType Leaf)) {
+    throw "Installed Flutter embedding build profile is missing: $embeddingProfile"
+  }
+  Set-MgReadOhosBuildModeMetadata -PackagesRoot $embeddingModule -BuildMode $BuildMode
+  $embeddingProfileSource = Get-Content -LiteralPath $embeddingProfile -Raw
+  if ($embeddingProfileSource -notmatch "export const BUILD_MODE_NAME = '$BuildMode';") {
+    throw "Installed Flutter embedding build profile does not match $BuildMode."
+  }
   $flutterArguments = 'build', 'hap', "--$BuildMode", '--target-platform', $targetPlatform, '--no-pub', '--no-tree-shake-icons', "--dart-define=MGREAD_OHOS_ARCH=$Architecture", '--dart-define=MGREAD_OHOS_NATIVE_RUNTIME=true'
   if ($NoCodesign) {
     $flutterArguments += '--no-codesign'
