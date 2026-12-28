@@ -79,12 +79,63 @@ function Get-MgReadOhosToolchain {
   }
 }
 
+function Get-MgReadOhosDirectHvigorSelection {
+  param(
+    [string]$ProjectRoot,
+    [string]$BuildMode,
+    [string]$Architecture
+  )
+
+  # DevEco's configuration loader can see an entry native-library *exclude*
+  # filter instead of the native module's ABI. The module ABI is authoritative
+  # for CMake, including when an IDE process inherited a previous variant.
+  $profilePath = Join-Path $ProjectRoot 'packages\mgread_plugin_runtime\ohos\build-profile.json5'
+  $profile = Get-Content -LiteralPath $profilePath -Raw
+  $filters = [regex]::Match($profile, '"abiFilters"\s*:\s*\[(?<values>[^\]]*)\]')
+  if (-not $filters.Success) {
+    throw "Cannot determine the direct Hvigor ABI from $profilePath"
+  }
+  $hasArm64 = $filters.Groups['values'].Value -match 'arm64-v8a'
+  $hasX64 = $filters.Groups['values'].Value -match 'x86_64'
+  if ($hasArm64 -eq $hasX64) {
+    throw "Direct Hvigor requires one native ABI in $profilePath"
+  }
+  $Architecture = if ($hasArm64) { 'arm64' } else { 'x64' }
+
+  # Hvigor may launch this adapter through a worker. Look for the actual
+  # invocation's buildMode argument before using the loader's default.
+  $processId = $PID
+  for ($depth = 0; $depth -lt 8 -and $processId; $depth++) {
+    try {
+      $process = Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop
+    } catch {
+      break
+    }
+    if (-not $process) { break }
+    if ($process.CommandLine -match '(?i)\bbuildMode\s*=\s*(debug|release)\b') {
+      $BuildMode = $Matches[1].ToLowerInvariant()
+      break
+    }
+    $processId = $process.ParentProcessId
+  }
+  return @{ BuildMode = $BuildMode; Architecture = $Architecture }
+}
+
 function Get-MgReadOhosVariant {
   param(
     [Parameter(Mandatory = $true)][ValidateSet('debug', 'release')][string]$BuildMode,
     [Parameter(Mandatory = $true)][ValidateSet('arm64', 'x64')][string]$Architecture
   )
 
+  # Only the direct Hvigor adapter needs to correct the configuration
+  # loader's inferred selection. Explicit build-script arguments stay intact.
+  if ($MyInvocation.ScriptName -and (Split-Path -Leaf $MyInvocation.ScriptName) -eq 'prepare_ohos_hvigor_environment.ps1') {
+    $selection = Get-MgReadOhosDirectHvigorSelection `
+      -ProjectRoot (Split-Path -Parent $PSScriptRoot) `
+      -BuildMode $BuildMode -Architecture $Architecture
+    $BuildMode = $selection.BuildMode
+    $Architecture = $selection.Architecture
+  }
   $targetPlatform = if ($Architecture -eq 'arm64') { 'ohos-arm64' } else { 'ohos-x64' }
   $abi = if ($Architecture -eq 'arm64') { 'arm64-v8a' } else { 'x86_64' }
   $nativeName = if ($Architecture -eq 'arm64') { 'flutter_native_arm64_v8a' } else { 'flutter_native_x86_64' }
