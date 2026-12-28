@@ -1142,6 +1142,10 @@ function buildOhosArkWeb(params: Params): void {
     .width('100%')
     .height('100%')
     .javaScriptAccess(true)
+    // ArkWeb disables DOM Storage by default. Login and verification pages
+    // commonly require it. Account views remain in the isolated incognito
+    // scope, which is cleared when switching accounts.
+    .domStorageAccess(true)
     .zoomAccess(true)
     .onPageEnd((event: Any): void => (params.platformView as OhosArkWebPlatformView).onPageEnd(event))
     .onLoadIntercept((event: Any): boolean => (params.platformView as OhosArkWebPlatformView).shouldInterceptNavigation(event))
