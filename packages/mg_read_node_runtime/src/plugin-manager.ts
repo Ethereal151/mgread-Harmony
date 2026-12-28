@@ -133,6 +133,8 @@ export class PluginManager {
   readonly #catalog: InstalledPluginCatalog;
   readonly #catalogSubscription: () => void;
   readonly #installer: PluginInstaller;
+  readonly #pluginImportInboxRoot: string;
+  #localImportTail: Promise<void> = Promise.resolve();
   #resourceOrigin = "http://127.0.0.1";
   readonly #invocationScope = new AsyncLocalStorage<PluginInvocationScope>();
   readonly #installedLoaded = new Map<string, LoadedPlugin>();
@@ -203,6 +205,7 @@ export class PluginManager {
     } satisfies PluginOperationCoordinatorOptions);
     this.#pluginTransfer = new PluginArtifactTransferManager(this.#dataRoot, options.pluginImportInboxRoot);
     this.#pluginIcons = new PluginIconResources(this.#dataRoot);
+    this.#pluginImportInboxRoot = resolve(options.pluginImportInboxRoot ?? resolve(this.#dataRoot, "import-inbox"));
     this.#installer = new PluginInstaller(this.#dataRoot, { catalog: this.#catalog });
     this.#development = new DevelopmentPluginRegistry({
       dataRoot: this.#dataRoot,
@@ -240,6 +243,34 @@ export class PluginManager {
   /** Builds metadata snapshots and validates pending versions exactly once before readiness. */
   initialize(): Promise<void> {
     return (this.#initializePromise ??= this.#initialize());
+  }
+
+  /** Installs a platform-staged file. Existing sources activate on the next restart. */
+  async importLocalInboxArtifact(fileName: string): Promise<boolean> {
+    if (!/^import-[0-9]+\.mgplugin(?:\.js)?$/.test(fileName)) {
+      throw new PluginManagerError("invalid_request");
+    }
+    const operation = this.#localImportTail.then(async () => {
+      await this.initialize();
+      const path = resolve(this.#pluginImportInboxRoot, fileName);
+      const existing = new Set(this.#catalog.records.map(record => record.snapshot.id));
+      try {
+        const { descriptor } = await this.#installer.installArtifact(path, { replaceExistingVersion: true });
+        if (existing.has(descriptor.id)) return true;
+        const record = this.#catalog.record(descriptor.id);
+        if (record === undefined) throw new Error("Plugin installation was not recorded.");
+        await this.#activatePending(record);
+        this.#syncInstalledSnapshots();
+        if (this.#catalog.record(descriptor.id)?.snapshot.status !== "active") {
+          throw new Error("Plugin activation failed.");
+        }
+        return false;
+      } finally {
+        await rm(path, { force: true }).catch(() => {});
+      }
+    });
+    this.#localImportTail = operation.then(() => {}, () => {});
+    return operation;
   }
 
   /** Returns and clears the safe recovery summary for this Runtime process. */

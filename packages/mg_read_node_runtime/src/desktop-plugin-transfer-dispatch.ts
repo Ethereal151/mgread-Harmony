@@ -171,6 +171,18 @@ export function dispatchPluginTransferRequest(
     case "plugins.transfer.offers.v1": return dispatchPluginTransferOffers(request, manager, requestError);
     case "plugins.transfer.offers.plan.v1": return dispatchPluginTransferOfferPlan(request, manager, requestError);
     case "plugins.transfer.export.v2": return dispatchPluginTransferExport(request, manager, requestError);
+    case "plugins.import.inbox.v1": {
+      const fileName = request.params.fileName;
+      if (Object.keys(request.params).length !== 1 || typeof fileName !== "string" ||
+          !/^import-[0-9]+\.mgplugin(?:\.js)?$/.test(fileName)) {
+        return Promise.resolve({ error: requestError(request, "invalid_request", "Invalid plugin import file name.") });
+      }
+      if (manager === undefined) return Promise.resolve({ error: requestError(request, "internal", "Plugin manager unavailable.") });
+      return manager.importLocalInboxArtifact(fileName).then(
+        restartRequired => ({ result: { restartRequired } }),
+        error => failure(request, error, requestError),
+      );
+    }
     case "plugins.transfer.verify.v2": return dispatchPluginTransferVerify(request, manager, requestError);
     default: return Promise.resolve({ error: requestError(request, "method_not_found", "The requested Runtime method is not available.") });
   }

@@ -875,6 +875,7 @@ export class DesktopRuntime {
       case RUNTIME_CONTROL_METHOD.pluginsTransferOffers:
       case RUNTIME_CONTROL_METHOD.pluginsTransferOfferPlan:
       case RUNTIME_CONTROL_METHOD.pluginsTransferExport:
+      case RUNTIME_CONTROL_METHOD.pluginsImportInbox:
       case RUNTIME_CONTROL_METHOD.pluginsTransferVerify:
         return dispatchPluginTransferRequest(request, this.#pluginManager, this.#requestError.bind(this));
       case RUNTIME_CONTROL_METHOD.sourceDiscover:

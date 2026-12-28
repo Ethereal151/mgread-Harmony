@@ -537,8 +537,20 @@ final class _OhosRuntimeSupervisor
         await _writePluginArtifactFile(source.openRead(), temporary, length);
       await temporary.rename(target.path);
       _reportImportProgress('正在安装并加载数据源');
-      await _restartNativeRuntime();
-      await invoke(const RuntimePingInvocation());
+      final result = await _invokeRaw(
+        'plugins.import.inbox.v1',
+        <String, Object?>{'fileName': target.uri.pathSegments.last},
+      );
+      if (result is! Map || result['restartRequired'] is! bool) {
+        throw const PluginRuntimeException(
+          'invalid_response',
+          'The OHOS Runtime returned an invalid import result.',
+        );
+      }
+      if (result['restartRequired'] as bool) {
+        await _restartNativeRuntime();
+        await invoke(const RuntimePingInvocation());
+      }
     } on FileSystemException {
       throw const PluginRuntimeException(
         'disk_full',
