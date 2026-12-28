@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.ohos.mgread",
+    "bundleName": "com.mgread.reader",
     "vendor": "MgRead",
     "versionCode": 566,
     "versionName": "0.15.42",
