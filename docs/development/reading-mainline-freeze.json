@@ -162,7 +162,7 @@
     "packages/mg_read_video_player/lib/src/ui/video_player_chrome.dart": "60e2836b38643516fb2a305541c8471adbb719345511240b6da5450c1ee61799",
     "packages/mg_read_video_player/lib/src/ui/video_player_completion_layer.dart": "810c631b1f45d4cccb2bf3e01edeff79064b256704c2531b39d570fa1ab362a1",
     "packages/mg_read_video_player/lib/src/ui/video_player_details_sheet.dart": "65fac3c5a96567f2d192e61190688d2e7bd7f07b917b5e49371db650c53ad9c2",
-    "packages/mg_read_video_player/lib/src/ui/video_player_gestures.dart": "b9094e72eeb0da950d89c20814f20e7b36c66f9fbeb2716520a375420d347b19",
+    "packages/mg_read_video_player/lib/src/ui/video_player_gestures.dart": "aeab96ef2d5c74aef3a982769c9abb3c40b5a29537e8f1bb79b3b1021c442fb5",
     "packages/mg_read_video_player/lib/src/ui/video_player_host_bridge.dart": "ea2d1a68326c1e487c0f71d17dc684e73b648b8f507c1e123f7f65a29fb29183",
     "packages/mg_read_video_player/lib/src/ui/video_player_keyboard.dart": "a72d0bcb71846cf49d5241f027f44857ff133f415ca815cf64cfef27d6a5ae42",
     "packages/mg_read_video_player/lib/src/ui/video_player_settings_sheet.dart": "bdeab0abd66ebbfa6a5858f4d09608ceaeaa57b7d5e40af316693aeb77a81f33",
@@ -231,7 +231,7 @@
     "packages/mg_read_video_player/lib/src/ui/video_player_transport.dart": "a8d58508658274021e2245c9b7a947e81408e7a8fda7913f537850a3c3613efd",
     "packages/mg_read_video_player/lib/src/ui/video_player_tv_actions.dart": "f9efe7ba06a1e734a87d8669082e6fdded32f524d91f14a1339c9b8765d71829",
     "packages/mg_read_video_player/lib/src/ui/video_player_tv_chrome.dart": "0df5faffb3c9f90975ed7d10285c41c64c11c55fda73a890fc83219aacedc7a3",
-    "packages/mg_read_video_player/lib/src/ui/video_player_view_delegate.dart": "acd0ec3583dab589af491c3f14a6707b851693540372b0828eb0ecbd5a563e04",
+    "packages/mg_read_video_player/lib/src/ui/video_player_view_delegate.dart": "b0bc8b65b6dd3f8fa94c6de7a26382b18db3b313e03ac40c1d5eeacdd389f822",
     "packages/mg_read_video_player/lib/src/ui/video_tv_seek_gesture.dart": "84d7e76137d03bf46c3a0edd366f01d3ef17c01b1b35b7f248fef97e8a7d6978",
     "packages/mg_read_video_player/lib/src/ui/video_tv_shortcuts.dart": "148cc649f2fab049931834a2b9af2c8464cff832a099ba80bb5f32d47d6e1f9f"
   }

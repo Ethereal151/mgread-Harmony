@@ -21,7 +21,9 @@ mixin _VideoPlayerViewDelegate on State<VideoPlayerView>
     tvMode: widget.tvMode,
     supportsBufferedPosition: widget.supportsBufferedPosition,
     supportsEnhancement: widget.supportsEnhancement,
-    supportsSystemVolume: widget.supportsSystemVolume,
+    supportsSystemVolume:
+        widget.supportsSystemVolume ||
+        _player._backend is OhosVideoPlaybackBackend,
     topRightAction: widget.topRightAction,
     tvAction: widget.tvAction,
     tvPlayFocus: _player._tvPlayFocus,
@@ -50,8 +52,22 @@ mixin _VideoPlayerViewDelegate on State<VideoPlayerView>
     onFullscreen: requestFullscreen,
     onReadBrightness: _player._hostBridge.readBrightness,
     onBrightness: _player._hostBridge.setBrightness,
-    onReadSystemVolume: _player._hostBridge.readSystemVolume,
-    onSystemVolume: _player._hostBridge.setSystemVolume,
+    onReadSystemVolume:
+        !widget.supportsSystemVolume &&
+            _player._backend is OhosVideoPlaybackBackend
+        ? () async => _player._backendState.volume
+        : _player._hostBridge.readSystemVolume,
+    onSystemVolume:
+        !widget.supportsSystemVolume &&
+            _player._backend is OhosVideoPlaybackBackend
+        ? (volume) async {
+            if (volume > 0) _player._volumeBeforeMute = volume;
+            await _player._runPlaybackCommand(
+              (backend) => backend.setVolume(volume),
+              code: 'volume_failed',
+            );
+          }
+        : _player._hostBridge.setSystemVolume,
   );
 
   @override

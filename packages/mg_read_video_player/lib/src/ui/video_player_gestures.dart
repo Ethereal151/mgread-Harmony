@@ -189,7 +189,7 @@ final class _VideoPlayerGestureLayerState
     _showHud(
       const _GestureHud(
         icon: Icons.volume_up_rounded,
-        title: '系统音量',
+        title: '音量',
         detail: '读取中',
       ),
       persistent: true,
@@ -227,7 +227,7 @@ final class _VideoPlayerGestureLayerState
     _showHud(
       _GestureHud(
         icon: value == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-        title: '系统音量',
+        title: '音量',
         detail: '${value.round()}%',
         progress: value / 100,
       ),
