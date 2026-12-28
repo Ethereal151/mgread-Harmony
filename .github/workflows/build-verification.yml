@@ -120,6 +120,7 @@ jobs:
           OHOS_KEY_ALIAS: ${{ secrets.OHOS_KEY_ALIAS }}
           OHOS_KEY_PASSWORD: ${{ secrets.OHOS_KEY_PASSWORD }}
           OHOS_STORE_PASSWORD: ${{ secrets.OHOS_STORE_PASSWORD }}
+          OHOS_SIGNING_MATERIAL_B64: ${{ secrets.OHOS_SIGNING_MATERIAL_B64 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $secretNames = @(
@@ -129,6 +130,7 @@ jobs:
             'OHOS_KEY_ALIAS',
             'OHOS_KEY_PASSWORD',
             'OHOS_STORE_PASSWORD'
+            'OHOS_SIGNING_MATERIAL_B64'
           )
           foreach ($name in $secretNames) {
             $value = [Environment]::GetEnvironmentVariable($name)
@@ -141,15 +143,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path $signingRoot | Out-Null
           $materialRoot = Join-Path $signingRoot 'material'
           New-Item -ItemType Directory -Force -Path $materialRoot | Out-Null
-          $materialTemplate = Join-Path $env:GITHUB_WORKSPACE 'tools/ohos-signing-material/material'
-          if (-not (Test-Path -LiteralPath $materialTemplate -PathType Container)) {
-            throw "OHOS signing material template is missing: $materialTemplate"
-          }
-          Copy-Item -Path (Join-Path $materialTemplate '*') -Destination $materialRoot -Recurse -Force
           function Decode-SecretFile([string] $Name, [string] $Path) {
             $value = [Environment]::GetEnvironmentVariable($Name)
             [IO.File]::WriteAllBytes($Path, [Convert]::FromBase64String($value))
           }
+          $materialZip = Join-Path $signingRoot 'material.zip'
+          Decode-SecretFile 'OHOS_SIGNING_MATERIAL_B64' $materialZip
+          Expand-Archive -LiteralPath $materialZip -DestinationPath $materialRoot -Force
           $certPath = Join-Path $signingRoot 'release.cer'
           $profilePath = Join-Path $signingRoot 'release.p7b'
           $storePath = Join-Path $signingRoot 'release.p12'
@@ -157,23 +157,16 @@ jobs:
           Decode-SecretFile 'OHOS_PROFILE_B64' $profilePath
           Decode-SecretFile 'OHOS_KEYSTORE_B64' $storePath
 
-          function Json-String([string] $Value) {
-            return (($Value | ConvertTo-Json -Compress).Trim('"'))
-          }
           $profileFile = Join-Path $env:GITHUB_WORKSPACE 'ohos/build-profile.json5'
-          $profileText = Get-Content -LiteralPath $profileFile -Raw
-          $replacements = @{
-            '__OHOS_CERT_PATH__' = Json-String $certPath.Replace('\', '/')
-            '__OHOS_PROFILE_PATH__' = Json-String $profilePath.Replace('\', '/')
-            '__OHOS_STORE_FILE__' = Json-String $storePath.Replace('\', '/')
-            '__OHOS_KEY_ALIAS__' = Json-String $env:OHOS_KEY_ALIAS
-            '__OHOS_KEY_PASSWORD__' = Json-String $env:OHOS_KEY_PASSWORD
-            '__OHOS_STORE_PASSWORD__' = Json-String $env:OHOS_STORE_PASSWORD
-          }
-          foreach ($item in $replacements.GetEnumerator()) {
-            $profileText = $profileText.Replace($item.Key, $item.Value)
-          }
-          Set-Content -LiteralPath $profileFile -Value $profileText -Encoding utf8
+          $profile = Get-Content -LiteralPath $profileFile -Raw | ConvertFrom-Json
+          $material = $profile.app.signingConfigs[0].material
+          $material.certpath = $certPath.Replace('\', '/')
+          $material.profile = $profilePath.Replace('\', '/')
+          $material.storeFile = $storePath.Replace('\', '/')
+          $material.keyAlias = $env:OHOS_KEY_ALIAS
+          $material.keyPassword = $env:OHOS_KEY_PASSWORD
+          $material.storePassword = $env:OHOS_STORE_PASSWORD
+          $profile | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $profileFile -Encoding utf8
 
       - name: Build signed OHOS arm64 HAP
         shell: pwsh
