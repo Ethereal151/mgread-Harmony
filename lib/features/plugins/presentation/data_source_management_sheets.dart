@@ -59,7 +59,7 @@ Future<DataSourceImportChoice?> showDataSourceImportSheet(BuildContext context) 
           actionKey: const Key('data-source-add-native'),
           icon: Icons.developer_board_outlined,
           title: _isOhosHybridRuntimeBuild ? 'Rust 原生数据源' : '本地安装包（原生）',
-          subtitle: _isOhosHybridRuntimeBuild ? '选择当前平台的 Rust 原生 .so 文件' : '.mgplugin 文件',
+          subtitle: _isOhosHybridRuntimeBuild ? '选择 Rust 原生 .so 或 .mgplugin 安装包' : '.mgplugin 文件',
           onTap: () => Navigator.pop(context, DataSourceImportChoice.native),
         ),
       if (supportsSourceCollectionImport)

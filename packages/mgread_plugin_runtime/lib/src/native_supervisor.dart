@@ -335,7 +335,17 @@ final class _NativeRuntimeSupervisor implements _RuntimeSupervisor {
           'The native package picker returned an invalid result.',
         );
       }
-      await importLocalPlugin(path);
+      try {
+        await importLocalPlugin(path);
+      } finally {
+        if (_isOhos) {
+          try {
+            await File(path).delete();
+          } on FileSystemException {
+            // Preserve the import result if the cache copy was already removed.
+          }
+        }
+      }
       return true;
     } on PlatformException catch (error) {
       throw PluginRuntimeException(

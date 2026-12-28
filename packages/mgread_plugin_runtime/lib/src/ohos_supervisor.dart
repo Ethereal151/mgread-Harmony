@@ -538,7 +538,15 @@ final class _OhosRuntimeSupervisor
         'pickLocalPlugin',
       );
       if (encoded == null || encoded.isEmpty) return false;
-      await importLocalPlugin(encoded);
+      try {
+        await importLocalPlugin(encoded);
+      } finally {
+        try {
+          await File(encoded).delete();
+        } on FileSystemException {
+          // The picker owns a cache copy, which may already have been evicted.
+        }
+      }
       return true;
     } on PlatformException catch (error) {
       throw PluginRuntimeException(

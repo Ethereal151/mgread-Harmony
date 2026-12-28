@@ -83,6 +83,14 @@ final class SourceCollectionImportService {
       rethrow;
     } on Object {
       throw const SourceCollectionImportException('无法读取所选数据源合集文件。请检查文件权限后重试。');
+    } finally {
+      if (Platform.operatingSystem == 'ohos' && _picker is PlatformSourceCollectionFilePicker) {
+        try {
+          await File(path).delete();
+        } on FileSystemException {
+          // The temporary picker copy may already have been evicted.
+        }
+      }
     }
   }
 }

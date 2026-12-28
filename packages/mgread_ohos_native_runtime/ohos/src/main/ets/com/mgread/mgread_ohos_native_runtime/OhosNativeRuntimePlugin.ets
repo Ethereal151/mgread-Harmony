@@ -10,6 +10,7 @@ import {
 } from '@ohos/flutter_ohos'
 import common from '@ohos.app.ability.common'
 import fs from '@ohos.file.fs'
+import fileUri from '@ohos.file.fileuri'
 import { picker } from '@kit.CoreFileKit'
 import nativeRuntime from 'libmgread_ohos_native_runtime.so'
 
@@ -107,7 +108,7 @@ export default class OhosNativeRuntimePlugin implements FlutterPlugin, MethodCal
     }
     try {
       const options = new picker.DocumentSelectOptions()
-      options.fileSuffixFilters = ['.so']
+      options.fileSuffixFilters = ['.so', '.mgplugin']
       options.maxSelectNumber = 1
       const pickerView = new picker.DocumentViewPicker(context as common.UIAbilityContext)
       const selected = await pickerView.select(options)
@@ -115,11 +116,20 @@ export default class OhosNativeRuntimePlugin implements FlutterPlugin, MethodCal
         result.success(null)
         return
       }
-      const sourceName = selected[0].split('/').pop() ?? 'native-source.so'
-      const safeSourceName = sourceName.replace(/[^A-Za-z0-9._-]/g, '_')
-      const target = `${context.cacheDir}/${safeSourceName}-${Date.now()}.so`
+      const sourceName = new fileUri.FileUri(selected[0]).name
+      const lowerName = sourceName.toLowerCase()
+      const suffix = lowerName.endsWith('.so') ? '.so' : lowerName.endsWith('.mgplugin') ? '.mgplugin' : ''
+      if (suffix.length === 0) {
+        result.error('file_name_invalid', '请选择原生 .so 或 .mgplugin 安装包。', null)
+        return
+      }
+      // Preserve the library name for raw-source identification, without
+      // allowing an external name to select a sandbox path.
+      const stem = sourceName.substring(0, sourceName.length - suffix.length)
+        .replace(/[^A-Za-z0-9._-]/g, '_').substring(0, 100)
+      const target = `${context.cacheDir}/${stem}-${Date.now()}${suffix}`
       try {
-        await this.copyFile(selected[0], target)
+        await this.copyFile(selected[0], target, suffix === '.so' ? 32 * 1024 * 1024 : 256 * 1024 * 1024)
         result.success({ path: target })
       } catch (error) {
         try {
@@ -134,18 +144,16 @@ export default class OhosNativeRuntimePlugin implements FlutterPlugin, MethodCal
     }
   }
 
-  private async copyFile(sourcePath: string, targetPath: string): Promise<void> {
+  private async copyFile(sourcePath: string, targetPath: string, maxBytes: number): Promise<void> {
     let source: fs.File | undefined
     let target: fs.File | undefined
     try {
       source = await fs.open(sourcePath, fs.OpenMode.READ_ONLY)
+      const size = (await fs.stat(source.fd)).size
+      if (size <= 0 || size > maxBytes) throw new Error('native_source_size_invalid')
       target = await fs.open(targetPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
-      const buffer = new ArrayBuffer(64 * 1024)
-      let read = await fs.read(source.fd, buffer)
-      while (read > 0) {
-        await fs.write(target.fd, buffer.slice(0, read))
-        read = await fs.read(source.fd, buffer)
-      }
+      await fs.copyFile(source.fd, target.fd)
+      if ((await fs.stat(target.fd)).size > maxBytes) throw new Error('native_source_size_invalid')
     } finally {
       if (source !== undefined) await fs.close(source.fd)
       if (target !== undefined) await fs.close(target.fd)
