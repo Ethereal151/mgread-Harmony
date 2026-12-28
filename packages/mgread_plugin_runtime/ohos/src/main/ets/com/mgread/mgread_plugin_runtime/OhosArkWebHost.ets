@@ -23,6 +23,56 @@ const EVALUATE_POLL_MS = 500
 // the previous 2 MiB host default rejected valid media before Runtime could
 // validate or cache it.
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+// ArkWeb does not expose WebView's native InputConnection. Use the focused
+// editable element's editing command so selection and input events are kept.
+function editableTextScript(text: string, selector: string | null): string {
+  const target = selector === null ? 'document.activeElement' : `document.querySelector(${JSON.stringify(selector)})`
+  return `(() => {
+    const e=${target};
+    if(!e || e.disabled || e.readOnly ||
+      !(e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e.isContentEditable)) return false;
+    e.focus();
+    if(document.activeElement!==e && !e.contains(document.activeElement)) return false;
+    const text=${JSON.stringify(text)};
+    if(document.execCommand('insertText',false,text)) {
+      e.dispatchEvent(new Event('change',{bubbles:true}));
+      return true;
+    }
+    if(e.isContentEditable) return false;
+    const proto=e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;
+    if(!setter) return false;
+    const start=e.selectionStart ?? e.value.length, end=e.selectionEnd ?? start;
+    setter.call(e,e.value.slice(0,start)+text+e.value.slice(end));
+    try { e.setSelectionRange(start+text.length,start+text.length); } catch (_) {}
+    e.dispatchEvent(new Event('input',{bubbles:true}));
+    e.dispatchEvent(new Event('change',{bubbles:true}));
+    return true;
+  })()`
+}
+
+function keyboardScript(key: string, modifiers: Array<string>): string {
+  return `(() => {
+    const e=document.activeElement;
+    if(!e) return false;
+    const key=${JSON.stringify(key)}, mods=${JSON.stringify(modifiers)};
+    const options={key,bubbles:true,cancelable:true,altKey:mods.includes('alt'),
+      ctrlKey:mods.includes('control'),shiftKey:mods.includes('shift')};
+    const allowed=e.dispatchEvent(new KeyboardEvent('keydown',options));
+    if(allowed && !options.altKey && !options.ctrlKey && !e.disabled && !e.readOnly) {
+      const editable=e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e.isContentEditable;
+      if(editable && key==='Backspace') document.execCommand('delete');
+      if(editable && key==='Delete') document.execCommand('forwardDelete');
+      if(editable && key==='Enter') {
+        if(e instanceof HTMLTextAreaElement || e.isContentEditable) document.execCommand('insertLineBreak');
+        else if(e instanceof HTMLInputElement && e.form) e.form.requestSubmit();
+      }
+    }
+    e.dispatchEvent(new KeyboardEvent('keyup',options));
+    return true;
+  })()`
+}
 interface WebHeaderPayload {
   headerKey: string
   headerValue: string
@@ -467,7 +517,7 @@ export default class OhosArkWebHost implements MethodCallHandler {
        return {version: 1, accepted: true, action, x: coordinates.x, y: coordinates.y, width: coordinates.width, height: coordinates.height}
     }
     if (action === 'native-input') {
-      const accepted: string = await page.script(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); if(!e || !('value' in e) || e.disabled || e.readOnly)return false; e.focus(); e.value=${JSON.stringify(this.stringValue(raw, 'text'))}; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return true; })()`)
+      const accepted: string = await page.script(editableTextScript(this.stringValue(raw, 'text'), selector))
       if (accepted.replace(/"/g, '') !== 'true') throw new OhosArkWebError('interaction_required')
       return {version: 1, accepted: true, action}
     }
@@ -1026,13 +1076,14 @@ export class OhosArkWebPlatformView extends PlatformView {
   }
 
   async input(text: string): Promise<Any> {
-    const value = await this.script(`(()=>{const e=document.activeElement;if(!e)return false;e.value=${JSON.stringify(text)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+    const value = await this.script(editableTextScript(text, null))
     if (value !== 'true') throw new OhosArkWebError('interaction_required')
     return {}
   }
 
   async key(key: string, modifiers: Array<string>): Promise<Any> {
-    await this.script(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true,altKey:${modifiers.includes('alt')},ctrlKey:${modifiers.includes('control')},shiftKey:${modifiers.includes('shift')}}))`)
+    const value = await this.script(keyboardScript(key, modifiers))
+    if (value !== 'true') throw new OhosArkWebError('interaction_required')
     return {}
   }
 
