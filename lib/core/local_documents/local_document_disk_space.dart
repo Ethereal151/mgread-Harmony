@@ -8,6 +8,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 
 /// Returns bytes available to the current user on [directory]'s volume.
 ///
@@ -16,6 +17,15 @@ import 'package:ffi/ffi.dart';
 /// otherwise valid import.
 Future<int?> availableLocalDocumentBytes(Directory directory) async {
   try {
+    if (Platform.operatingSystem == 'ohos') {
+      var existing = directory.absolute;
+      while (!await existing.exists()) {
+        final parent = existing.parent;
+        if (parent.path == existing.path) return null;
+        existing = parent;
+      }
+      return await OhosSystemClient.getFreeSpace(existing);
+    }
     if (Platform.isWindows) return _windowsAvailableBytes(directory);
     if (Platform.isMacOS || Platform.isAndroid || Platform.isLinux) {
       final process = await Process.start('df', <String>['-Pk', directory.path], runInShell: false);

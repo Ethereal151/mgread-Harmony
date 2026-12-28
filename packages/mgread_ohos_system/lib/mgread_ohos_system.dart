@@ -77,6 +77,12 @@ final class OhosSystemClient {
     return Directory(value.trim());
   }
 
+  /// Free bytes on the app sandbox filesystem containing [directory].
+  static Future<int?> getFreeSpace(Directory directory) async {
+    final value = await _channel.invokeMethod<num>('getFreeSpace', <String, Object>{'path': directory.absolute.path});
+    return value == null || value < 0 ? null : value.toInt();
+  }
+
   static Future<List<String>> getLocalNetworkAddresses() async {
     final value = await _channel.invokeMethod<Object?>('getLocalNetworkAddresses');
     if (value is! List) return const <String>[];

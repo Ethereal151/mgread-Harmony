@@ -15,6 +15,7 @@ import bundleManager from '@ohos.bundle.bundleManager'
 import filePicker from '@ohos.file.picker'
 import fileUri from '@ohos.file.fileuri'
 import fs from '@ohos.file.fs'
+import statfs from '@ohos.file.statvfs'
 import connection from '@ohos.net.connection'
 import deviceInfo from '@ohos.deviceInfo'
 import wantConstant from '@ohos.ability.wantConstant'
@@ -105,6 +106,9 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
       case 'getFilesDirectory':
         this.getFilesDirectory(result)
         break
+      case 'getFreeSpace':
+        this.getFreeSpace(call.args as Map<string, Object> | null, result)
+        break
       case 'isLocalNetworkAvailable':
         this.isLocalNetworkAvailable(result)
         break
@@ -130,6 +134,23 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
       return
     }
     result.success(filesDir)
+  }
+
+  private async getFreeSpace(args: Map<string, Object> | null, result: MethodResult): Promise<void> {
+    const path = args?.get('path')
+    const context = this.context
+    if (context === undefined || typeof path !== 'string' ||
+      path.split('/').includes('..') ||
+      !(path === context.filesDir || path.startsWith(context.filesDir + '/') ||
+        path === context.cacheDir || path.startsWith(context.cacheDir + '/'))) {
+      result.success(null)
+      return
+    }
+    try {
+      result.success(await statfs.getFreeSize(path))
+    } catch (_) {
+      result.success(null)
+    }
   }
 
   private async isLocalNetworkAvailable(result: MethodResult): Promise<void> {
