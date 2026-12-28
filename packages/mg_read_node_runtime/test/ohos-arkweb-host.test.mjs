@@ -57,6 +57,23 @@ test("user dismissal hides the page without disposing its session", async () => 
   assert.equal(page.visible, true);
 });
 
+test("visible form actions report missing controls instead of succeeding", async () => {
+  const { page, send } = fixture();
+  page.markReady();
+  await send("page.open", { visible: true });
+  page.script = async () => "false";
+  for (const action of ["native-input", "control-click"]) {
+    await assert.rejects(send("interaction", {
+      presentation: "visible", action, selector: "#missing", text: "value",
+    }), { code: "interaction_required" });
+  }
+  page.script = async () => "true";
+  const result = await send("interaction", {
+    presentation: "visible", action: "native-input", selector: "#phone", text: "value",
+  });
+  assert.equal(result.accepted, true);
+});
+
 test("release, stale close and unsupported input never mount or change an ArkWeb page", async () => {
   const { page, send, events } = fixture();
   await send("page.release", {reservation: "old"});

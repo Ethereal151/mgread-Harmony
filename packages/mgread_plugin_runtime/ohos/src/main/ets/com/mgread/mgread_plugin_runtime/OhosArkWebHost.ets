@@ -467,11 +467,13 @@ export default class OhosArkWebHost implements MethodCallHandler {
        return {version: 1, accepted: true, action, x: coordinates.x, y: coordinates.y, width: coordinates.width, height: coordinates.height}
     }
     if (action === 'native-input') {
-      await page.script(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); if(!e)return false; e.focus(); e.value=${JSON.stringify(this.stringValue(raw, 'text'))}; e.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`)
+      const accepted: string = await page.script(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); if(!e || !('value' in e) || e.disabled || e.readOnly)return false; e.focus(); e.value=${JSON.stringify(this.stringValue(raw, 'text'))}; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return true; })()`)
+      if (accepted.replace(/"/g, '') !== 'true') throw new OhosArkWebError('interaction_required')
       return {version: 1, accepted: true, action}
     }
     if (action === 'control-click') {
-      await page.script(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); if(!e)return false; e.click(); return true; })()`)
+      const accepted: string = await page.script(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); if(!e || e.disabled || typeof e.click !== 'function')return false; e.click(); return true; })()`)
+      if (accepted.replace(/"/g, '') !== 'true') throw new OhosArkWebError('interaction_required')
       return {version: 1, accepted: true, action}
     }
     throw new OhosArkWebError('unsupported')
