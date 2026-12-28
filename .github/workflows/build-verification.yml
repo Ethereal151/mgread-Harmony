@@ -287,12 +287,17 @@ jobs:
           set -euo pipefail
           tag="v${VERSION}"
           title="MgRead v${VERSION} OHOS arm64"
-          notes="OHOS arm64 release App Pack containing the signed HAP. The outer App Pack is unsigned. Built from commit ${SOURCE_COMMIT}."
-          assets=(release/*.app)
-          if [ ! -e "${assets[0]}" ]; then
+          notes="OHOS arm64 release App Pack containing the signed HAP. The outer App Pack is unsigned. Extract the ZIP to obtain the .app file. Built from commit ${SOURCE_COMMIT}."
+          apps=(release/*.app)
+          if [ ! -f "${apps[0]}" ]; then
             echo 'No release assets were downloaded.' >&2
             exit 1
           fi
+          # GitHub rejects .app assets. Preserve the App Pack in a ZIP for release.
+          for app in "${apps[@]}"; do
+            zip -j "${app}.zip" "${app}"
+          done
+          assets=(release/*.app.zip)
           if gh release view "${tag}" --repo "${REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${tag}" "${assets[@]}" --repo "${REPOSITORY}" --clobber
           else
