@@ -316,7 +316,8 @@ export default class OhosArkWebHost implements MethodCallHandler {
     }
     try {
       const execute = async (): Promise<Any> => {
-        const page = await this.pageFor(pluginId, pluginName, jobId, deadline)
+        const initialVisible = operation === 'page.open' && this.booleanValue(raw, 'visible')
+        const page = await this.pageFor(pluginId, pluginName, jobId, deadline, initialVisible)
         if (isAccount) {
           if (!page.incognitoMode) throw new OhosArkWebError('unsupported')
           const activeAccountId = this.accountStore.getActiveAccountId()
@@ -388,7 +389,8 @@ export default class OhosArkWebHost implements MethodCallHandler {
     return await this.request(request)
   }
 
-  private async pageFor(pluginId: string, pluginName: string, jobId: string, deadline: number): Promise<OhosArkWebPlatformView> {
+  private async pageFor(pluginId: string, pluginName: string, jobId: string, deadline: number,
+    initialVisible: boolean): Promise<OhosArkWebPlatformView> {
     const existing = this.sessions.get(pluginId)
     if (existing !== undefined) return existing
     if (!this.pendingPluginIds.includes(pluginId)) {
@@ -398,7 +400,9 @@ export default class OhosArkWebHost implements MethodCallHandler {
       event.set('action', 'upsert')
       event.set('pluginId', pluginId)
       event.set('pluginName', pluginName)
-      event.set('visible', false)
+      // Mount foreground pages at their real size. Captcha scripts can measure
+      // the viewport during navigation, before a hidden 1x1 view is resized.
+      event.set('visible', initialVisible)
       this.stream.emit(event)
     }
     // Waiting for Flutter to mount the platform view is part of the browser
