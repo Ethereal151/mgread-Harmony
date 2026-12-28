@@ -103,9 +103,16 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
         this.invoke(call.args as Map<string, Object> | null, result)
         break
       case 'runtimePaths':
-        this.ensureRuntime()
-          .then(() => result.success(mgreadNodeHost.runtimePaths()))
-          .catch((error: Object) => result.error('runtime_start_failed', this.errorMessage(error), null))
+        if (this.context === undefined) {
+          result.error('runtime_start_failed', 'The OHOS Runtime context is unavailable.', null)
+          break
+        }
+        // Resolving the inbox must not start Node. A local import can stage its
+        // artifact first, so the first runtime startup installs it directly.
+        result.success(JSON.stringify({
+          dataRoot: `${this.context.filesDir}/mgread-runtime/data`,
+          inboxRoot: `${this.context.filesDir}/mgread-runtime/import-inbox`,
+        }))
         break
       case 'nativeNodeHostAvailable':
         result.success(mgreadNodeHost.nativeNodeHostAvailable())
@@ -123,6 +130,12 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
         break
       case 'restart':
         try {
+          if (!this.runtimeReady) {
+            this.ensureRuntime()
+              .then((): void => result.success('{}'))
+              .catch((error: Object): void => result.error('runtime_restart_failed', this.errorMessage(error), null))
+            break
+          }
           mgreadNodeHost.restartAsync()
             .then((encoded: string): void => result.success(encoded))
             .catch((error: Object): void => result.error('runtime_restart_failed', this.errorMessage(error), null))
@@ -269,13 +282,13 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
     return initialization
   }
 
-  private startRuntime(): void {
+  private async startRuntime(): Promise<void> {
     if (this.runtimeReady) return
     const context = this.context
     const assets = this.assets
     if (context === undefined || assets === undefined) throw new Error('The OHOS Runtime context is not ready.')
     const runtimeRoot = `${context.filesDir}/${RUNTIME_DIRECTORY}`
-    this.copyRuntimeAssets(assets.getAssetFilePathBySubpath(RUNTIME_ASSET_PATH), runtimeRoot)
+    await this.prepareRuntimeAssets(assets.getAssetFilePathBySubpath(RUNTIME_ASSET_PATH), runtimeRoot)
     if (mgreadNodeHost.runtimeVersion() !== '26.10.0') {
       throw new Error('The OHOS Node host version is not supported.')
     }
@@ -283,8 +296,8 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
     const inboxRoot = `${context.filesDir}/mgread-runtime/import-inbox`
     this.makeDirectory(dataRoot)
     this.makeDirectory(inboxRoot)
-    // runtimePaths starts the VM, so the Dart importer cannot promote queued
-    // updates early enough. A Core restart within this host skips this step.
+    // Promote deferred updates only on a cold VM start. Core restarts leave
+    // them queued until the next launch.
     const entries: Array<string> = fs.listFileSync(inboxRoot)
     for (const name of entries) {
       if (!/^update-[a-f0-9]{32}$/.test(name)) continue
@@ -302,26 +315,54 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
     mgreadNodeHost.setProgressCallback((payload: string): void => {
       try { this.progressHandler.emit(JSON.parse(payload) as Any) } catch (_) { /* diagnostic only */ }
     })
-    mgreadNodeHost.initialize(runtimeRoot, dataRoot, inboxRoot)
+    await mgreadNodeHost.initializeAsync(runtimeRoot, dataRoot, inboxRoot)
     this.runtimeReady = true
   }
 
-  private copyRuntimeAssets(sourceRoot: string, destinationRoot: string): void {
+  private async prepareRuntimeAssets(sourceRoot: string, destinationRoot: string): Promise<void> {
+    const resources = this.context?.resourceManager
+    if (resources === undefined) throw new Error('runtime_assets_unavailable')
+    const marker = await resources.getRawFileContent(`${sourceRoot}/runtime-version.txt`)
+    const version = String.fromCharCode(...marker)
+    const markerPath = `${destinationRoot}/runtime-version.txt`
+    try {
+      if (await fs.readText(markerPath) === version &&
+          (await fs.stat(`${destinationRoot}/dist/desktop-runtime.js`)).isFile()) {
+        this.progressHandler.emit({ stage: 'assets_reused', completedBytes: 0, totalBytes: 0 } as Any)
+        return
+      }
+    } catch (_) {
+      // Missing or incomplete runtime assets require a fresh copy.
+    }
     this.makeDirectory(destinationRoot)
-    const entries = this.context?.resourceManager.getRawFileListSync(sourceRoot) ?? []
+    this.progressHandler.emit({ stage: 'assets_copying', completedBytes: 0, totalBytes: 0 } as Any)
+    try { await fs.unlink(markerPath) } catch (_) { /* no previous marker */ }
+    await this.copyRuntimeAssets(sourceRoot, destinationRoot)
+    // Publish the fingerprint only after every asset has been copied.
+    const file = await fs.open(markerPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
+    try { await fs.write(file.fd, version) } finally { await fs.close(file.fd) }
+    this.progressHandler.emit({ stage: 'assets_copied', completedBytes: 0, totalBytes: 0 } as Any)
+  }
+
+  private async copyRuntimeAssets(sourceRoot: string, destinationRoot: string): Promise<void> {
+    this.makeDirectory(destinationRoot)
+    const resources = this.context?.resourceManager
+    if (resources === undefined) throw new Error('runtime_assets_unavailable')
+    const entries = await resources.getRawFileList(sourceRoot)
     for (const entry of entries) {
+      if (entry === 'runtime-version.txt') continue
       const source = `${sourceRoot}/${entry}`
       const destination = `${destinationRoot}/${entry}`
+      let content: Uint8Array
       try {
-        const content = this.context?.resourceManager.getRawFileContentSync(source)
-        if (content === undefined) continue
-        this.makeDirectory(destination.substring(0, destination.lastIndexOf('/')))
-        const file = fs.openSync(destination, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
-        fs.writeSync(file.fd, content.buffer)
-        fs.closeSync(file.fd)
+        content = await resources.getRawFileContent(source)
       } catch (_) {
-        this.copyRuntimeAssets(source, destination)
+        await this.copyRuntimeAssets(source, destination)
+        continue
       }
+      this.makeDirectory(destination.substring(0, destination.lastIndexOf('/')))
+      const file = await fs.open(destination, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
+      try { await fs.write(file.fd, content.buffer) } finally { await fs.close(file.fd) }
     }
   }
 

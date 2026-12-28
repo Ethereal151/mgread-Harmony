@@ -487,7 +487,10 @@ final class _OhosRuntimeSupervisor
     ),
   );
 
-  Future<void> _importLocalPlugin(String sourcePath) async {
+  Future<void> _importLocalPlugin(
+    String sourcePath, {
+    bool ownedPickerCopy = false,
+  }) async {
     final format = _formatForPath(sourcePath);
     if (format == null)
       throw const PluginRuntimeException(
@@ -518,8 +521,22 @@ final class _OhosRuntimeSupervisor
           'The selected plugin has an invalid size.',
         );
       }
-      await _writePluginArtifactFile(source.openRead(), temporary, length);
+      _reportImportProgress('正在暂存数据源文件');
+      var moved = false;
+      if (ownedPickerCopy) {
+        try {
+          // The picker already copied the granted URI into the app sandbox.
+          // Move that copy into the inbox when both directories share a volume.
+          await source.rename(temporary.path);
+          moved = true;
+        } on FileSystemException {
+          // Some devices place cache and files on different volumes.
+        }
+      }
+      if (!moved)
+        await _writePluginArtifactFile(source.openRead(), temporary, length);
       await temporary.rename(target.path);
+      _reportImportProgress('正在安装并加载数据源');
       await _restartNativeRuntime();
       await invoke(const RuntimePingInvocation());
     } on FileSystemException {
@@ -532,6 +549,18 @@ final class _OhosRuntimeSupervisor
     }
   }
 
+  void _reportImportProgress(String detail) {
+    final progress = RuntimeInitializationProgress.fromPlatform(
+      completedBytes: 0,
+      totalBytes: 0,
+      stage: 'plugin_installing',
+      detail: detail,
+    );
+    if (progress != null && !_initializationController.isClosed) {
+      _initializationController.add(progress);
+    }
+  }
+
   Future<bool> _pickAndImportLocalPlugin() async {
     try {
       final encoded = await _ohosRuntimeChannel.invokeMethod<String>(
@@ -539,7 +568,9 @@ final class _OhosRuntimeSupervisor
       );
       if (encoded == null || encoded.isEmpty) return false;
       try {
-        await importLocalPlugin(encoded);
+        await _artifactImporter.exclusive(
+          () => _importLocalPlugin(encoded, ownedPickerCopy: true),
+        );
       } finally {
         try {
           await File(encoded).delete();

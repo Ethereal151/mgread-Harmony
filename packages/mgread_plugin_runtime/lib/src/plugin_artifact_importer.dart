@@ -276,7 +276,8 @@ PluginRuntimeException _pluginImportFileError(FileSystemException error) =>
     );
 
 /// Desktop and OHOS adapter for the batch manifest contract. On OHOS the
-/// native host must promote pending updates before it exposes runtimePaths.
+/// native host promotes pending updates before starting its VM. Resolving
+/// runtimePaths alone does not start the VM.
 final class _PluginImportDirectoryStore {
   _PluginImportDirectoryStore(this.inbox, {this.promoteUpdates = true});
   final bool promoteUpdates;

@@ -198,6 +198,25 @@ class NodeHost {
     return promise;
   }
 
+  napi_value InitializeAsync(napi_env env, std::string runtime, std::string data, std::string inbox) {
+    napi_deferred deferred;
+    napi_value promise;
+    napi_create_promise(env, &deferred, &promise);
+    auto* init = new AsyncInitialize{this, nullptr, deferred, std::move(runtime), std::move(data), std::move(inbox), {}};
+    napi_value name;
+    napi_create_string_utf8(env, "mgread-node-initialize", NAPI_AUTO_LENGTH, &name);
+    if (napi_create_async_work(env, nullptr, name, ExecuteInitializeAsync,
+          CompleteInitializeAsync, init, &init->work) != napi_ok ||
+        napi_queue_async_work(env, init->work) != napi_ok) {
+      napi_value error;
+      napi_create_error(env, nullptr, StringValue(env, "runtime_initialize_queue_failed"), &error);
+      napi_reject_deferred(env, deferred, error);
+      if (init->work != nullptr) napi_delete_async_work(env, init->work);
+      delete init;
+    }
+    return promise;
+  }
+
   void Dispose() {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -334,6 +353,40 @@ class NodeHost {
     std::string response;
     std::string error;
   };
+
+  struct AsyncInitialize {
+    NodeHost* host;
+    napi_async_work work;
+    napi_deferred deferred;
+    std::string runtime;
+    std::string data;
+    std::string inbox;
+    std::string error;
+  };
+
+  static void ExecuteInitializeAsync(napi_env, void* data) {
+    auto* init = static_cast<AsyncInitialize*>(data);
+    try {
+      init->host->Initialize(init->runtime, init->data, init->inbox);
+    } catch (const std::exception& error) {
+      init->error = error.what();
+    }
+  }
+
+  static void CompleteInitializeAsync(napi_env env, napi_status status, void* data) {
+    auto* init = static_cast<AsyncInitialize*>(data);
+    if (status != napi_ok || !init->error.empty()) {
+      napi_value error;
+      napi_create_error(env, nullptr, StringValue(env, init->error.empty() ? "runtime_initialize_cancelled" : init->error), &error);
+      napi_reject_deferred(env, init->deferred, error);
+    } else {
+      napi_value result;
+      napi_get_undefined(env, &result);
+      napi_resolve_deferred(env, init->deferred, result);
+    }
+    napi_delete_async_work(env, init->work);
+    delete init;
+  }
 
   static void ExecuteAsync(napi_env, void* data) {
     auto* invocation = static_cast<AsyncInvocation*>(data);
@@ -792,6 +845,13 @@ napi_value Initialize(napi_env env, napi_callback_info info) {
   napi_value result; napi_get_undefined(env, &result); return result;
 }
 
+napi_value InitializeAsync(napi_env env, napi_callback_info info) {
+  size_t argc = 3; napi_value argv[3];
+  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  if (argc != 3) { napi_throw_error(env, "invalid_arguments", "initializeAsync expects three paths"); return nullptr; }
+  return Host().InitializeAsync(env, Utf8(env, argv[0]), Utf8(env, argv[1]), Utf8(env, argv[2]));
+}
+
 napi_value Invoke(napi_env env, napi_callback_info info) {
   size_t argc = 4; napi_value argv[4];
   napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
@@ -884,6 +944,7 @@ napi_value NativeNodeHostAvailable(napi_env env, napi_callback_info) {
 napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor properties[] = {
     {"initialize", nullptr, Initialize, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"initializeAsync", nullptr, InitializeAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"invoke", nullptr, Invoke, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"invokeAsync", nullptr, InvokeAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"cancelInvocation", nullptr, Cancel, nullptr, nullptr, nullptr, napi_default, nullptr},

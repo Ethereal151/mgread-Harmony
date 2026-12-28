@@ -19,7 +19,7 @@
 - OHOS 通过启动和按需连接共用的宿主探测识别仅有占位实现的模拟器。ArkWeb 的页面队列由 Node 调度。
   释放不能重新挂载或关闭前台页面，取消排队任务不能停止其他导航。异步脚本退出时回收请求和结果槽。
   运行 Node 包的 `test/ohos-arkweb-host.test.mjs` 检查队列和脚本，另用设备验证 ArkUI 挂载与输入。
-- OHOS 与桌面端共用批量校验及原子发布。读取 `runtimePaths` 会启动 VM，故只有原生宿主冷启动时才将
+- OHOS 与桌面端共用批量校验及原子发布。读取 `runtimePaths` 只解析目录，原生宿主冷启动时才将
   `update-*` 提升为 `batch-*`。运行 `test/ohos_plugin_batch_test.dart` 和 Node 包的
   `test/ohos-runtime-startup.test.mjs` 验证两个边界。下文 Android、Windows 专项集成测试路径以
   上游 `lingy-Mg/mg_read@6d597556` 为准，鸿蒙分支只同步了相关 package 内的测试。

@@ -1,5 +1,6 @@
 declare const mgreadNodeHost: {
   initialize(runtimeRoot: string, dataRoot: string, pluginImportInboxRoot: string): void;
+  initializeAsync(runtimeRoot: string, dataRoot: string, pluginImportInboxRoot: string): Promise<void>;
   invoke(requestId: string, method: string, paramsJson: string, deadlineUnixMs: number): string;
   invokeAsync(requestId: string, method: string, paramsJson: string, deadlineUnixMs: number): Promise<string>;
   cancelInvocation(requestId: string): boolean;
