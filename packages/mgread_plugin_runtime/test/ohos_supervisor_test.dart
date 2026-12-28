@@ -90,6 +90,39 @@ void main() {
     );
   });
 
+  test('stages a local artifact before starting or restarting the runtime', () async {
+    final root = await Directory.systemTemp.createTemp('mgread-ohos-local-import-');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final source = File('${root.path}/source.mgplugin.js');
+    await source.writeAsBytes([1, 2, 3]);
+    final inbox = Directory('${root.path}/inbox');
+    final calls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      switch (call.method) {
+        case 'runtimePaths':
+          return jsonEncode({'dataRoot': '${root.path}/data', 'inboxRoot': inbox.path});
+        case 'restart':
+          final files = await inbox.list().where((entry) => entry.path.endsWith('.mgplugin.js')).toList();
+          expect(files, hasLength(1));
+          expect(await File(files.single.path).readAsBytes(), [1, 2, 3]);
+          return '{}';
+        case 'invoke':
+          return jsonEncode({
+            'ok': true,
+            'result': {'ok': true, 'nodeVersion': 'v26.10.0', 'runtimeVersion': 'test'},
+          });
+        default:
+          throw StateError('Unexpected call ${call.method}');
+      }
+    });
+    await runtime.importLocalPluginForTesting(source.path);
+    expect(calls, ['runtimePaths', 'restart', 'invoke']);
+    expect(await source.readAsBytes(), [1, 2, 3]);
+  }, skip: !const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME'));
+
   test(
     'waits for an admitted invocation before restarting the OHOS VM',
     () async {
