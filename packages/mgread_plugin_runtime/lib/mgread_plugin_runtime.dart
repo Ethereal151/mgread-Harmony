@@ -26,6 +26,7 @@ import 'src/windows_job_object.dart';
 import 'src/browser_session_host.dart';
 import 'src/windows_browser_session_host.dart';
 import 'src/ohos_browser_session_host.dart';
+import 'src/source_account_platform.dart';
 
 export 'src/ohos_browser_session_surface.dart';
 export 'src/ohos_browser_session_host.dart';

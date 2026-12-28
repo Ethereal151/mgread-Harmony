@@ -874,7 +874,7 @@ InstalledPlugin _decodeInstalledPlugin(Object? value) {
   return InstalledPlugin(
     account:
         engine == PluginEngine.node &&
-            (Platform.isWindows || Platform.isAndroid)
+            supportsSourceAccountPlatform(Platform.operatingSystem)
         ? PluginWebsiteAccount._decode(item)
         : null,
     engine: engine,
