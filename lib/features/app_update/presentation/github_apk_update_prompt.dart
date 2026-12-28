@@ -9,11 +9,14 @@ library;
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:mg_read/shared/presentation/motion/app_motion.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 
 import 'package:mg_read/features/app_update/application/github_apk_update.dart';
+import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'github_apk_update_tv_prompt.dart';
 
@@ -31,9 +34,17 @@ Future<bool?> showGitHubApkUpdatePrompt(
     (context) => TvModeScope.isEnabled(context)
         ? GitHubApkUpdateTvPrompt(
             notes: _releaseNotesForPrompt(release.releaseNotes),
+            installLabel: release.version.platform == AppUpdatePlatform.ohos ? '前往下载' : '下载安装',
             onOpenRelease: () => unawaited((openReleasePage ?? _openReleasePage)(release.releaseUrl)),
             onLater: () => Navigator.of(context).pop(false),
-            onInstall: () => Navigator.of(context).pop(true),
+            onInstall: () async {
+              if (release.version.platform == AppUpdatePlatform.ohos) {
+                final opened = await (openReleasePage ?? _openReleasePage)(release.releaseUrl);
+                if (opened && context.mounted) Navigator.of(context).pop(false);
+                return;
+              }
+              Navigator.of(context).pop(true);
+            },
           )
         : MotionAlertDialog(
             key: const Key('github-apk-update-prompt'),
@@ -74,8 +85,15 @@ Future<bool?> showGitHubApkUpdatePrompt(
               ),
               FilledButton(
                 key: const Key('github-apk-update-install'),
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('下载安装'),
+                onPressed: () async {
+                  if (release.version.platform == AppUpdatePlatform.ohos) {
+                    final opened = await (openReleasePage ?? _openReleasePage)(release.releaseUrl);
+                    if (opened && context.mounted) Navigator.of(context).pop(false);
+                    return;
+                  }
+                  Navigator.of(context).pop(true);
+                },
+                child: Text(release.version.platform == AppUpdatePlatform.ohos ? '前往下载' : '下载安装'),
               ),
             ],
           ),
@@ -90,7 +108,8 @@ String _releaseNotesForPrompt(String releaseNotes) {
   return lines.where((line) => !line.startsWith('完整提交范围：')).join('\n').trim();
 }
 
-Future<bool> _openReleasePage(Uri uri) => launchUrl(uri, mode: LaunchMode.externalApplication);
+Future<bool> _openReleasePage(Uri uri) =>
+    Platform.operatingSystem == 'ohos' ? OhosSystemClient.openUri(uri) : launchUrl(uri, mode: LaunchMode.externalApplication);
 
 Future<void> showGitHubApkUpdateInstallProgress(
   BuildContext context,

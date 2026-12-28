@@ -1,9 +1,37 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:mg_read/features/app_update/application/github_apk_update.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 
 void main() {
+  test('selects the stable Harmony HAP with its published digest', () {
+    final asset = <String, Object?>{'name': 'MgRead-0.15.40+564-ohos-arm64.hap', 'size': 12345, 'digest': 'sha256:${'a' * 64}'};
+    final metadata = <String, Object?>{
+      'tag_name': 'v0.15.40+564',
+      'draft': false,
+      'prerelease': false,
+      'published_at': '2026-12-01T00:00:00Z',
+      'assets': [asset],
+    };
+    GitHubApkRelease? parse() => parseOhosGitHubRelease(utf8.encode(jsonEncode(metadata)), packageName: 'com.example.app');
+    final release = parse()!;
+    expect(release.version.platform, AppUpdatePlatform.ohos);
+    expect(release.version.buildNumber, 564);
+    expect(release.packageName, 'com.example.app');
+    expect(release.sha256, 'a' * 64);
+    expect(release.apkUrl.host, 'github.com');
+    asset['digest'] = null;
+    expect(parse(), isNull);
+    asset['digest'] = 'sha256:${'a' * 64}';
+    asset['name'] = 'MgRead-0.15.40+564-android-arm64.apk';
+    expect(parse(), isNull);
+    asset['name'] = 'MgRead-0.15.40+564-ohos-arm64.hap';
+    metadata['prerelease'] = true;
+    expect(parse(), isNull);
+  });
+
   final release = GitHubApkRelease(
     version: AppVersionInfo(platform: AppUpdatePlatform.android, version: '0.10.18', buildNumber: 388),
     apkUrl: Uri(scheme: 'https', host: 'github.com', path: '/lingy-Mg/mg_read/releases/download/v0.10.18+388/MgRead.apk'),

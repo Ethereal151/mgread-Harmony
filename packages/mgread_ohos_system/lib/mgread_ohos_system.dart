@@ -63,7 +63,8 @@ final class OhosSystemClient {
     final model = value['model'];
     final label = value['label'];
     if (model is! String || model.trim().isEmpty || label is! String || label.trim().isEmpty) return null;
-    return OhosDeviceInfo(model: model, label: label);
+    final deviceType = value['deviceType'];
+    return OhosDeviceInfo(model: model, label: label, deviceType: deviceType is String ? deviceType : null);
   }
 
   /// Returns the current UIAbility files directory from the OHOS context.
@@ -124,10 +125,13 @@ final class OhosPackageInfo {
 }
 
 final class OhosDeviceInfo {
-  const OhosDeviceInfo({required this.model, required this.label});
+  const OhosDeviceInfo({required this.model, required this.label, this.deviceType});
 
   final String model;
   final String label;
+  final String? deviceType;
+
+  bool get isTelevision => deviceType == 'tv';
 }
 
 final class OhosCapabilityProbe {

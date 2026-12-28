@@ -23,6 +23,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 
 import 'package:mg_read/features/lan_sync/application/app_update_service.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_checksum.dart';
@@ -69,6 +70,12 @@ final githubApkUpdateCoordinatorProvider = Provider<GitHubApkUpdateCoordinator>(
   return GitHubApkUpdateCoordinator(
     currentVersion: service.currentVersion,
     downloadAndInstall: (release, {onProgress}) async {
+      if (release.version.platform == AppUpdatePlatform.ohos) {
+        if (!await OhosSystemClient.openUri(release.releaseUrl)) {
+          throw StateError('github_release_page_unavailable');
+        }
+        return;
+      }
       await service.ensureInstallPermission();
       final prepared = await release.download(onProgress: onProgress);
       try {
@@ -113,6 +120,7 @@ final class GitHubApkRelease {
     this.commitUrl,
     this.compareUrl,
     this.checksumUrl,
+    this.packageName = 'com.mgread.mg_read',
   });
 
   final AppVersionInfo version;
@@ -137,6 +145,7 @@ final class GitHubApkRelease {
   final Uri? commitUrl;
   final Uri? compareUrl;
   final Uri? checksumUrl;
+  final String packageName;
 
   /// Stable machine-readable release record for diagnostics and update logs.
   Map<String, Object?> toJson() => <String, Object?>{
@@ -232,7 +241,7 @@ final class GitHubApkRelease {
       return PreparedAppPackage(
         descriptor: AppPackageDescriptor(
           version: version,
-          packageName: 'com.mgread.mg_read',
+          packageName: packageName,
           bytes: verified.bytes,
           checksum: verified.checksum,
           fileName: apkName,
@@ -329,11 +338,13 @@ final class GitHubApkUpdateCoordinator {
     HttpClient Function()? httpClientFactory,
     Uri? manifestUri,
     bool? isAndroid,
+    bool? isOhos,
   }) : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
        _clock = clock ?? DateTime.now,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _manifestUri = manifestUri ?? Uri.parse(githubApkUpdateManifestUrl),
-       _isAndroid = isAndroid ?? Platform.isAndroid;
+       _isAndroid = isAndroid ?? Platform.isAndroid,
+       _isOhos = isOhos ?? (isAndroid == null && Platform.operatingSystem == 'ohos');
 
   final Future<AppVersionInfo> Function() _currentVersion;
   final Future<void> Function(GitHubApkRelease release, {GitHubApkDownloadProgressCallback? onProgress}) _downloadAndInstall;
@@ -342,13 +353,14 @@ final class GitHubApkUpdateCoordinator {
   final HttpClient Function() _httpClientFactory;
   final Uri _manifestUri;
   final bool _isAndroid;
+  final bool _isOhos;
   Future<UpdateCheckResult<GitHubApkRelease>>? _checkInFlight;
   final AutomaticCheckTiming _timing = AutomaticCheckTiming();
   bool _timingLoaded = false;
   Future<void>? _installInFlight;
 
   Future<UpdateCheckResult<GitHubApkRelease>> checkForUpdate({bool force = false}) async {
-    if (!_isAndroid) return const UpdateCheckResult(UpdateCheckStatus.unsupported);
+    if (!_isAndroid && !_isOhos) return const UpdateCheckResult(UpdateCheckStatus.unsupported);
     final current = _checkInFlight;
     if (current != null) {
       final result = await current;
@@ -358,7 +370,7 @@ final class GitHubApkUpdateCoordinator {
   }
 
   Future<void> install(GitHubApkRelease release, {GitHubApkDownloadProgressCallback? onProgress}) {
-    if (!_isAndroid) return Future<void>.value();
+    if (!_isAndroid && !_isOhos) return Future<void>.value();
     return _installInFlight ??= _downloadAndInstall(release, onProgress: onProgress).whenComplete(() => _installInFlight = null);
   }
 
@@ -371,8 +383,9 @@ final class GitHubApkUpdateCoordinator {
     HttpClient? client;
     try {
       client = _httpClientFactory();
-      final requestUri = _manifestUri.replace(
-        queryParameters: <String, String>{..._manifestUri.queryParameters, 'check': '${now.microsecondsSinceEpoch}'},
+      final manifestUri = _isOhos ? Uri.parse('https://api.github.com/repos/Ethereal151/mgread-Harmony/releases/latest') : _manifestUri;
+      final requestUri = manifestUri.replace(
+        queryParameters: <String, String>{...manifestUri.queryParameters, 'check': '${now.microsecondsSinceEpoch}'},
       );
       final request = await client.getUrl(requestUri).timeout(_requestTimeout);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
@@ -381,11 +394,15 @@ final class GitHubApkUpdateCoordinator {
       final response = await request.close().timeout(_requestTimeout);
       if (response.statusCode != HttpStatus.ok) throw HttpException('Update HTTP ${response.statusCode}');
       final body = await _readBounded(response, _maxReleaseMetadataBytes).timeout(_requestTimeout);
-      final release = _parseManifest(body);
+      final release = _isOhos
+          ? parseOhosGitHubRelease(body, packageName: (await OhosSystemClient.getPackageInfo())?.packageName ?? '')
+          : _parseManifest(body);
       if (release == null) throw const FormatException('Invalid update manifest');
       final local = await _currentVersion();
       _timing.complete(now, success: true);
-      if (local.platform != AppUpdatePlatform.android) return const UpdateCheckResult(UpdateCheckStatus.unsupported);
+      if (local.platform != (_isOhos ? AppUpdatePlatform.ohos : AppUpdatePlatform.android)) {
+        return const UpdateCheckResult(UpdateCheckStatus.unsupported);
+      }
       return isRemoteAppUpgrade(release.version, local)
           ? UpdateCheckResult(UpdateCheckStatus.available, value: release)
           : const UpdateCheckResult(UpdateCheckStatus.upToDate);
@@ -523,6 +540,58 @@ Uri? _githubUri(Object? value) {
   final uri = Uri.tryParse(value);
   if (uri == null || uri.scheme != 'https' || uri.host != 'github.com') return null;
   return uri;
+}
+
+/// Reads the HAP asset from the Harmony repository's stable release.
+/// The published asset digest and size are required.
+GitHubApkRelease? parseOhosGitHubRelease(List<int> bytes, {required String packageName}) {
+  if (!RegExp(r'^[A-Za-z0-9._-]{1,256}$').hasMatch(packageName)) return null;
+  try {
+    final data = jsonDecode(utf8.decode(bytes));
+    if (data is! Map<String, dynamic> || data['draft'] != false || data['prerelease'] != false) return null;
+    final tag = data['tag_name'];
+    if (tag is! String) return null;
+    final match = RegExp(r'^v(\d+\.\d+\.\d+)\+(\d+)$').firstMatch(tag);
+    final build = match == null ? null : int.tryParse(match.group(2)!);
+    final published = DateTime.tryParse(data['published_at'] as String? ?? '');
+    final assets = data['assets'];
+    if (match == null || build == null || build > 2147483647 || published == null || assets is! List) return null;
+    final version = AppVersionInfo(platform: AppUpdatePlatform.ohos, version: match.group(1)!, buildNumber: build);
+    final name = 'MgRead-${version.version}+$build-ohos-arm64.hap';
+    final matches = assets.where((asset) => asset is Map && asset['name'] == name).toList();
+    if (matches.length != 1) return null;
+    final asset = matches.single as Map;
+    final digest = asset['digest'];
+    final size = asset['size'];
+    if (digest is! String ||
+        !RegExp(r'^sha256:[a-fA-F0-9]{64}$').hasMatch(digest) ||
+        size is! int ||
+        size <= 0 ||
+        size > appUpdateMaxPackageBytes) {
+      return null;
+    }
+    final url = Uri.https('github.com', '/Ethereal151/mgread-Harmony/releases/download/$tag/$name');
+    final releaseUrl = Uri.https('github.com', '/Ethereal151/mgread-Harmony/releases/tag/$tag');
+    return GitHubApkRelease(
+      version: version,
+      packageName: packageName,
+      apkUrl: url,
+      apkName: name,
+      sha256: digest.substring(7).toLowerCase(),
+      repository: 'Ethereal151/mgread-Harmony',
+      title: data['name'] is String ? data['name'] as String : tag,
+      tag: tag,
+      releaseUrl: releaseUrl,
+      tagUrl: Uri.https('github.com', '/Ethereal151/mgread-Harmony/tree/$tag'),
+      publishedAt: published,
+      author: 'Ethereal151',
+      targetCommitish: 'main',
+      releaseNotes: data['body'] is String ? data['body'] as String : '',
+      assets: [GitHubApkReleaseAsset(name: name, downloadUrl: url, size: size, downloadCount: 0, contentType: 'application/octet-stream')],
+    );
+  } on Object {
+    return null;
+  }
 }
 
 Uri? _githubAvatarUri(Object? value) {

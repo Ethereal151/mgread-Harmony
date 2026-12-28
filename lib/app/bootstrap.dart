@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
+import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 import 'package:mg_read/app/app.dart';
 import 'package:mg_read/app/app_content_library_source_prefetcher_coordinator.dart';
 import 'package:mg_read/app/app_diagnostics_boundary.dart';
@@ -579,6 +580,13 @@ LibraryItemSummary _summaryFromShelfRequest(String mutationId, BookshelfAddReque
 );
 
 Future<bool> _detectTelevision() async {
+  if (Platform.operatingSystem == 'ohos') {
+    try {
+      return (await OhosSystemClient.getDeviceInfo().timeout(const Duration(seconds: 2)))?.isTelevision ?? false;
+    } on Object {
+      return false;
+    }
+  }
   if (!Platform.isAndroid) return false;
   try {
     return await const MethodChannel('mgread/device_profile').invokeMethod<bool>('isTelevision').timeout(const Duration(seconds: 2)) ??

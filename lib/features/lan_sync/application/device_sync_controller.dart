@@ -520,7 +520,7 @@ final class DeviceSyncController extends _DeviceSyncOperationsBase {
     if (!_syncEnabled) return;
     await start();
     if (!_foregroundDesired) return;
-    if (pushChanges && Platform.isAndroid) {
+    if (pushChanges && (Platform.isAndroid || Platform.operatingSystem == 'ohos')) {
       _scheduleMobileDevelopmentSync();
       return;
     }

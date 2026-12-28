@@ -509,7 +509,7 @@ export default class MgReadOhosSystemPlugin implements FlutterPlugin, MethodCall
     try {
       const model = deviceInfo.productModel
       const alias = deviceInfo.productModelAlias
-      result.success({model, label: alias.length > 0 ? alias : model})
+      result.success({model, label: alias.length > 0 ? alias : model, deviceType: deviceInfo.deviceType})
     } catch (error) {
       result.error('device_info_failed', this.errorMessage(error), null)
     }

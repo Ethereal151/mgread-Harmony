@@ -17,12 +17,14 @@ class GitHubApkUpdateTvPrompt extends StatefulWidget {
     required this.onOpenRelease,
     required this.onLater,
     required this.onInstall,
+    this.installLabel = '下载安装',
     super.key,
   });
   final String notes;
   final VoidCallback onOpenRelease;
   final VoidCallback onLater;
   final VoidCallback onInstall;
+  final String installLabel;
 
   @override
   State<GitHubApkUpdateTvPrompt> createState() => _GitHubApkUpdateTvPromptState();
@@ -131,7 +133,7 @@ class _GitHubApkUpdateTvPromptState extends State<GitHubApkUpdateTvPrompt> {
                       onPressed: widget.onLater,
                       child: const Text('稍后'),
                     ),
-                    TvFocusable(key: const Key('github-apk-update-install'), onPressed: widget.onInstall, child: const Text('下载安装')),
+                    TvFocusable(key: const Key('github-apk-update-install'), onPressed: widget.onInstall, child: Text(widget.installLabel)),
                   ],
                 ),
               ],
