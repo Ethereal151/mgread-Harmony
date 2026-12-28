@@ -12,6 +12,7 @@ import {
   EventChannel,
 } from '@ohos/flutter_ohos'
 import fs from '@ohos.file.fs'
+import fileUri from '@ohos.file.fileuri'
 import common from '@ohos.app.ability.common'
 import { picker } from '@kit.CoreFileKit'
 import mgreadNodeHost from 'libmgread_node_host.so'
@@ -37,6 +38,7 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
   private assets?: FlutterAssets
   private runtimeReady = false
   private runtimeInitialization?: Promise<void>
+  private nextPluginPick: number = 0
 
   getUniqueClassName(): string {
     return 'OhosRuntimePlugin'
@@ -226,20 +228,21 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
         return
       }
       const selectedUri = selected[0]
-      const lowerUri = selectedUri.toLowerCase()
+      const lowerName = new fileUri.FileUri(selectedUri).name.toLowerCase()
       let suffix: string
-      if (lowerUri.endsWith('.mgplugin.js')) {
+      if (lowerName.endsWith('.mgplugin.js')) {
         suffix = '.mgplugin.js'
-      } else if (lowerUri.endsWith('.mgplugin')) {
+      } else if (lowerName.endsWith('.mgplugin')) {
         suffix = '.mgplugin'
       } else {
         result.error('file_name_invalid', 'The selected file is not a MgRead plugin artifact.', null)
         return
       }
-      const target = `${context.cacheDir}/mgread-plugin-import-${Date.now()}${suffix}`
+      const target = `${context.cacheDir}/mgread-plugin-import-${Date.now()}-${this.nextPluginPick++}${suffix}`
       try {
         await this.copyFile(selectedUri, target)
       } catch (error) {
+        try { await fs.unlink(target) } catch (_) { /* no partial copy */ }
         result.error('file_read_failed', this.errorMessage(error), null)
         return
       }
@@ -355,13 +358,11 @@ export default class OhosRuntimePlugin implements FlutterPlugin, MethodCallHandl
     let target: fs.File | undefined
     try {
       source = await fs.open(sourcePath, fs.OpenMode.READ_ONLY)
+      const size = (await fs.stat(source.fd)).size
+      if (size <= 0 || size > 256 * 1024 * 1024) throw new Error('plugin_size_invalid')
       target = await fs.open(targetPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
-      const buffer = new ArrayBuffer(64 * 1024)
-      let read = await fs.read(source.fd, buffer)
-      while (read > 0) {
-        await fs.write(target.fd, buffer.slice(0, read))
-        read = await fs.read(source.fd, buffer)
-      }
+      await fs.copyFile(source.fd, target.fd)
+      if ((await fs.stat(target.fd)).size > 256 * 1024 * 1024) throw new Error('plugin_size_invalid')
     } finally {
       if (source !== undefined) await fs.close(source.fd)
       if (target !== undefined) await fs.close(target.fd)
