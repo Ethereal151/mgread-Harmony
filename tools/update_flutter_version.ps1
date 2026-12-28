@@ -3,7 +3,10 @@ param(
     [ValidateSet('small', 'large')]
     [string]$ChangeType = 'small',
 
-    [string]$PubspecPath = (Join-Path $PSScriptRoot '..\pubspec.yaml')
+    [string]$PubspecPath = (Join-Path $PSScriptRoot '..\pubspec.yaml'),
+
+    [ValidatePattern('^0\.\d+\.\d+(?:\+\d+)?$')]
+    [string]$TargetVersion
 )
 
 Set-StrictMode -Version Latest
@@ -30,21 +33,24 @@ if ($major -ne 0) {
 }
 
 $oldVersion = "$major.$minor.$patch"
-if ($ChangeType -eq 'small') {
-    $patch++
+if ($TargetVersion) {
+    $newVersion = $TargetVersion
 } else {
-    $minor++
-    $patch = 0
+    if ($ChangeType -eq 'small') {
+        $patch++
+    } else {
+        $minor++
+        $patch = 0
+    }
+
+    $newVersion = "$major.$minor.$patch"
+    if ($match.Groups['build'].Success) {
+        $build = [int]$match.Groups['build'].Value + 1
+        $newVersion += "+$build"
+    }
 }
 
-$newVersion = "$major.$minor.$patch"
-$buildSuffix = ''
-if ($match.Groups['build'].Success) {
-    $build = [int]$match.Groups['build'].Value + 1
-    $buildSuffix = "+$build"
-}
-
-$newLine = "version: $newVersion$buildSuffix"
+$newLine = "version: $newVersion"
 $updatedContent = $content.Substring(0, $match.Index) +
     $newLine +
     $content.Substring($match.Index + $match.Length)
@@ -52,4 +58,4 @@ $updatedContent = $content.Substring(0, $match.Index) +
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText($resolvedPubspecPath, $updatedContent, $utf8NoBom)
 
-Write-Output "Flutter version: $oldVersion$($match.Groups['build'].Value | ForEach-Object { if ($_ -ne '') { "+$_" } }) -> $newVersion$buildSuffix ($ChangeType change)"
+Write-Output "Flutter version: $oldVersion$($match.Groups['build'].Value | ForEach-Object { if ($_ -ne '') { "+$_" } }) -> $newVersion"
