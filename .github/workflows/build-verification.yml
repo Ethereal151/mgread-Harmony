@@ -1,4 +1,4 @@
-name: OHOS arm64 release
+name: OHOS arm64 release App Pack
 
 on:
   push:
@@ -25,7 +25,7 @@ permissions:
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
-    name: Build signed OHOS arm64 HAP
+    name: Build signed OHOS arm64 release App Pack
     runs-on: [self-hosted, Windows, ohos]
     timeout-minutes: 120
     environment:
@@ -182,9 +182,13 @@ jobs:
             throw "OHOS arm64 release build failed with exit code $LASTEXITCODE"
           }
 
-      - name: Package HAP only
+      - name: Package and sign ARM64 release App Pack
         id: package
         shell: pwsh
+        env:
+          OHOS_KEY_ALIAS: ${{ secrets.OHOS_KEY_ALIAS }}
+          OHOS_KEY_PASSWORD: ${{ secrets.OHOS_KEY_PASSWORD }}
+          OHOS_STORE_PASSWORD: ${{ secrets.OHOS_STORE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $outputRoot = Join-Path $env:GITHUB_WORKSPACE '.mgread-build/ohos/release-arm64/output'
@@ -203,16 +207,47 @@ jobs:
           }
           $releaseRoot = Join-Path $env:RUNNER_TEMP 'mgread-ohos-release'
           New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
-          $assetName = "MgRead-$version-ohos-arm64.hap"
+          $sdkTools = 'D:/DevEco Studio/sdk/default/openharmony/toolchains/lib'
+          $java = 'D:/DevEco Studio/jbr/bin/java.exe'
+          $packer = Join-Path $sdkTools 'app_packing_tool.jar'
+          $signer = Join-Path $sdkTools 'hap-sign-tool.jar'
+          foreach ($tool in @($java, $packer, $signer)) {
+            if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
+              throw "Required OHOS App Pack tool is missing: $tool"
+            }
+          }
+          $signingRoot = Join-Path $env:RUNNER_TEMP 'mgread-ohos-signing'
+          $packInfo = Join-Path $signingRoot 'pack.info'
+          $archive = [IO.Compression.ZipFile]::OpenRead($hap.FullName)
+          try {
+            $entry = $archive.GetEntry('pack.info')
+            if ($null -eq $entry) { throw 'Signed HAP does not contain pack.info' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $packInfo, $true)
+          } finally {
+            $archive.Dispose()
+          }
+          $unsignedApp = Join-Path $signingRoot 'unsigned.app'
+          & $java -jar $packer --mode app --hap-path $hap.FullName --pack-info-path $packInfo --out-path $unsignedApp --force true
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $unsignedApp -PathType Leaf)) {
+            throw 'OHOS App Pack creation failed'
+          }
+          $assetName = "MgRead-$version-ohos-arm64-release.app"
           $assetPath = Join-Path $releaseRoot $assetName
-          Copy-Item -LiteralPath $hap.FullName -Destination $assetPath -Force
+          & $java -jar $signer sign-app -keyAlias $env:OHOS_KEY_ALIAS -signAlg 'SHA256withECDSA' -mode localSign `
+            -appCertFile (Join-Path $signingRoot 'release.cer') -profileFile (Join-Path $signingRoot 'release.p7b') `
+            -inFile $unsignedApp -keystoreFile (Join-Path $signingRoot 'release.p12') -outFile $assetPath `
+            -keyPwd $env:OHOS_KEY_PASSWORD -keystorePwd $env:OHOS_STORE_PASSWORD
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
+            throw 'OHOS App Pack signing failed'
+          }
+          Copy-Item -LiteralPath $hap.FullName -Destination (Join-Path $releaseRoot "MgRead-$version-ohos-arm64.hap") -Force
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Upload signed HAP
+      - name: Upload signed App Pack
         uses: actions/upload-artifact@v7
         with:
           name: mgread-ohos-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/mgread-ohos-release/MgRead-${{ steps.package.outputs.version }}-ohos-arm64.hap
+          path: ${{ runner.temp }}/mgread-ohos-release/MgRead-${{ steps.package.outputs.version }}-ohos-arm64-release.app
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -245,7 +280,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download signed HAP
+      - name: Download signed App Pack
         uses: actions/download-artifact@v8
         with:
           name: mgread-ohos-arm64-${{ github.sha }}
@@ -262,8 +297,8 @@ jobs:
           set -euo pipefail
           tag="v${VERSION}"
           title="MgRead v${VERSION} OHOS arm64"
-          notes="Automated signed OHOS arm64 HAP built from commit ${SOURCE_COMMIT}."
-          assets=(release/*.hap)
+          notes="Automated signed OHOS arm64 release App Pack built from commit ${SOURCE_COMMIT}."
+          assets=(release/*.app)
           if [ ! -e "${assets[0]}" ]; then
             echo 'No release assets were downloaded.' >&2
             exit 1
