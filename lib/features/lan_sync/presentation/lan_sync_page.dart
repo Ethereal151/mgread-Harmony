@@ -22,6 +22,7 @@ import 'package:mg_read/platform/platform_capabilities.dart';
 
 import 'package:mg_read/app/app_theme.dart';
 import 'package:mg_read/features/lan_sync/application/app_transfer_controller.dart';
+import 'package:mg_read/features/lan_sync/application/app_update_service.dart';
 import 'package:mg_read/features/lan_sync/application/device_sync_controller.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_controller.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_preference.dart';
@@ -49,6 +50,13 @@ part 'lan_sync_app_transfer_actions.dart';
 part 'lan_sync_paired_device_actions.dart';
 part 'lan_sync_page_cards.dart';
 part 'lan_sync_status_widgets.dart';
+
+final _ohosCanSendAppProvider = FutureProvider<bool>((ref) async {
+  final service = ref.watch(appUpdateServiceProvider);
+  final current = await service.currentVersion();
+  final offers = await service.availablePackages();
+  return offers.any((offer) => offer.available && offer.version.platform == current.platform);
+});
 
 class LanSyncPage extends ConsumerStatefulWidget {
   const LanSyncPage({required this.onBackRequested, required this.onDestinationRequested, super.key});
@@ -91,7 +99,7 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
     final deviceState = ref.watch(deviceSyncControllerProvider);
     final syncEnabled = ref.watch(lanSyncEnabledProvider);
     final tokens = AppThemeTokens.of(context);
-    final canSendApp = !platformCapabilities.isOhos;
+    final canSendApp = !platformCapabilities.isOhos || ref.watch(_ohosCanSendAppProvider).value == true;
     final devices = <Widget>[
       LanSyncOverviewCard(enabled: syncEnabled, onChanged: (value) => unawaited(_setSyncEnabled(value))),
       if (syncEnabled) ...<Widget>[
@@ -112,7 +120,7 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
         key: const Key('lan-sync-send-app'),
         icon: Icons.mobile_friendly_rounded,
         title: '发送 App',
-        description: canSendApp ? '将当前 App 安装包发送给局域网中的其他设备' : '鸿蒙普通应用无法读取自身安装 HAP，请从电脑或安卓设备发送',
+        description: canSendApp ? '将当前 App 安装包发送给局域网中的其他设备' : '当前设备无法读取已安装的 HAP，可从其他设备发送',
         actionLabel: '发送 App',
         onTap: canSendApp && !appState.active ? _showAppTransferSheet : null,
       ),
