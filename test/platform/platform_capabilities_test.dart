@@ -29,7 +29,7 @@ void main() {
     expect(capabilities.supportsOhosSourceSystemProxy, isTrue);
     expect(capabilities.supportsOhosPlayerHttpProxy, isFalse);
     expect(capabilities.supportsOhosVideoBufferedPosition, isTrue);
-    expect(capabilities.supportsOhosVideoEnhancement, isFalse);
+    expect(capabilities.supportsOhosVideoEnhancement, isTrue);
     expect(capabilities.supportsOhosSystemVolume, isFalse);
     expect(capabilities.supportsOhosReaderVolumeKeys, isTrue);
   });

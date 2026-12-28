@@ -15,6 +15,7 @@ import '../api/controller.dart';
 import '../api/models.dart';
 import '../api/prepared_session.dart';
 import '../backend/media_kit_video_playback_backend.dart';
+import '../backend/ohos_video_playback_backend.dart';
 import 'video_backend_command_queue.dart';
 import 'video_episode_resolution.dart';
 import 'video_episode_selection.dart';

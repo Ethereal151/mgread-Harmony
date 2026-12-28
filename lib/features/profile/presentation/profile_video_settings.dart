@@ -7,6 +7,7 @@ library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -178,14 +179,17 @@ class _ProfileVideoSettingsState extends ConsumerState<ProfileVideoSettings> {
           onSelect: (value) => _selectAdFilter(value == 'on'),
         ),
         const SizedBox(height: AppSpacing.regular),
-        _choices(
-          id: 'video-decoder',
-          title: '视频解码',
-          description: '自动保留设备兼容策略；软件解码更依赖处理器性能。修改后重新打开视频生效。',
-          selected: settings.get(AppSettingKeys.videoDecoderMode),
-          options: const [('auto', '自动（推荐）'), ('hardware', '硬件优先'), ('software', '软件解码')],
-          onSelect: (value) => _selectVideo(value, decoder: true),
-        ),
+        if (!kIsWeb && Platform.operatingSystem == 'ohos')
+          Text('视频解码由鸿蒙 AVPlayer 自动选择。', style: TextStyle(color: muted))
+        else
+          _choices(
+            id: 'video-decoder',
+            title: '视频解码',
+            description: '自动保留设备兼容策略；软件解码更依赖处理器性能。修改后重新打开视频生效。',
+            selected: settings.get(AppSettingKeys.videoDecoderMode),
+            options: const [('auto', '自动（推荐）'), ('hardware', '硬件优先'), ('software', '软件解码')],
+            onSelect: (value) => _selectVideo(value, decoder: true),
+          ),
         if (_android) ...[
           const SizedBox(height: AppSpacing.regular),
           _choices(

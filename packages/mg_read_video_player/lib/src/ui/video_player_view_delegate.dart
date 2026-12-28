@@ -79,6 +79,10 @@ mixin _VideoPlayerViewDelegate on State<VideoPlayerView>
   @override
   Future<void> setEnhancementMode(VideoEnhancementMode mode) async {
     final backend = _player._backend;
+    if (widget.supportsEnhancement && backend is OhosVideoPlaybackBackend) {
+      await backend.setEnhancementMode(mode);
+      return;
+    }
     if (!widget.supportsEnhancement ||
         backend is! MediaKitVideoPlaybackBackend) {
       if (mode == VideoEnhancementMode.off) return;

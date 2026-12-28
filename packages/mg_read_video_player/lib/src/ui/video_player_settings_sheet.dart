@@ -8,6 +8,8 @@
 /// - This panel only emits existing chrome callbacks and owns no playback state.
 library;
 
+import 'dart:io';
+
 // Cross-file UI helpers are intentionally package-private despite Dart's
 // library-level public naming rules.
 // ignore_for_file: public_member_api_docs
@@ -103,13 +105,19 @@ final class _VideoPlayerSettingsSheetState
 
   Future<void> _setEnhancementMode(bool enabled) async {
     final mode = enabled
-        ? VideoEnhancementMode.anime4kFast
+        ? Platform.operatingSystem == 'ohos'
+              ? VideoEnhancementMode.ohosSuperResolution
+              : VideoEnhancementMode.anime4kFast
         : VideoEnhancementMode.off;
     try {
       await widget.onEnhancementMode(mode);
       if (mounted) setState(() => _enhancementMode = mode);
     } on Object {
-      // A missing or unsupported native shader leaves the current mode intact.
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('当前设备无法启用视频增强')));
+      }
     }
   }
 
@@ -204,9 +212,12 @@ final class _VideoPlayerSettingsSheetState
             if (widget.supportsEnhancement)
               _SettingsRow(
                 icon: Icons.auto_awesome_outlined,
-                label: '动漫高清修复',
+                label: Platform.operatingSystem == 'ohos' ? '视频超分辨率' : '动漫高清修复',
                 detail: _enhancementMode == VideoEnhancementMode.off
                     ? '当前关闭'
+                    : _enhancementMode ==
+                          VideoEnhancementMode.ohosSuperResolution
+                    ? '鸿蒙原生超分辨率'
                     : 'Anime4K 快速模式',
                 onTap: () => _setEnhancementMode(
                   _enhancementMode == VideoEnhancementMode.off,

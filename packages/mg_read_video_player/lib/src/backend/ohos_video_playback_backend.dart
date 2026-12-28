@@ -77,6 +77,7 @@ final class OhosVideoPlaybackBackend implements VideoPlaybackBackend {
   double _rate = 1;
   // ignore: prefer_final_fields
   double _volume = 100;
+  VideoEnhancementMode _enhancementMode = VideoEnhancementMode.off;
   bool _disposed = false;
 
   @override
@@ -112,6 +113,7 @@ final class OhosVideoPlaybackBackend implements VideoPlaybackBackend {
         rate: _rate,
         volume: _volume,
         buffering: true,
+        enhancementMode: _enhancementMode,
       ),
     );
     await _closeNativeSession();
@@ -131,6 +133,19 @@ final class OhosVideoPlaybackBackend implements VideoPlaybackBackend {
         play: false,
       );
       if (!_isCurrent(generation)) return;
+      if (_enhancementMode == VideoEnhancementMode.ohosSuperResolution) {
+        try {
+          await _command(
+            'setSuperResolution',
+            arguments: const {'enabled': true},
+          );
+        } on Object {
+          // A different stream or device may not support native enhancement.
+          _enhancementMode = VideoEnhancementMode.off;
+          _emit(_state.value.copyWith(enhancementMode: _enhancementMode));
+        }
+        if (!_isCurrent(generation)) return;
+      }
       _emit(
         _state.value.copyWith(
           duration: result.duration ?? _state.value.duration,
@@ -188,6 +203,19 @@ final class OhosVideoPlaybackBackend implements VideoPlaybackBackend {
     'setVolume',
     arguments: <String, Object?>{'volume': (volume / 100).clamp(0.0, 1.0)},
   )..then<void>((_) => _volume = volume.clamp(0.0, 100.0));
+
+  /// Enables the device's native super-resolution processing when supported.
+  Future<void> setEnhancementMode(VideoEnhancementMode mode) async {
+    if (mode == VideoEnhancementMode.anime4kFast) {
+      throw UnsupportedError('Anime4K is unavailable on HarmonyOS.');
+    }
+    await _command(
+      'setSuperResolution',
+      arguments: {'enabled': mode != VideoEnhancementMode.off},
+    );
+    _enhancementMode = mode;
+    _emit(_state.value.copyWith(enhancementMode: mode));
+  }
 
   Future<void> _command(
     String method, {

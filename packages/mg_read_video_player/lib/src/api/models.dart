@@ -303,6 +303,9 @@ enum VideoEnhancementMode {
 
   /// Anime4K Mode A (Fast), intended for real-time anime playback.
   anime4kFast,
+
+  /// HarmonyOS AVPlayer's device-supported super-resolution processing.
+  ohosSuperResolution,
 }
 
 /// High-level loading state for [VideoPlayerSnapshot].

@@ -270,6 +270,12 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
           return Promise.resolve()
         }, result)
         break
+      case 'setSuperResolution':
+        this.run(args, async (session) => {
+          if (!session.video) throw new Error('video_session_required')
+          await session.player.setSuperResolution(this.booleanValue(args, 'enabled'))
+        }, result)
+        break
       case 'disposeAll':
         this.disposeAll()
         result.success(null)
@@ -335,6 +341,15 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       }
       this.log(`source_set session=${sessionId} state=${player.state}`)
       await this.waitForState(player, 'initialized')
+      if (video) {
+        // AVPlayer requires this strategy before prepare. Unsupported devices
+        // can still use ordinary playback.
+        try {
+          await player.setPlaybackStrategy({enableSuperResolution: true})
+        } catch (error) {
+          this.log(`super_resolution_unavailable session=${sessionId}`)
+        }
+      }
       if (surfaceId !== undefined) {
         player.surfaceId = surfaceId
         session.playerSurfaceId = surfaceId

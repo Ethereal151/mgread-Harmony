@@ -131,7 +131,8 @@ final class PlatformCapabilities {
       OhosPlatformCapability.playerHttpProxy => false,
       // AVPlayer exposes BufferingInfoType.CACHED_DURATION in milliseconds.
       OhosPlatformCapability.videoBufferedPosition => true,
-      OhosPlatformCapability.videoEnhancement => false,
+      // AVPlayer reports unsupported hardware when enabling super resolution.
+      OhosPlatformCapability.videoEnhancement => true,
       // HarmonyOS application APIs can read but cannot directly adjust the
       // global system media volume for a normal third-party application.
       OhosPlatformCapability.systemVolume => false,

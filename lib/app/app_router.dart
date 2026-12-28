@@ -407,7 +407,9 @@ class ProfileRoute extends GoRouteData with $ProfileRoute {
               const PluginCacheRoute().push(context);
             },
             onVideoDownloadsRequested: () => _openVideoDownloads(context),
-            tvRemoteShortcut: Platform.isAndroid || Platform.isIOS ? const CompanionRemoteShortcut() : null,
+            tvRemoteShortcut: Platform.isAndroid || Platform.isIOS || Platform.operatingSystem == 'ohos'
+                ? const CompanionRemoteShortcut()
+                : null,
             onImportExportRequested: () {
               const ImportExportRoute().push(context);
             },
