@@ -29,7 +29,7 @@ function Invoke-MgReadDeviceCommand {
   return $output
 }
 
-$bundle = 'com.ohos.mgread'
+$bundle = 'com.mgread.reader'
 $abi = Invoke-MgReadDeviceCommand @('shell', 'param', 'get', 'const.product.cpu.abilist')
 if ($abi -notmatch 'arm64') {
   Write-Warning 'Install test unavailable. The connected target did not report arm64 support.'
