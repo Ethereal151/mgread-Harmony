@@ -5,7 +5,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 
 class ProfileDetailList extends StatelessWidget {
@@ -46,15 +46,18 @@ class _DocumentBody extends StatelessWidget {
     final position = Scrollable.of(context).position;
     return Focus(
       autofocus: true,
-      onKeyEvent: (node, event) {
+      onKeyEvent: (_, event) {
+        // A mouse selection can focus the read-only license text inside this document.
         if (event is KeyUpEvent) return KeyEventResult.ignored;
-        final direction = switch (event.logicalKey) {
-          LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.pageDown => 1,
-          LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.pageUp => -1,
-          _ => 0,
-        };
-        if (direction == 0 || (direction < 0 && position.extentBefore == 0)) return KeyEventResult.ignored;
-        final next = (position.pixels + position.viewportDimension * .75 * direction).clamp(0.0, position.maxScrollExtent);
+        final step = position.viewportDimension * .75;
+        final next = switch (event.logicalKey) {
+          LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.pageDown => position.pixels + step,
+          LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.pageUp => position.pixels - step,
+          LogicalKeyboardKey.home => position.minScrollExtent,
+          LogicalKeyboardKey.end => position.maxScrollExtent,
+          _ => null,
+        }?.clamp(position.minScrollExtent, position.maxScrollExtent);
+        if (next == null || (next == position.pixels && event.logicalKey == LogicalKeyboardKey.arrowUp)) return KeyEventResult.ignored;
         final duration = AppMotion.effectiveDuration(context, AppMotion.contentChange);
         if (duration == Duration.zero) {
           position.jumpTo(next);

@@ -1,14 +1,96 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/profile/domain/profile_identity.dart';
 import 'package:mg_read/features/profile/presentation/edit_profile_page.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 
 import '../../../core/settings/settings_testkit.dart';
 
 void main() {
+  testWidgets('TV keyboard save waits for the IME to finish and preserves form validation', (tester) async {
+    final settings = AppSettingsManager(store: FakeSettingsStore(), registry: AppSettingKeys.registry);
+    await settings.initialize();
+    addTearDown(settings.close);
+    var saves = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TvModeScope(
+            enabled: true,
+            onChanged: (_) {},
+            child: EditProfilePage(onBackRequested: () => saves++),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> save() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    final name = find.byKey(const Key('edit-profile-display-name'));
+    await tester.enterText(name, '   ');
+    await save();
+    expect(find.text('昵称不能为空'), findsOneWidget);
+    await tester.showKeyboard(name);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(text: 'zi', composing: TextRange(start: 0, end: 2)));
+    await tester.pump();
+    await save();
+    expect(saves, 0);
+    await tester.enterText(name, '子夜');
+    await save();
+    expect(saves, 1);
+    expect(ProfileIdentity.fromSettingValue(settings.get(AppSettingKeys.profileIdentity)).displayName, '子夜');
+  });
+
+  testWidgets('TV editor moves from IME Done to Save and reveals the first invalid field on remote OK', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(640, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final settings = AppSettingsManager(store: FakeSettingsStore(), registry: AppSettingKeys.registry);
+    await settings.initialize();
+    addTearDown(settings.close);
+    var saves = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TvModeScope(
+            enabled: true,
+            onChanged: (_) {},
+            child: EditProfilePage(onBackRequested: () => saves++),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final name = find.byKey(const Key('edit-profile-display-name'));
+    final motto = find.byKey(const Key('edit-profile-motto'));
+    await tester.enterText(name, ' ');
+    await tester.enterText(motto, '读一本书');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text('保存资料'))).hasFocus, isTrue);
+    expect(saves, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(saves, 0);
+    expect(find.text('昵称不能为空'), findsOneWidget);
+    final editor = find.descendant(of: name, matching: find.byType(EditableText));
+    expect(tester.widget<EditableText>(editor).focusNode.hasFocus, isTrue);
+    expect(editor.hitTestable(), findsOneWidget);
+  });
+
   testWidgets('loads, edits, and durably saves the local profile', (WidgetTester tester) async {
     final store = FakeSettingsStore();
     final settings = AppSettingsManager(

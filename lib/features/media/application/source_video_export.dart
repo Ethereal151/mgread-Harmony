@@ -6,17 +6,12 @@ library;
 
 import 'dart:io';
 
-import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:mg_read/features/import_export/data/android_backup_file_exporter.dart';
 
-bool get canExportSourceVideo =>
-    Platform.operatingSystem == 'ohos' || Platform.isAndroid || Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+bool get canExportSourceVideo => Platform.isAndroid || Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
 Future<bool> exportSourceVideo(File file, String fileName, String mimeType) async {
-  if (Platform.operatingSystem == 'ohos') {
-    return OhosSystemClient.exportFile(path: file.path, suggestedName: fileName);
-  }
   if (Platform.isAndroid) {
     return const AndroidBackupFileExporter().exportFile(file.path, fileName: fileName, mimeType: mimeType, deleteSourceAfterExport: false);
   }

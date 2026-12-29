@@ -18,8 +18,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:mg_read/app/app_theme.dart';
-import 'package:mg_read/features/diagnostics/presentation/widgets/runtime_debug_panel.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/features/plugins/presentation/runtime_debug_panel.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/shared/presentation/widgets/app_secondary_page_chrome.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
@@ -71,8 +71,6 @@ class _PluginRuntimeHelpPageState extends ConsumerState<PluginRuntimeHelpPage> {
   Widget build(BuildContext context) {
     final bool canSelectDevelopmentDirectory = Platform.isWindows || Platform.isMacOS;
     final bool canOpenPrivateDirectory = Platform.isWindows || Platform.isMacOS;
-    final bool nativeRuntimeBuild = const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME') && Platform.operatingSystem != 'ohos';
-    final bool ohosHybridRuntimeBuild = Platform.operatingSystem == 'ohos' && const bool.fromEnvironment('MGREAD_OHOS_NATIVE_RUNTIME');
     return MotionScaffold(
       body: SafeArea(
         bottom: false,
@@ -103,14 +101,11 @@ class _PluginRuntimeHelpPageState extends ConsumerState<PluginRuntimeHelpPage> {
                             body: '列表右侧开关控制启停；点击数据源查看详情、检测或卸载。按内容类型和状态筛选，或搜索名称、标识和网址。停用保留数据，卸载会删除运行数据与安装包，书架内容会保留。',
                           ),
                           const SizedBox(height: AppSpacing.regular),
-                          _HelpSection(
+                          const _HelpSection(
                             icon: Icons.add_to_queue_rounded,
                             title: '添加与更新',
-                            body: ohosHybridRuntimeBuild
-                                ? '可导入 Node 安装包、数据源合集或适用于当前鸿蒙设备的 Rust 原生 .so 文件。'
-                                : nativeRuntimeBuild
-                                ? '请选择与当前平台匹配的原生安装包。'
-                                : '在“添加数据源”中选择在线仓库、本地安装包或合集。在线仓库与合集先勾选，再确认安装；更新覆盖会显示版本差异。手动更新在“更多管理”中检查，自动更新在“数据与存储 → 数据源更新”中设置。已下载但未激活的版本会标明下次启动生效。',
+                            body:
+                                '在“添加数据源”中选择在线仓库、本地安装包或合集。在线仓库与合集先勾选，再确认安装；更新覆盖会显示版本差异。手动更新在“更多管理”中检查，自动更新在“数据与存储 → 数据源更新”中设置。已下载但未激活的版本会标明下次启动生效。',
                           ),
                           const SizedBox(height: AppSpacing.regular),
                           const _HelpSection(

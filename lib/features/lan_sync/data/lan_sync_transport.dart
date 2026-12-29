@@ -10,38 +10,22 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_artifact.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_client.dart';
+import 'package:mg_read/features/lan_sync/data/lan_sync_http_file.dart';
 import 'package:mg_read/features/lan_sync/data/native_platform_artifact.dart';
 import 'package:mg_read/features/lan_sync/data/local_document_http_artifact.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_gateway.dart';
 import 'package:mg_read/features/lan_sync/domain/lan_endpoint_policy.dart';
 import 'package:mg_read/features/lan_sync/domain/lan_sync_models.dart';
-import 'package:mgread_ohos_system/mgread_ohos_system.dart';
+
+export 'package:mg_read/features/lan_sync/data/lan_sync_http_client.dart' show LanSyncTransportException;
 
 typedef LanSyncPluginStreamOpener = Future<Stream<List<int>>> Function(LanSyncPluginDescriptor plugin);
 typedef LanSyncLocalDocumentStreamOpener =
     Future<Stream<List<int>>> Function(LanSyncLocalDocumentDescriptor document, {required bool cover});
-
-/// Stable platform identifiers shared by temporary QR and paired sync.
-///
-/// Keep these values aligned with [PairedDevicePlatform.name] and native
-/// artifact target prefixes. Unknown hosts must not silently masquerade as a
-/// supported receiver platform.
-const Set<String> lanSyncPlatformIdentifiers = <String>{'windows', 'macos', 'android', 'ohos'};
-
-String get lanSyncCurrentPlatformIdentifier => Platform.isWindows
-    ? 'windows'
-    : Platform.isMacOS
-    ? 'macos'
-    : Platform.isAndroid
-    ? 'android'
-    : Platform.operatingSystem == 'ohos'
-    ? 'ohos'
-    : 'unknown';
-
-bool isLanSyncPlatformIdentifier(Object? value) => value is String && lanSyncPlatformIdentifiers.contains(value);
 
 sealed class LanSyncSenderEvent {
   const LanSyncSenderEvent();
@@ -79,14 +63,6 @@ final class LanSyncSenderFailed extends LanSyncSenderEvent {
   final StackTrace? stackTrace;
 }
 
-final class LanSyncTransportException implements Exception {
-  const LanSyncTransportException(this.code, {this.reason});
-  final String code;
-  final String? reason;
-  @override
-  String toString() => reason == null ? 'LanSyncTransportException($code)' : 'LanSyncTransportException($code, reason: $reason)';
-}
-
 final class LanSyncSenderService {
   LanSyncSenderService._({
     required this.sessionId,
@@ -121,8 +97,6 @@ final class LanSyncSenderService {
     required LanSyncPluginStreamOpener openPlugin,
     LanSyncLocalDocumentStreamOpener? openLocalDocument,
   }) async {
-    final addresses = await eligibleLanSyncAddresses();
-    if (addresses.isEmpty) throw const LanSyncTransportException('lan_sync_local_network_unavailable');
     final server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     final result = LanSyncSenderService._(
       sessionId: _randomToken(18),
@@ -130,7 +104,7 @@ final class LanSyncSenderService {
       openPlugin: openPlugin,
       openLocalDocument: openLocalDocument,
       server: server,
-      addresses: addresses,
+      addresses: await eligibleLanSyncAddresses(),
     );
     result._start();
     return result;
@@ -179,7 +153,7 @@ final class LanSyncSenderService {
             raw.any((e) => e is! String) ||
             shelf.any((e) => e is! String) ||
             localDocumentsRaw.any((e) => e is! String) ||
-            !isLanSyncPlatformIdentifier(platform)) {
+            platform != null && platform != 'windows' && platform != 'android' && platform != 'macos') {
           throw const LanSyncTransportException('lan_sync_selection_invalid');
         }
         final ids = raw.cast<String>().toSet();
@@ -385,7 +359,13 @@ final class LanSyncReceiverConnection {
       'pluginIds': pluginIds.toList(),
       'shelfItemIds': shelf.toList(),
       'localDocumentIds': localDocumentIds.toList(),
-      'platform': lanSyncCurrentPlatformIdentifier,
+      'platform': Platform.operatingSystem == 'ohos'
+          ? 'ohos'
+          : Platform.isAndroid
+          ? 'android'
+          : Platform.isWindows
+          ? 'windows'
+          : 'macos',
     }, pairingCode);
     final raw = result['plugins'];
     if (raw is! List) throw const LanSyncTransportException('lan_sync_selection_invalid');
@@ -437,43 +417,49 @@ final class LanSyncReceiverConnection {
           onVerificationProgress?.call(plugin, completedBeforePlugin + completed, total);
         },
       );
-      await importPlugin(plugin, _reportImportProgress(stream, plugin, completedBeforePlugin, total, onWriteProgress));
+      try {
+        await importPlugin(
+          plugin,
+          _reportProgress(stream, completedBeforePlugin, total, (completed, total) => onWriteProgress?.call(plugin, completed, total)),
+        );
+      } finally {
+        await stream.dispose();
+      }
       done += plugin.bytes;
       onProgress?.call(done, total);
       onPluginBytesReceived?.call();
     }
     for (final document in localDocuments) {
       final completedBeforeDocument = done;
-      Stream<List<int>>? coverStream;
-      if (document.coverBytes != null) {
-        coverStream = await const LanSyncLocalDocumentHttpClient().download(
-          _base.resolve('/v3/local-documents/${Uri.encodeComponent(document.documentId)}/cover'),
+      if (importLocalDocument == null) throw const LanSyncTransportException('lan_sync_local_document_unsupported');
+      LanSyncDownload? coverStream;
+      LanSyncDownload? original;
+      try {
+        if (document.coverBytes != null) {
+          coverStream = await const LanSyncLocalDocumentHttpClient().download(
+            _base.resolve('/v3/local-documents/${Uri.encodeComponent(document.documentId)}/cover'),
+            document,
+            client: _client,
+            authenticate: (request, _) => request.headers.set('x-mgread-session', pairingCode),
+            cover: true,
+          );
+        }
+        original = await const LanSyncLocalDocumentHttpClient().download(
+          _base.resolve('/v3/local-documents/${Uri.encodeComponent(document.documentId)}/original'),
           document,
           client: _client,
           authenticate: (request, _) => request.headers.set('x-mgread-session', pairingCode),
-          cover: true,
         );
-      }
-      final original = await const LanSyncLocalDocumentHttpClient().download(
-        _base.resolve('/v3/local-documents/${Uri.encodeComponent(document.documentId)}/original'),
-        document,
-        client: _client,
-        authenticate: (request, _) => request.headers.set('x-mgread-session', pairingCode),
-      );
-      if (importLocalDocument == null) throw const LanSyncTransportException('lan_sync_local_document_unsupported');
-      try {
         await importLocalDocument(
           document,
-          _reportLocalProgress(original, completedBeforeDocument, total, onProgress),
+          _reportProgress(original, completedBeforeDocument, total, onProgress),
           coverBytes: coverStream == null
               ? null
-              : _reportLocalProgress(coverStream, completedBeforeDocument + document.originalBytes, total, onProgress),
+              : _reportProgress(coverStream, completedBeforeDocument + document.originalBytes, total, onProgress),
           coverMimeType: document.coverMimeType,
         );
-      } on Object {
-        await _discardStream(original);
-        if (coverStream != null) await _discardStream(coverStream);
-        rethrow;
+      } finally {
+        await discardLocalDocumentStream(original, cover: coverStream);
       }
       done += document.originalBytes + (document.coverBytes ?? 0);
       onProgress?.call(done, total);
@@ -488,30 +474,11 @@ final class LanSyncReceiverConnection {
   }
 }
 
-Stream<List<int>> _reportLocalProgress(Stream<List<int>> source, int before, int total, void Function(int, int)? onProgress) async* {
+Stream<List<int>> _reportProgress(Stream<List<int>> source, int before, int total, void Function(int, int)? onProgress) async* {
   var completed = 0;
   await for (final chunk in source) {
     completed += chunk.length;
     onProgress?.call(before + completed, total);
-    yield chunk;
-  }
-}
-
-Future<void> _discardStream(Stream<List<int>> stream) async {
-  await for (final _ in stream) {}
-}
-
-Stream<List<int>> _reportImportProgress(
-  Stream<List<int>> source,
-  LanSyncPluginDescriptor plugin,
-  int completedBeforePlugin,
-  int totalBytes,
-  void Function(LanSyncPluginDescriptor, int, int)? onProgress,
-) async* {
-  var completed = 0;
-  await for (final chunk in source) {
-    completed += chunk.length;
-    onProgress?.call(plugin, completedBeforePlugin + completed, totalBytes);
     yield chunk;
   }
 }
@@ -578,9 +545,9 @@ bool _requestCoversArtifact(HttpRequest request, int bytes, String etag) {
 
 Future<List<String>> eligibleLanSyncAddresses() async {
   if (Platform.operatingSystem == 'ohos') {
-    final nativeAddresses = await OhosSystemClient.getLocalNetworkAddresses();
+    final addresses = await OhosSystemClient.getLocalNetworkAddresses();
     return selectLanSyncCandidateAddresses(
-      nativeAddresses.map((address) => LanSyncNetworkAddress(interfaceName: 'ohos-network-kit', address: address)),
+      addresses.map((address) => LanSyncNetworkAddress(interfaceName: 'ohos-network-kit', address: address)),
     );
   }
   final candidates = <LanSyncNetworkAddress>[];

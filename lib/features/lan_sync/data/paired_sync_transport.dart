@@ -21,7 +21,7 @@ import 'package:mg_read/features/lan_sync/application/paired_device_repository.d
 import 'package:mg_read/features/lan_sync/data/app_transfer_transport.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_artifact.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_client.dart';
-import 'package:mg_read/features/lan_sync/data/lan_sync_transport.dart';
+import 'package:mg_read/features/lan_sync/data/lan_sync_http_file.dart';
 import 'package:mg_read/features/lan_sync/data/native_platform_artifact.dart';
 import 'local_document_http_artifact.dart';
 import 'package:mg_read/features/lan_sync/domain/lan_endpoint_policy.dart';
@@ -167,12 +167,6 @@ final class PairedSyncHost {
       if (_closed || offersSync != _offersSync) return;
       final bytes = _announcement(offersSync: offersSync, appOffers: appOffers);
       _socket.send(bytes, InternetAddress('255.255.255.255'), discoveryPort);
-      if (Platform.isWindows) {
-        // Windows commonly suppresses broadcast delivery between two local
-        // sockets. Keep the LAN broadcast for real peers and add a loopback
-        // copy so desktop development hosts retain deterministic discovery.
-        _socket.send(bytes, InternetAddress.loopbackIPv4, discoveryPort);
-      }
     } on Object {
       // A later announcement retries.
     } finally {
@@ -200,7 +194,7 @@ final class PairedSyncHost {
     while ((datagram = _socket.receive()) != null) {
       final packet = datagram!;
       try {
-        if (!isLanSyncTransportIpv4(packet.address.address)) continue;
+        if (!isLanSyncPrivateIpv4(packet.address.address)) continue;
         final raw = jsonDecode(utf8.decode(packet.data));
         if (raw is! Map) continue;
         if (raw['kind'] == 'mgread-paired-sync-wake') {
@@ -794,14 +788,19 @@ final class PairedSyncClientSession {
           authenticate: (request, hash) =>
               LanSyncHttpAuthentication.sign(request, deviceId: _identity.deviceId, sharedSecret: _secret, contentChecksum: hash),
         );
-        await gateway.importPluginArchive(plugin, stream);
+        try {
+          await gateway.importPluginArchive(plugin, stream);
+        } finally {
+          await stream.dispose();
+        }
       });
       if (localDocuments.isNotEmpty) {
         final localGateway = gateway;
         if (localGateway is! LanSyncLocalDocumentGateway) throw const LanSyncTransportException('lan_sync_local_documents_unsupported');
         await _runBoundedPluginTasks(localDocuments.length, (index) async {
           final document = localDocuments[index];
-          Stream<List<int>>? coverStream;
+          LanSyncDownload? coverStream;
+          LanSyncDownload? original;
           if (document.coverSha256 != null) {
             final coverUri = _base.resolve('/v4/sessions/$sessionId/local-documents/${Uri.encodeComponent(document.documentId)}/cover');
             coverStream = await const LanSyncLocalDocumentHttpClient().download(
@@ -816,7 +815,7 @@ final class PairedSyncClientSession {
           }
           try {
             final uri = _base.resolve('/v4/sessions/$sessionId/local-documents/${Uri.encodeComponent(document.documentId)}');
-            final stream = await const LanSyncLocalDocumentHttpClient().download(
+            original = await const LanSyncLocalDocumentHttpClient().download(
               uri,
               document,
               client: _client,
@@ -825,13 +824,13 @@ final class PairedSyncClientSession {
             );
             await (localGateway as LanSyncLocalDocumentGateway).importLocalDocument(
               document,
-              stream,
+              original,
               useSenderMetadata: false,
               coverBytes: coverStream,
               coverMimeType: document.coverMimeType,
             );
           } finally {
-            await discardLocalDocumentStream(coverStream);
+            await discardLocalDocumentStream(original, cover: coverStream);
           }
           receivedLocalDocumentIds.add(document.documentId);
           onLocalDocumentCommitted?.call();

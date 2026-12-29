@@ -46,7 +46,8 @@
   Bun 使用打包的 Undici Fetch，不能使用忽略 dispatcher 的 Bun 原生 fetch 代替来源代理传输；
   Bun 没有 `net.client.socket` 观测时如实输出 `not_observed`。来源 API 与数据根在两后端保持一致。
   桌面 staging 同时交付两套 helper；运行 `test:bun` 和 `verify:staged-bun`，macOS helper 签名包含 Bun。
-  Windows 发布 Core 由 `tools/bundle-windows-runtime.mjs` 合并为 `dist/cli.js`，另保留三个 inspector 静态文件；
+  macOS staging 保留完整可执行模块图和 inspector，过滤 .map、.d.ts 和 windows-release，验证入口为
+  `test/macos-runtime-staging.test.mjs`。Windows 发布 Core 由 `tools/bundle-windows-runtime.mjs` 合并为 `dist/cli.js`，另保留三个 inspector 静态文件；
   调试映射只存于构建目录。Windows CMake 删除其他平台资产；最终包用 `MGREAD_WINDOWS_BUNDLE_ROOT` 和
   `MGREAD_BUN_BUNDLE_ROOT` 执行两个 staged 验证，防止开发依赖、编译碎片和其他平台文件回流。
   根 `tools/check_source_runtime_compatibility.mjs` 在固定 Node/Bun 上逐源运行同一套离线测试，CI 可用
@@ -67,6 +68,8 @@
   Flutter `wire_connection.dart` 和协议 fixture 必须同步；目录、正文与漫画清单仍有各自专用预算。
 
 - 数据源执行输入始终是自包含的单个 JS。`@mgread-source-v1` 文件可直接安装，完整项目在构建时内联第三方包。
+  项目与回环图标共用 `plugin-package.ts` 的文件检查和类型映射，字节上限来自 `plugin-single-file-layout.ts`。
+  令牌读取时重新检查文件，容量淘汰同时移除令牌和路径索引。回归见 `test/plugin-artifact-v2.test.mjs`。
   archive 只是容器，不是 npm 项目分发机制。
   Runtime 不解析来源 lock、不恢复或缓存 npm 依赖，也不复制/链接开发项目依赖树。
   安装、导入、导出、同步和删除共用此约束，不新增依赖引用扫描或模块加载拦截。

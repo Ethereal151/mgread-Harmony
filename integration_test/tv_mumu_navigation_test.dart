@@ -26,6 +26,7 @@ import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 import '../test/app/mg_read_app_test_support.dart';
 import '../test/support/tv_discovery_test_fixture.dart';
 import 'tv_media_adaptation_test.dart' as media;
+import 'tv_pointer_navigation_test.dart' as pointers;
 import 'tv_update_dialog_navigation_test.dart' as updates;
 
 void main() {
@@ -95,14 +96,19 @@ void main() {
     await _press(tester, LogicalKeyboardKey.arrowDown);
     expect(_focusedKey(), const Key('tv-settings-section-1'));
     await _press(tester, LogicalKeyboardKey.arrowRight);
-    expect(_focusedKey(), const Key('tv-setting-theme-appearance'));
+    // The action key lives on the outer settings tile. Check its descendant focus node.
+    final display = find.byKey(const Key('tv-setting-display-settings'));
+    expect(display.hitTestable(), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus, _focus(tester, display));
     await _press(tester, LogicalKeyboardKey.select);
-    expect(find.byKey(const Key('appearance-tv-mode')), findsOneWidget);
+    expect(find.byKey(const Key('profile-general-setting-display-settings')), findsOneWidget);
+    expect(find.byKey(const Key('profile-tv-mode')), findsOneWidget);
     expect(find.widgetWithText(FilledButton, '手机连接'), findsNothing);
     await _capture(binding, capture, 'mumu-tv-appearance');
     await tester.binding.handlePopRoute();
     await _settle(tester);
     expect(router.routeInformationProvider.value.uri.path, '/profile');
+    expect(FocusManager.instance.primaryFocus, _focus(tester, display));
     expect(find.widgetWithText(FilledButton, '手机连接'), findsNothing);
     await tester.binding.handlePopRoute();
     await _settle(tester);
@@ -127,6 +133,7 @@ void main() {
     await settings.set(AppSettingKeys.sourceAutoUpdateCheckEnabled, false);
     final gateway = TvDiscoveryTestGateway()
       ..autoComplete = true
+      ..extraCategories = const {'theater': '剧场版', 'classics': '经典动漫', 'comedy': '喜剧'}
       ..includeLibrary = true;
     final capture = GlobalKey();
     await tester.pumpWidget(
@@ -178,13 +185,36 @@ void main() {
     expect(find.widgetWithText(FilledButton, '手机连接'), findsNothing);
     expect(_focusedKey(), const Key('tv-open-filters'));
 
-    _focus(tester, find.byKey(const Key('app-nav-discover'))).requestFocus();
+    // Walk the real source tabs rather than jumping directly to Discovery.
+    // A narrow window should make the following two labels readable at the
+    // edge without activating either of them.
+    final outer = find.byKey(const Key('tv-outer-navigation'));
+    final tabs = [
+      for (final id in ['library', 'today', 'hot', 'week', 'new', ...gateway.extraCategories.keys])
+        find.byKey(ValueKey<Object>(('tv-source-tab', 'sakura', id))),
+      find.byKey(const Key('app-nav-discover')),
+      find.byKey(const Key('app-nav-profile')),
+    ];
+    _focus(tester, tabs.first).requestFocus();
     await _settle(tester);
+    for (var i = 1; i < tabs.length - 2; i++) {
+      final viewport = tester.getRect(outer);
+      final needsRoom = tester.getRect(tabs[i + 1]).right > viewport.right + .5;
+      final fits = tester.getRect(tabs[i + 2]).right - tester.getRect(tabs[i]).left <= viewport.width;
+      if (needsRoom && fits) await _capture(binding, capture, 'mumu-tv-tabs-before');
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+      expect(FocusManager.instance.primaryFocus, _focus(tester, tabs[i]));
+      if (needsRoom && fits) {
+        expect(tester.getRect(tabs[i]).left, greaterThanOrEqualTo(viewport.left - .5));
+        expect(tester.getRect(tabs[i + 2]).right, lessThanOrEqualTo(viewport.right + .5));
+        await _capture(binding, capture, 'mumu-tv-tabs-after');
+      }
+    }
+    await _press(tester, LogicalKeyboardKey.arrowRight);
     expect(find.byKey(const Key('tv-discovery-sources')), findsOneWidget);
     _focus(tester, find.byKey(const ValueKey('tv-source-choice-other'))).requestFocus();
     await _settle(tester);
     await _press(tester, LogicalKeyboardKey.select);
-    final outer = find.byKey(const Key('tv-outer-navigation'));
     expect(find.descendant(of: outer, matching: find.text('备用动漫')), findsOneWidget);
     expect(find.descendant(of: outer, matching: find.text('其他栏目')), findsOneWidget);
     expect(find.descendant(of: outer, matching: find.text('动漫库')), findsNothing);
@@ -194,6 +224,7 @@ void main() {
     binding.reportData!['fixtureSourceNavigationPassed'] = true;
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  pointers.main();
   media.main();
   updates.main();
 }

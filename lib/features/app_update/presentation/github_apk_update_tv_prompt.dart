@@ -7,7 +7,7 @@ library;
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focus_traversal.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
@@ -17,14 +17,12 @@ class GitHubApkUpdateTvPrompt extends StatefulWidget {
     required this.onOpenRelease,
     required this.onLater,
     required this.onInstall,
-    this.installLabel = '下载安装',
     super.key,
   });
   final String notes;
   final VoidCallback onOpenRelease;
   final VoidCallback onLater;
   final VoidCallback onInstall;
-  final String installLabel;
 
   @override
   State<GitHubApkUpdateTvPrompt> createState() => _GitHubApkUpdateTvPromptState();
@@ -50,11 +48,16 @@ class _GitHubApkUpdateTvPromptState extends State<GitHubApkUpdateTvPrompt> {
       return KeyEventResult.handled;
     }
     if (!_scroll.hasClients) return KeyEventResult.ignored;
-    final down = event.logicalKey == LogicalKeyboardKey.arrowDown || event.logicalKey == LogicalKeyboardKey.pageDown;
-    final up = event.logicalKey == LogicalKeyboardKey.arrowUp || event.logicalKey == LogicalKeyboardKey.pageUp;
-    if (!up && !down) return KeyEventResult.ignored;
     final position = _scroll.position;
-    final next = (position.pixels + (down ? 1 : -1) * position.viewportDimension * .75).clamp(0.0, position.maxScrollExtent);
+    final step = position.viewportDimension * .75;
+    final next = switch (event.logicalKey) {
+      LogicalKeyboardKey.home => position.minScrollExtent,
+      LogicalKeyboardKey.end => position.maxScrollExtent,
+      LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.pageUp => position.pixels - step,
+      LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.pageDown => position.pixels + step,
+      _ => null,
+    }?.clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (next == null) return KeyEventResult.ignored;
     if ((next - position.pixels).abs() < 1) return KeyEventResult.ignored;
     if (MediaQuery.disableAnimationsOf(context)) {
       _scroll.jumpTo(next);
@@ -133,7 +136,7 @@ class _GitHubApkUpdateTvPromptState extends State<GitHubApkUpdateTvPrompt> {
                       onPressed: widget.onLater,
                       child: const Text('稍后'),
                     ),
-                    TvFocusable(key: const Key('github-apk-update-install'), onPressed: widget.onInstall, child: Text(widget.installLabel)),
+                    TvFocusable(key: const Key('github-apk-update-install'), onPressed: widget.onInstall, child: const Text('下载安装')),
                   ],
                 ),
               ],

@@ -25,28 +25,28 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
-import 'package:mg_read/shared/presentation/widgets/tv_focus_traversal.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
 import 'widgets/tv_discovery_workspace.dart';
-import 'package:mg_read/app/app_theme_mode_scope.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme_mode_scope.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/features/discovery/application/batch_search.dart';
 import 'package:mg_read/features/discovery/application/source_content_cover_handoff.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_view_data.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_page.dart';
 import 'package:mg_read/features/discovery/presentation/source_content_detail_variant_picker.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_book_cover.dart';
 import 'package:mg_read/features/media/application/torrent_video_catalog.dart';
-import 'package:mg_read/features/library/presentation/widgets/bookshelf_removal_confirmation.dart';
-import 'package:mg_read/platform/platform_system_actions.dart';
+import 'package:mg_read/shared/presentation/widgets/bookshelf_removal_confirmation.dart';
 import 'package:mg_read/shared/presentation/widgets/app_operation_error_dialog.dart';
 import 'package:mg_read/shared/presentation/widgets/async_book_cover_loader.dart';
-import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 
 part 'source_content_detail_sections.dart';
 part 'source_content_detail_shelf_actions.dart';
@@ -195,7 +195,7 @@ Future<void> showSourceContentDetailSheet(
   return Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => detail));
 }
 
-Future<bool> _launchSystemBrowser(Uri url) => openExternalUri(url);
+Future<bool> _launchSystemBrowser(Uri url) => launchUrl(url, mode: LaunchMode.externalApplication);
 
 Future<void> _copySourceDetailFailure(String payload) => Clipboard.setData(ClipboardData(text: payload));
 
@@ -424,7 +424,10 @@ class _SourceDetailScreenState extends State<_SourceDetailScreen> {
                 _loadedChapters ?? widget.initialCatalog ?? _emptyChapters(pluginId: widget.pluginId, sourceName: widget.initialSourceName),
           );
     final bool readerOwnedTheme = previewDetail != null && _usesReaderOwnedTheme(previewDetail.summary.contentKind);
-    final tvVideo = TvModeScope.isEnabled(context) && previewDetail?.summary.contentKind == PluginContentKind.video;
+    final tv = TvModeScope.isEnabled(context);
+    final tvVideo = tv && previewDetail?.summary.contentKind == PluginContentKind.video;
+    // Only the non-video shelf action sheet keeps the narrower TV layout.
+    final fullWidthTv = tv && (tvVideo || widget.onShelfAction == null);
     final Widget detailScreen = BookCoverSourceScope(
       pluginId: widget.pluginId,
       pluginVersion: widget.pluginVersion,
@@ -433,9 +436,9 @@ class _SourceDetailScreenState extends State<_SourceDetailScreen> {
           child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: tvVideo
+                maxWidth: fullWidthTv
                     ? double.infinity
-                    : TvModeScope.isEnabled(context)
+                    : tv
                     ? 1200
                     : AppSpacing.detailContentMaxWidth,
               ),
@@ -464,7 +467,7 @@ class _SourceDetailScreenState extends State<_SourceDetailScreen> {
                         AppSpacing.pageHeaderTopPadding,
                       ),
                       child: Align(
-                        alignment: TvModeScope.isEnabled(context) ? Alignment.centerLeft : Alignment.center,
+                        alignment: tv ? Alignment.centerLeft : Alignment.center,
                         child: _DetailHeader(isModalSheet: widget.isModalSheet, readerOwnedTheme: readerOwnedTheme),
                       ),
                     ),
@@ -527,8 +530,7 @@ class _SourceDetailScreenState extends State<_SourceDetailScreen> {
                                 relatedContents: widget.relatedContents,
                                 sourceVariants: widget.sourceVariants,
                                 onSourceVariantRequested: widget.onSourceVariantRequested,
-                                isRefreshing: isRefreshing && _loadedDetail == null,
-                                isCatalogLoading: isRefreshing && _loadedChapters == null,
+                                isRefreshing: isRefreshing,
                                 hasLoadFailure: widget.seedFailed || failure != null,
                                 onTextChapterRequested: widget.onTextChapterRequested,
                                 onComicChapterRequested: widget.onComicChapterRequested,
@@ -556,13 +558,8 @@ class _SourceDetailScreenState extends State<_SourceDetailScreen> {
         ),
       ),
     );
-    if (TvModeScope.isEnabled(context)) return FocusTraversalGroup(policy: TvPageTraversalPolicy(), child: detailScreen);
-    final Widget themedDetailScreen = readerOwnedTheme ? Theme(data: AppTheme.novelReader(), child: detailScreen) : detailScreen;
-    return AppSystemUiStyle(
-      statusBarColor: AppThemeTokens.of(context).pageBackground,
-      navigationBarColor: AppThemeTokens.of(context).pageBackground,
-      child: themedDetailScreen,
-    );
+    if (tv) return FocusTraversalGroup(policy: TvPageTraversalPolicy(), child: detailScreen);
+    return readerOwnedTheme ? Theme(data: AppTheme.novelReader(), child: detailScreen) : detailScreen;
   }
 }
 
@@ -574,7 +571,6 @@ class _SourceDetailView extends StatefulWidget {
     required this.sourceVariants,
     required this.onSourceVariantRequested,
     required this.isRefreshing,
-    required this.isCatalogLoading,
     required this.hasLoadFailure,
     required this.onTextChapterRequested,
     required this.onComicChapterRequested,
@@ -595,7 +591,6 @@ class _SourceDetailView extends StatefulWidget {
   final List<SourceSearchHit> sourceVariants;
   final SourceSearchVariantRequested? onSourceVariantRequested;
   final bool isRefreshing;
-  final bool isCatalogLoading;
   final bool hasLoadFailure;
   final SourceTextChapterRequested? onTextChapterRequested;
   final SourceComicChapterRequested? onComicChapterRequested;
@@ -632,10 +627,6 @@ class _SourceDetailViewState extends State<_SourceDetailView> {
   @override
   void didUpdateWidget(covariant _SourceDetailView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.bundle.chapters.items.length != widget.bundle.chapters.items.length ||
-        (oldWidget.bundle.chapters.items.isNotEmpty && oldWidget.bundle.chapters.items.last.id != widget.bundle.chapters.items.last.id)) {
-      _visibleChapterCount = math.min(_visibleChapterCount, math.max(20, widget.bundle.chapters.items.length));
-    }
     if (!_isSavingToShelf &&
         !_isRemovingFromShelf &&
         oldWidget.shelfState != widget.shelfState &&
@@ -707,7 +698,6 @@ class _SourceDetailViewState extends State<_SourceDetailView> {
     sourceVariants: widget.sourceVariants,
     onSourceVariantRequested: widget.onSourceVariantRequested,
     isRefreshing: widget.isRefreshing,
-    isCatalogLoading: widget.isCatalogLoading,
     hasLoadFailure: widget.hasLoadFailure,
     onTextChapterRequested: widget.onTextChapterRequested,
     onComicChapterRequested: widget.onComicChapterRequested,

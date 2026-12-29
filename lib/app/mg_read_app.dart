@@ -23,18 +23,18 @@ import 'package:mg_read/app/app_startup_gate.dart';
 import 'package:mg_read/app/app_fatal_error_dialog_host.dart';
 import 'package:mg_read/app/app_fatal_error_reporter.dart';
 import 'package:mg_read/app/app_runtime_fatal_error_observer.dart';
-import 'package:mg_read/app/app_theme.dart';
-import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
 import 'app_tv_source_navigation.dart';
-import 'app_page_transitions.dart';
+import 'package:mg_read/shared/presentation/theme/app_page_transitions.dart';
 import '../shared/presentation/motion/app_motion_scope.dart';
 import 'package:mg_read/app/app_tv_back_navigation.dart';
-import 'package:mg_read/app/app_theme_mode_scope.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme_mode_scope.dart';
 import 'package:mg_read/app/data_source_system_error_dialog_host.dart';
 import 'package:mg_read/app/data_source_system_error_reporter.dart';
 import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/core/settings/settings.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'app_background_tasks.dart';
 import 'package:mg_read/features/lan_sync/application/device_sync_controller.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_preference.dart';
@@ -110,25 +110,8 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      // An open-with request can arrive before the root installs its listener.
-      _openPendingLocalDocuments(ref.read(localImportControllerProvider));
       unawaited(_warmAfterLibrary(startup));
     });
-  }
-
-  void _openPendingLocalDocuments(LocalImportController controller) {
-    var hasRequest = false;
-    while (controller.takePendingOpenRequest()) {
-      hasRequest = true;
-    }
-    if (!hasRequest) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final router = ref.read(appRouterProvider);
-      final current = router.routerDelegate.currentConfiguration;
-      if (current.isEmpty || current.last.matchedLocation != '/local-import') router.push('/local-import');
-    });
-    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> _warmAfterLibrary(AppStartupController startup) async {
@@ -160,8 +143,6 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
   }
 
   Future<bool> _warmPluginRuntime() async {
-    if (!await ref.read(pluginRuntimeHostProbeProvider)()) return true;
-    if (!mounted) return false;
     try {
       final connection = await ref.read(pluginRuntimeConnectionProvider.future);
       if (!mounted) return false;
@@ -281,7 +262,14 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(localImportControllerProvider, (_, controller) => _openPendingLocalDocuments(controller));
+    ref.listen(localImportControllerProvider, (_, controller) {
+      if (!controller.takePendingOpenRequest()) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final router = ref.read(appRouterProvider);
+        if (router.routeInformationProvider.value.uri.path != '/local-import') router.push('/local-import');
+      });
+    });
     // SettingsManager keeps a stable identity, so watch its status stream to
     // rebuild the root when an appearance setting changes.
     ref.watch(appSettingsStatusProvider);
@@ -320,41 +308,34 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
       theme: motionTheme(AppTheme.light(color: themeColor)),
       themeAnimationDuration: disableMotion ? Duration.zero : AppMotion.themeTransition,
       themeAnimationCurve: AppMotion.standardCurve,
-      darkTheme: motionTheme(tvMode ? appTvTheme(AppTheme.dark(color: darkThemeColor)) : AppTheme.dark(color: darkThemeColor)),
+      darkTheme: motionTheme(
+        tvMode
+            ? appTvTheme(AppTheme.dark(color: darkThemeColor), viewport: MediaQuery.sizeOf(context))
+            : AppTheme.dark(color: darkThemeColor),
+      ),
       themeMode: tvMode ? ThemeMode.dark : themeMode,
       routerConfig: router,
       onNavigationNotification: _handleNavigationNotification,
       builder: (BuildContext context, Widget? child) {
         final pageBackground = AppThemeTokens.of(context).pageBackground;
-        final darkTheme = Theme.of(context).brightness == Brightness.dark;
-        final contentBrightness = darkTheme ? Brightness.light : Brightness.dark;
-        final bool isOhos = Platform.operatingSystem == 'ohos';
-        final MediaQueryData windowMetrics = AppSpacing.normalizeWindowInsets(MediaQuery.of(context), isOhos: isOhos);
-        return MediaQuery(
-          data: windowMetrics,
-          child: AppMotionScope(
-            disabled: noAnimations,
-            child: AnnotatedRegion<SystemUiOverlayStyle>(
-              value: SystemUiOverlayStyle(
-                // Android 15 draws the status bar edge-to-edge. Declare its
-                // contrast here so a platform default color cannot flash above a
-                // loading destination before that page supplies its own chrome.
-                // Page-owned AppSystemUiStyle regions provide the concrete
-                // status-bar color. Keep the root region transparent so it
-                // cannot cover that page-specific declaration.
-                statusBarColor: Colors.transparent,
-                statusBarIconBrightness: contentBrightness,
-                statusBarBrightness: darkTheme ? Brightness.dark : Brightness.light,
-                systemNavigationBarColor: isOhos ? Colors.transparent : pageBackground,
-                systemNavigationBarDividerColor: isOhos ? Colors.transparent : pageBackground,
-                systemNavigationBarIconBrightness: contentBrightness,
-                systemStatusBarContrastEnforced: false,
-                systemNavigationBarContrastEnforced: false,
-              ),
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  SourceAudioPlaybackNavigator(
+        return AppMotionScope(
+          disabled: noAnimations,
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: (Theme.of(context).brightness == Brightness.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
+              // Android 15 draws the status bar edge-to-edge. Declare its
+              // contrast here so a platform default color cannot flash above a
+              // loading destination before that page supplies its own chrome.
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: Platform.operatingSystem == 'ohos' ? Colors.transparent : pageBackground,
+              systemNavigationBarDividerColor: Platform.operatingSystem == 'ohos' ? Colors.transparent : pageBackground,
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                TvModeScope(
+                  enabled: tvMode,
+                  onChanged: (value) => unawaited(settings.set(AppSettingKeys.tvMode, value)),
+                  child: SourceAudioPlaybackNavigator(
                     backButtonDispatcher: router.backButtonDispatcher,
                     child: Stack(
                       fit: StackFit.expand,
@@ -370,17 +351,13 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
                                 child: AppThemeModeScope(
                                   themeMode: themeMode,
                                   onToggleTheme: _toggleTheme,
-                                  child: TvModeScope(
-                                    enabled: tvMode,
-                                    onChanged: (value) => unawaited(settings.set(AppSettingKeys.tvMode, value)),
-                                    child: TvNavigationHandoff(
-                                      child: AppTvSourceNavigation(
-                                        enabled: tvMode,
-                                        router: router,
-                                        child: Listener(
-                                          onPointerDown: tvMode ? (_) => ref.read(companionControllerProvider).localInteraction() : null,
-                                          child: TvRemoteShortcuts(enabled: tvMode, child: child ?? const SizedBox.shrink()),
-                                        ),
+                                  child: TvNavigationHandoff(
+                                    child: AppTvSourceNavigation(
+                                      enabled: tvMode,
+                                      router: router,
+                                      child: Listener(
+                                        onPointerDown: tvMode ? (_) => ref.read(companionControllerProvider).localInteraction() : null,
+                                        child: TvRemoteShortcuts(enabled: tvMode, child: child ?? const SizedBox.shrink()),
                                       ),
                                     ),
                                   ),
@@ -394,10 +371,10 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
                       ],
                     ),
                   ),
-                  if (tvMode) CompanionConnectionNotice(connections: ref.watch(companionControllerProvider).receiverConnections),
-                  const OhosBrowserSessionSurface(prewarm: true),
-                ],
-              ),
+                ),
+                if (tvMode) CompanionConnectionNotice(connections: ref.watch(companionControllerProvider).receiverConnections),
+                const OhosBrowserSessionSurface(prewarm: true),
+              ],
             ),
           ),
         );

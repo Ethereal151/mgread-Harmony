@@ -9,7 +9,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:mg_read/features/lan_sync/application/app_update_service.dart';
+import 'package:mg_read/features/lan_sync/data/platform_app_update_service.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_screen_awake.dart';
 import 'package:mg_read/features/lan_sync/data/app_transfer_transport.dart';
 import 'package:mg_read/features/lan_sync/domain/app_transfer_qr_payload.dart';
@@ -298,6 +298,7 @@ String _appTransferErrorCode(Object error) {
 }
 
 String _appTransferMessage(String code) => switch (code) {
+  'app_update_abi_mismatch' => appUpdateAbiMismatchMessage,
   'app_update_not_newer' => '对方版本不高于本机；如确实需要，请选择强制安装',
   'app_update_platform_mismatch' => '对方没有适用于当前设备平台的 App 安装包',
   'app_update_package_unavailable' => '本机没有可发送的 App 安装包',
@@ -306,8 +307,6 @@ String _appTransferMessage(String code) => switch (code) {
   'app_update_installer_permission_denied' => '系统拒绝向安装程序授予 APK 读取权限',
   'app_update_file_provider_failed' => '安装包临时文件无法提供给系统安装程序',
   'app_update_installer_failed' => '系统安装程序启动失败',
-  'app_update_market_fallback_required' => '鸿蒙系统未向普通应用开放 HAP 安装确认入口，请通过应用市场升级',
-  'app_update_market_unavailable' => '未找到可用的鸿蒙应用市场，请手动打开应用市场升级',
   'app_update_connect_timeout' => '连接发送设备超时，请确认双方在同一局域网并保持发送页面打开',
   'app_update_request_timeout' => '发送设备长时间未响应，请保持发送页面打开后重新扫码',
   'app_update_download_timeout' => '安装包下载长时间没有进展，请检查网络后重新扫码',

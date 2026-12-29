@@ -3,6 +3,18 @@ part of mgread_plugin_runtime;
 /// Cookie transfer is a host action for the approved site, outside the source wire.
 extension SourceCookieTransfer on PluginRuntime {
   static final _pending = <String>{};
+  static bool allowsSite(InstalledPlugin source, Uri site) =>
+      source.engine == PluginEngine.node &&
+      source.enabled &&
+      source.activeVersion != null &&
+      !source.id.startsWith('mgaccount_') &&
+      site.scheme == 'https' &&
+      site.path == '/' &&
+      !site.hasPort &&
+      !site.hasQuery &&
+      !site.hasFragment &&
+      site.userInfo.isEmpty &&
+      source.sourceUrl == site.toString();
   static const lifetime = WebViewCookieTransfer.lifetime;
 
   Future<void> _withCookies(

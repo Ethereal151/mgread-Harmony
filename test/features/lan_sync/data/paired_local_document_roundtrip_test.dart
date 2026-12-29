@@ -16,84 +16,94 @@ import 'package:mg_read/features/lan_sync/domain/paired_device_models.dart';
 import 'paired_sync_cross_device_support.dart';
 
 void main() {
-  test('paired session transfers local TXT originals in both directions with positions and bookmarks', () async {
-    final networks = await NetworkInterface.list(type: InternetAddressType.IPv4, includeLoopback: false);
-    final address = networks.expand((network) => network.addresses).where((item) => _privateIpv4(item.address)).firstOrNull;
-    if (address == null) markTestSkipped('No private IPv4 interface is available for the paired HTTP test.');
+  test(
+    'paired session transfers local TXT originals in both directions with positions and bookmarks',
+    () async {
+      final networks = await NetworkInterface.list(type: InternetAddressType.IPv4, includeLoopback: false);
+      final address = networks.expand((network) => network.addresses).where((item) => _privateIpv4(item.address)).firstOrNull;
+      if (address == null) markTestSkipped('No private IPv4 interface is available for the paired HTTP test.');
 
-    final root = await Directory.systemTemp.createTemp('mgread-paired-local-books-');
-    addTearDown(() => root.delete(recursive: true));
-    final windowsLibrary = await ContentLibrary.open(dataRoot: Directory('${root.path}/windows'));
-    final androidLibrary = await ContentLibrary.open(dataRoot: Directory('${root.path}/android'));
-    addTearDown(windowsLibrary.close);
-    addTearDown(androidLibrary.close);
-    await _addLocalBook(windowsLibrary, 'windows.txt', 'Windows 原书', 'Windows 原件内容');
-    await _addLocalBook(androidLibrary, 'android.txt', 'Android 原书', 'Android 原件内容');
-    await _addLocalBook(windowsLibrary, 'shared-windows.txt', 'Windows 冲突版本', 'Windows 冲突原件', documentId: 'shared-document-123');
-    await _addLocalBook(androidLibrary, 'shared-android.txt', 'Android 冲突版本', 'Android 冲突原件', documentId: 'shared-document-123');
+      final root = await Directory.systemTemp.createTemp('mgread-paired-local-books-');
+      addTearDown(() => root.delete(recursive: true));
+      final windowsLibrary = await ContentLibrary.open(dataRoot: Directory('${root.path}/windows'));
+      final androidLibrary = await ContentLibrary.open(dataRoot: Directory('${root.path}/android'));
+      addTearDown(windowsLibrary.close);
+      addTearDown(androidLibrary.close);
+      await _addLocalBook(windowsLibrary, 'windows.txt', 'Windows 原书', 'Windows 原件内容');
+      await _addLocalBook(androidLibrary, 'android.txt', 'Android 原书', 'Android 原件内容');
+      await _addLocalBook(windowsLibrary, 'shared-windows.txt', 'Windows 冲突版本', 'Windows 冲突原件', documentId: 'shared-document-123');
+      await _addLocalBook(androidLibrary, 'shared-android.txt', 'Android 冲突版本', 'Android 冲突原件', documentId: 'shared-document-123');
 
-    final windowsGateway = _LocalBooksGateway(windowsLibrary);
-    final androidGateway = _LocalBooksGateway(androidLibrary);
-    final hostResult = Completer<PairedSyncRunSummary>();
-    final host = await PairedSyncHost.start(
-      identity: crossDeviceWindowsIdentity,
-      devices: CrossDevicePairedRepository(crossDevicePeer(crossDeviceAndroidIdentity, PairedDevicePlatform.android)),
-      identityStore: CrossDeviceIdentityStore(crossDeviceWindowsIdentity, crossDeviceAndroidIdentity.deviceId),
-      discoveryPort: 0,
-      onIncoming: (session) async {
-        try {
-          hostResult.complete(await session.run(gateway: windowsGateway));
-        } on Object catch (error, stackTrace) {
-          hostResult.completeError(error, stackTrace);
+      final windowsGateway = _LocalBooksGateway(windowsLibrary);
+      final androidGateway = _LocalBooksGateway(androidLibrary);
+      final hostResult = Completer<PairedSyncRunSummary>();
+      final host = await PairedSyncHost.start(
+        identity: crossDeviceWindowsIdentity,
+        devices: CrossDevicePairedRepository(crossDevicePeer(crossDeviceAndroidIdentity, PairedDevicePlatform.android)),
+        identityStore: CrossDeviceIdentityStore(crossDeviceWindowsIdentity, crossDeviceAndroidIdentity.deviceId),
+        discoveryPort: 0,
+        onIncoming: (session) async {
+          try {
+            hostResult.complete(await session.run(gateway: windowsGateway));
+          } on Object catch (error, stackTrace) {
+            hostResult.completeError(error, stackTrace);
+          }
+        },
+      );
+      addTearDown(host.close);
+
+      final client = await PairedSyncClientSession.connectAny(
+        endpoints: <PairedSyncEndpoint>[
+          PairedSyncEndpoint(
+            address: address!.address,
+            deviceId: crossDeviceWindowsIdentity.deviceId,
+            expiresAtUtc: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+            label: crossDeviceWindowsIdentity.label,
+            port: host.port,
+          ),
+        ],
+        identity: crossDeviceAndroidIdentity,
+        peer: crossDevicePeer(crossDeviceWindowsIdentity, PairedDevicePlatform.windows),
+        sharedSecret: crossDeviceSecret(),
+      );
+      addTearDown(client.close);
+
+      final androidSummary = await client.run(gateway: androidGateway).timeout(const Duration(minutes: 2));
+      final windowsSummary = await hostResult.future.timeout(const Duration(minutes: 2));
+      expect(androidSummary.receivedBooks, 1);
+      expect(androidSummary.sentBooks, 1);
+      expect(windowsSummary.receivedBooks, 1);
+      expect(windowsSummary.sentBooks, 1);
+
+      final windowsBooks = await windowsLibrary.listLocalDocuments();
+      final androidBooks = await androidLibrary.listLocalDocuments();
+      expect(windowsBooks.map((item) => item.title), containsAll(<String>['Windows 原书', 'Android 原书']));
+      expect(androidBooks.map((item) => item.title), containsAll(<String>['Android 原书', 'Windows 原书']));
+      expect(windowsBooks.map((item) => item.title), contains('Windows 冲突版本'));
+      expect(windowsBooks.map((item) => item.title), isNot(contains('Android 冲突版本')));
+      expect(androidBooks.map((item) => item.title), contains('Android 冲突版本'));
+      expect(androidBooks.map((item) => item.title), isNot(contains('Windows 冲突版本')));
+      expect(await _originalText(windowsLibrary, windowsBooks.singleWhere((item) => item.title == 'Android 原书')), contains('Android 原件内容'));
+      expect(await _originalText(androidLibrary, androidBooks.singleWhere((item) => item.title == 'Windows 原书')), contains('Windows 原件内容'));
+      expect(await windowsLibrary.readLocalDocumentCover(windowsBooks.singleWhere((item) => item.title == 'Android 原书').id), isNotNull);
+      expect(await androidLibrary.readLocalDocumentCover(androidBooks.singleWhere((item) => item.title == 'Windows 原书').id), isNotNull);
+      expect(
+        await _originalText(windowsLibrary, windowsBooks.singleWhere((item) => item.title == 'Windows 冲突版本')),
+        contains('Windows 冲突原件'),
+      );
+      expect(
+        await _originalText(androidLibrary, androidBooks.singleWhere((item) => item.title == 'Android 冲突版本')),
+        contains('Android 冲突原件'),
+      );
+      for (final pair in <(ContentLibrary, List<LibraryItem>)>[(windowsLibrary, windowsBooks), (androidLibrary, androidBooks)]) {
+        for (final item in pair.$2) {
+          expect((await pair.$1.loadProgress(item.id) as LibraryReadingProgress).totalReadingSeconds, greaterThan(0));
+          expect(await pair.$1.loadBookmarks(item.id, ContentKind.novel), hasLength(1));
         }
-      },
-    );
-    addTearDown(host.close);
-
-    final client = await PairedSyncClientSession.connectAny(
-      endpoints: <PairedSyncEndpoint>[
-        PairedSyncEndpoint(
-          address: address!.address,
-          deviceId: crossDeviceWindowsIdentity.deviceId,
-          expiresAtUtc: DateTime.now().toUtc().add(const Duration(minutes: 1)),
-          label: crossDeviceWindowsIdentity.label,
-          port: host.port,
-        ),
-      ],
-      identity: crossDeviceAndroidIdentity,
-      peer: crossDevicePeer(crossDeviceWindowsIdentity, PairedDevicePlatform.windows),
-      sharedSecret: crossDeviceSecret(),
-    );
-    addTearDown(client.close);
-
-    final androidSummary = await client.run(gateway: androidGateway).timeout(const Duration(minutes: 2));
-    final windowsSummary = await hostResult.future.timeout(const Duration(minutes: 2));
-    expect(androidSummary.receivedBooks, 1);
-    expect(androidSummary.sentBooks, 1);
-    expect(windowsSummary.receivedBooks, 1);
-    expect(windowsSummary.sentBooks, 1);
-
-    final windowsBooks = await windowsLibrary.listLocalDocuments();
-    final androidBooks = await androidLibrary.listLocalDocuments();
-    expect(windowsBooks.map((item) => item.title), containsAll(<String>['Windows 原书', 'Android 原书']));
-    expect(androidBooks.map((item) => item.title), containsAll(<String>['Android 原书', 'Windows 原书']));
-    expect(windowsBooks.map((item) => item.title), contains('Windows 冲突版本'));
-    expect(windowsBooks.map((item) => item.title), isNot(contains('Android 冲突版本')));
-    expect(androidBooks.map((item) => item.title), contains('Android 冲突版本'));
-    expect(androidBooks.map((item) => item.title), isNot(contains('Windows 冲突版本')));
-    expect(await _originalText(windowsLibrary, windowsBooks.singleWhere((item) => item.title == 'Android 原书')), contains('Android 原件内容'));
-    expect(await _originalText(androidLibrary, androidBooks.singleWhere((item) => item.title == 'Windows 原书')), contains('Windows 原件内容'));
-    expect(await windowsLibrary.readLocalDocumentCover(windowsBooks.singleWhere((item) => item.title == 'Android 原书').id), isNotNull);
-    expect(await androidLibrary.readLocalDocumentCover(androidBooks.singleWhere((item) => item.title == 'Windows 原书').id), isNotNull);
-    expect(await _originalText(windowsLibrary, windowsBooks.singleWhere((item) => item.title == 'Windows 冲突版本')), contains('Windows 冲突原件'));
-    expect(await _originalText(androidLibrary, androidBooks.singleWhere((item) => item.title == 'Android 冲突版本')), contains('Android 冲突原件'));
-    for (final pair in <(ContentLibrary, List<LibraryItem>)>[(windowsLibrary, windowsBooks), (androidLibrary, androidBooks)]) {
-      for (final item in pair.$2) {
-        expect((await pair.$1.loadProgress(item.id) as LibraryReadingProgress).totalReadingSeconds, greaterThan(0));
-        expect(await pair.$1.loadBookmarks(item.id, ContentKind.novel), hasLength(1));
       }
-    }
-  }, timeout: const Timeout(Duration(minutes: 3)));
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 }
 
 Future<void> _addLocalBook(ContentLibrary library, String fileName, String title, String bodyText, {String? documentId}) async {
@@ -159,9 +169,9 @@ final class _LocalBooksGateway implements LanSyncGateway, LanSyncLocalDocumentGa
       LanSyncManifest(plugins: const <LanSyncPluginDescriptor>[], shelfItems: const <LanSyncShelfItem>[], skippedShelfItems: 0);
 
   @override
-  Future<List<LanSyncLocalDocumentDescriptor>> listLocalDocumentDescriptors() async {
+  Future<List<LanSyncLocalDocumentDescriptor>> listLocalDocumentDescriptors({int maximumItems = lanSyncMaxLocalDocumentCount}) async {
     final result = <LanSyncLocalDocumentDescriptor>[];
-    for (final item in await library.listLocalDocuments()) {
+    for (final item in await library.listLocalDocuments(limit: maximumItems)) {
       final details = (await library.localDocumentDetails(item.id))!;
       final progress = await library.loadProgress(item.id);
       final bookmarks = await library.loadBookmarks(item.id, ContentKind.novel);

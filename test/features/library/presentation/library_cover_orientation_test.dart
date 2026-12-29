@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/features/library/presentation/library_book_list_view_data.dart';
 import 'package:mg_read/features/library/presentation/widgets/library_book_cover.dart';
@@ -153,7 +153,7 @@ LibraryBookListItemViewData _book(String id, CoverOrientation orientation) => Li
 String _coverAssetPath(CoverOrientation orientation) => switch (orientation) {
   CoverOrientation.portrait => 'assets/fixtures/home_covers/lord_of_mysteries.png',
   CoverOrientation.square => 'assets/branding/mg_read_logo.png',
-  CoverOrientation.landscape => 'assets/illustrations/home/continue_reading_backdrop.png',
+  CoverOrientation.landscape => 'assets/illustrations/home/first_book.webp',
 };
 
 Widget _host(Widget child, {double width = 390}) => ProviderScope(

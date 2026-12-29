@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:crypto/crypto.dart';
 import 'package:mg_read/features/lan_sync/application/app_transfer_controller.dart';
 import 'package:mg_read/features/lan_sync/application/app_update_service.dart';
+import 'package:mg_read/features/lan_sync/data/platform_app_update_service.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_network_environment.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 

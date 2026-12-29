@@ -1,21 +1,88 @@
 import 'dart:async';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mg_read/app/app_theme.dart';
-import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/features/library/domain/library_item_summary.dart';
 import 'package:mg_read/features/library/presentation/library_book_list_view_data.dart';
 import 'package:mg_read/features/library/presentation/library_home_view_data.dart';
 import 'package:mg_read/features/library/presentation/tv_library_data.dart';
+import 'package:mg_read/features/library/presentation/widgets/tv_library_cards.dart';
 import 'package:mg_read/features/library/presentation/widgets/tv_library_shell.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
 void main() {
+  testWidgets('shelf hints follow local input without moving focus or consuming remote actions', (tester) async {
+    final played = <String>[];
+    await _mount(tester, onPlay: (book) async => played.add(book.id));
+    final focus = FocusManager.instance.primaryFocus;
+    const corner = Offset(6, 6);
+    await tester.tapAt(corner);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('轻触打开'), findsOneWidget);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: corner);
+    await mouse.moveTo(const Offset(12, 6));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('右键更多'), findsOneWidget);
+    final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+    await pad.panZoomStart(corner);
+    await pad.up();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('双指横滑'), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus, focus);
+    expect(played, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('长按 OK'), findsOneWidget);
+    expect(played, ['series']);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Esc 返回'), findsOneWidget);
+    await mouse.removePointer();
+  });
+
+  testWidgets('TV shelf accepts search and refresh keys without repeating or bypassing the menu', (tester) async {
+    var searches = 0;
+    var refreshes = 0;
+    await _mount(
+      tester,
+      callbacks: LibraryHomeCallbacks(onSearch: () => searches++),
+      onRefresh: () async => refreshes++,
+    );
+    for (final modifier in [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.metaLeft]) {
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(modifier);
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+    await tester.pumpAndSettle();
+    expect(searches, 2);
+    expect(refreshes, 1);
+
+    final card = find.byKey(const Key('tv-card-movie'));
+    await tester.ensureVisible(card);
+    tester.widget<Focus>(find.descendant(of: card, matching: find.byType(Focus)).first).focusNode!.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.text('取消'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.browserSearch);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+    await tester.pumpAndSettle();
+    expect(searches, 2);
+    expect(refreshes, 1);
+  });
+
   testWidgets('holding OK opens the card menu and releasing keeps its default action unselected', (tester) async {
     final played = <String>[];
     await _mount(tester, onPlay: (book) async => played.add(book.id));
@@ -146,8 +213,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byWidgetPredicate((widget) => widget is AlertDialog), findsOneWidget);
     expect(tester.takeException(), isNull);
+    final cancel = find.ancestor(of: find.text('取消'), matching: find.byType(TvFocusable));
+    expect(cancel.hitTestable(), findsOneWidget);
+    final visible = tester.getRect(find.ancestor(of: cancel, matching: find.byType(Scrollable)).first);
+    expect(tester.getRect(cancel).bottom, lessThanOrEqualTo(visible.bottom));
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/tv_library_menu_large_text.png'));
-    // Reach Cancel by remote; the dialog must scroll with focus.
+    // The remote can still move through all five actions to Cancel.
     for (var i = 0; i < 4; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
@@ -241,21 +312,116 @@ void main() {
     expect(find.byKey(const Key('tv-nav-mode')), findsNothing);
   });
 
+  testWidgets('mouse can play the banner and switch shelves without scrolling past the collection', (tester) async {
+    final played = <String>[];
+    await _mount(tester, size: const Size(1920, 1080), data: _videoShelf(), onPlay: (book) async => played.add(book.id));
+    final cover = find.descendant(of: find.byType(TvLibraryHero), matching: find.byType(TvLibraryCover));
+    await tester.tapAt(tester.getCenter(cover), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(played, ['video-0']);
+    await tester.tap(find.byKey(const Key('tv-nav-reading')), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(find.text('暂无阅读内容'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('tv-nav-all')), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('tv-card-video-0')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (size, scale, columns) in [
+    (const Size(640, 360), 1.0, 3),
+    (const Size(640, 360), 1.6, 3),
+    (const Size(840, 390), 1.0, 4),
+    (const Size(840, 390), 1.6, 4),
+    (const Size(1024, 768), 1.0, 4),
+    (const Size(1280, 720), 1.0, 4),
+  ]) {
+    testWidgets('populated TV shelf fits a complete row and its actions at $size × $scale', (tester) async {
+      await _mount(tester, size: size, textScale: scale, data: _videoShelf());
+      final shelf = find.byType(CustomScrollView);
+      final first = find.byKey(const ValueKey('video-0'));
+      await tester.scrollUntilVisible(
+        first,
+        120,
+        scrollable: find.descendant(of: shelf, matching: find.byType(Scrollable)).first,
+      );
+      await tester.pumpAndSettle();
+      final viewport = tester.getRect(shelf);
+      final row = tester.getRect(first);
+      expect(row.top, greaterThanOrEqualTo(viewport.top - 1));
+      expect(row.bottom, lessThanOrEqualTo(viewport.bottom + 1));
+      expect(tester.getTopLeft(find.byKey(ValueKey('video-${columns - 1}'))).dy, closeTo(row.top, 1));
+      expect(tester.getTopLeft(find.byKey(ValueKey('video-$columns'))).dy, greaterThan(row.bottom));
+      final image = tester.getSize(find.descendant(of: first, matching: find.byType(TvLibraryCover)));
+      expect(image.aspectRatio, closeTo(16 / 9, .01));
+      final card = find.byKey(const Key('tv-card-video-0'));
+      final more = find.byKey(const Key('tv-more-video-0'));
+      expect(card.hitTestable(), findsOneWidget);
+      expect(more.hitTestable(), findsOneWidget);
+      expect(tester.getSize(more).height, greaterThanOrEqualTo(44));
+      FocusNode focus(Finder item) => tester.widget<Focus>(find.descendant(of: item, matching: find.byType(Focus)).first).focusNode!;
+      focus(card).requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(focus(more).hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      final next = find.byKey(Key('tv-card-video-$columns'));
+      expect(focus(next).hasPrimaryFocus, isTrue);
+      expect(next.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('resizing a focused TV shelf to a short phone respects the cutout and gesture inset', (tester) async {
+    final data = _videoShelf();
+    await _mount(tester, size: const Size(1024, 768), data: data);
+    final item = find.byKey(const ValueKey('video-0'));
+    final card = find.byKey(const Key('tv-card-video-0'));
+    await tester.ensureVisible(item);
+    final focus = tester.widget<Focus>(find.descendant(of: card, matching: find.byType(Focus)).first).focusNode!;
+    focus.requestFocus();
+    await tester.pumpAndSettle();
+    const insets = FakeViewPadding(left: 28, bottom: 20);
+    tester.view.viewPadding = insets;
+    tester.view.padding = insets;
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+    await _mount(tester, size: const Size(686, 309), data: data);
+    expect(focus.hasPrimaryFocus, isTrue);
+    expect(card.hitTestable(), findsOneWidget);
+    final viewport = tester.getRect(find.byType(CustomScrollView));
+    expect(viewport.bottom, lessThanOrEqualTo(309 - insets.bottom));
+    expect(tester.getRect(item).left, greaterThanOrEqualTo(insets.left));
+    expect(tester.getSize(item).height, lessThanOrEqualTo(viewport.height));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('tv-more-video-0')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('wide shelves use extra columns and keep titles readable with larger text', (tester) async {
+    final data = _videoShelf();
+    Future<int> firstRow(double width, {double scale = 1}) async {
+      await _mount(tester, size: Size(width, 1080), textScale: scale, data: data);
+      final cards = find.byType(TvLibraryCard);
+      final top = tester.getTopLeft(cards.first).dy;
+      final cardWidth = tester.getSize(cards.first).width;
+      expect(cardWidth, inInclusiveRange(240 * scale, 340 * scale));
+      expect(tester.takeException(), isNull);
+      return cards.evaluate().where((element) => (element.renderObject! as RenderBox).localToGlobal(Offset.zero).dy == top).length;
+    }
+
+    final laptop = await firstRow(1600);
+    final desktop = await firstRow(1920);
+    expect(desktop, greaterThan(laptop));
+    expect(await firstRow(2560), greaterThan(desktop));
+    expect(await firstRow(1920, scale: 1.5), lessThan(desktop));
+  });
+
   testWidgets('large TV shelves build visible cards lazily and reach later videos', (tester) async {
-    final books = List.generate(
-      100,
-      (i) => LibraryBookListItemViewData(
-        id: 'video-$i',
-        title: '影片 $i',
-        contentKind: ContentKind.video,
-        coverVariant: LibraryCoverVariant.ocean,
-        status: LibraryBookStatus.local,
-      ),
-    );
-    await _mount(
-      tester,
-      data: TvLibraryData(LibraryHomeViewData(isPresentationFixture: true, continueReading: null, books: books), const []),
-    );
+    await _mount(tester, data: _videoShelf());
     expect(find.byKey(const Key('tv-card-video-50')), findsNothing);
     await tester.scrollUntilVisible(
       find.byKey(const Key('tv-card-video-50')),
@@ -301,7 +467,7 @@ Future<void> _mount(
     ProviderScope(
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: appTvTheme(AppTheme.dark()),
+        theme: appTvTheme(AppTheme.dark(), viewport: size),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
           child: child!,
@@ -337,6 +503,24 @@ FocusNode _navFocus(WidgetTester tester, String id) => tester
           .first,
     )
     .focusNode!;
+
+TvLibraryData _videoShelf() => TvLibraryData(
+  LibraryHomeViewData(
+    isPresentationFixture: true,
+    continueReading: null,
+    books: List.generate(
+      100,
+      (i) => LibraryBookListItemViewData(
+        id: 'video-$i',
+        title: '影片 $i',
+        contentKind: ContentKind.video,
+        coverVariant: LibraryCoverVariant.ocean,
+        status: LibraryBookStatus.local,
+      ),
+    ),
+  ),
+  const [],
+);
 
 TvLibraryData _data() {
   final items = [

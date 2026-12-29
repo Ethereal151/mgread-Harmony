@@ -11,6 +11,7 @@
 library;
 
 import 'dart:async';
+import 'package:mg_read/platform/platform_capabilities.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -20,14 +21,12 @@ import 'package:mg_read_video_player/mg_read_video_player.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 import 'package:mg_read/app/app_router.dart';
-import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
-import 'package:mg_read/platform/platform_capabilities.dart';
-import 'package:mg_read/app/app_navigation_activity.dart';
+import 'package:mg_read/shared/presentation/app_navigation_activity.dart';
 import 'package:mg_read/app/app_startup.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/core/diagnostics/diagnostics.dart';
 import 'package:mg_read/core/settings/settings.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'package:mg_read/features/lan_sync/application/device_identity_store.dart';
 import 'package:mg_read/features/media/application/source_audio_playback_service.dart';
 import 'package:mg_read/features/media/application/source_video_data_source.dart';
@@ -120,7 +119,6 @@ Future<void> launchCompanionSourceVideo(
     pluginId: content.pluginId,
     initialDetail: detail,
     initialCatalog: catalog,
-    decodeSourceResource: (url) => container.read(pluginRuntimeFacadeProvider).invoke(SourceResourceDecodeInvocation(url: url)),
     adFilterEnabled: preferences.adFilterEnabled,
   );
   final store = TransientSourceVideoPlaybackStateStore(

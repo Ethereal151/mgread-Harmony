@@ -16,6 +16,8 @@
 library;
 
 import 'dart:async';
+import 'package:mg_read/platform/platform_capabilities.dart';
+import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -24,12 +26,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mg_read_video_player/mg_read_video_player.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
-import 'package:mg_read/app/app_startup.dart';
-import 'package:mg_read/app/app_navigation_activity.dart';
+import 'package:mg_read/shared/presentation/byte_size.dart';
+import 'package:mg_read/core/lifecycle/app_startup.dart';
+import 'package:mg_read/shared/presentation/app_navigation_activity.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/core/diagnostics/diagnostics.dart';
 import 'package:mg_read/core/settings/settings.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'package:mg_read/features/media/application/source_audio_playback_service.dart';
 import 'package:mg_read/features/media/application/source_video_cache.dart';
 import 'package:mg_read/features/media/application/source_video_data_source.dart';
@@ -46,8 +49,6 @@ import 'package:mg_read/features/media/presentation/media_entry_cover.dart';
 import 'package:mg_read/features/media/presentation/source_video_downloads_page.dart';
 import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
 import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';
-import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
-import 'package:mg_read/platform/platform_capabilities.dart';
 import 'package:mg_read/features/lan_sync/application/device_identity_store.dart';
 import 'package:mg_read/features/tv_companion/application/companion_media_host.dart';
 import 'package:mg_read/features/tv_companion/domain/companion_models.dart';
@@ -67,12 +68,6 @@ Future<void> openTransientSourceVideoPlayer(
   String? playbackSessionId,
   String? controllerDeviceId,
 }) async {
-  if (!platformCapabilities.supportsVideoPlayback) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('当前 OHOS 版本暂不支持视频播放，请使用已支持的平台。')));
-    }
-    return;
-  }
   if (!context.mounted || !navigator.mounted) return;
   if (firstCatalogPage.isTorrentCatalog) {
     final release = firstCatalogPage.torrentRelease(chapter.id);
@@ -184,7 +179,6 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
   late SourceVideoPlaybackPlatformController _playbackPlatformController;
   late SourceVideoAudioSessionController _audioSessionController;
   late final VideoPlayerController _playerController;
-  late final Future<void> _windowModeReady;
   SourceVideoPlayerSetup? _setup;
   Object? _setupFailure;
   bool _firstFramePresented = false;
@@ -207,12 +201,7 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
     if (widget.stateCompleter case final completer?) {
       if (!completer.isCompleted) completer.complete(this);
     }
-    // OHOS may recreate the Flutter window surface while applying the
-    // portrait video window mode. Do not create/register an AVPlayer texture
-    // until that transition has completed; otherwise the texture can be bound
-    // to the old producer surface and the engine keeps failing SurfaceFrame
-    // submission for the rest of the route lifetime.
-    _windowModeReady = widget.deferPlatformActivation ? Future<void>.value() : _fullscreenController.activate();
+    if (!widget.deferPlatformActivation) unawaited(_fullscreenController.activate());
     _recordStartupEvent(
       widget.diagnostics,
       widget.startupSession.mark(VideoStartupPhase.routePresented, state: VideoStartupState.completed),
@@ -242,8 +231,6 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
       _firstFramePresented = false;
     });
     try {
-      await _windowModeReady;
-      if (!mounted || generation != _generation) return;
       final libraryFuture = widget.container.read(appStartupControllerProvider).contentLibrary;
       final itemId = widget.libraryItemId == null ? null : LibraryItemId(widget.libraryItemId!);
       final proxyUri = widget.container.read(configuredFlutterNetworkProxyManagerProvider).playerProxyUriFor(NetworkProxyTraffic.video);
@@ -398,7 +385,10 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
     _fullscreenController = SourceVideoFullscreenController(tvMode: widget.container.read(appSettingsProvider).get(AppSettingKeys.tvMode));
     _playbackPlatformController = SourceVideoPlaybackPlatformController();
     _audioSessionController = SourceVideoAudioSessionController(onPauseRequested: _pauseForSystemInterruption);
-    await _fullscreenController.activate();
+    // A failed handoff can restore a player that Escape already windowed.
+    if (!_fullscreenController.initiallyFullscreen || _playerController.snapshot.fullscreenRequested) {
+      await _fullscreenController.activate();
+    }
     await _playbackPlatformController.setPlaybackActive(_playerController.snapshot.playing);
     await _audioSessionController.setPlaybackActive(_playerController.snapshot.playing);
   }
@@ -496,9 +486,20 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
       title: widget.detail.summary.title,
       coverBytes: widget.detail.summary.coverBytes,
       presented: _firstFramePresented,
+      loadingDetail: ValueListenableBuilder<int?>(
+        valueListenable: _playerController.downloadBytesPerSecond,
+        builder: (_, speed, _) => speed == null
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('下载 ${formatStorageBytes(speed)}/s', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              ),
+      ),
       onExit: _exit,
       child: VideoPlayerView(
+        showNetworkStats: widget.container.read(appSettingsProvider).get(AppSettingKeys.videoNetworkStats),
         tvMode: widget.container.read(appSettingsProvider).get(AppSettingKeys.tvMode),
+        initiallyFullscreen: _fullscreenController.initiallyFullscreen,
         key: const Key('source-video-player'),
         contentId: widget.detail.summary.id,
         dataSource: setup.dataSource,
@@ -527,6 +528,7 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
             _fullscreenController,
             _playbackPlatformController,
             _audioSessionController,
+            route: ModalRoute.of(context),
           ),
           onPresented: _presentPlayer,
           onActivationFailure: (failure) {
@@ -540,12 +542,6 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
           diagnostics: widget.diagnostics,
         ),
         startupSession: widget.startupSession,
-        // Public HLS sources on OHOS can take longer than the desktop
-        // backend's default first-frame window to resolve and expose stream
-        // information. Keep the native AVPlayer session alive while it is
-        // still preparing instead of pausing it at 25 seconds.
-        firstFrameTimeout: platformCapabilities.isOhos ? const Duration(seconds: 90) : const Duration(seconds: 25),
-        controlsAutoHideDelay: platformCapabilities.isOhos ? const Duration(seconds: 8) : const Duration(seconds: 3),
         backendFactory:
             setup.backendFactory ??
             () => platformCapabilities.isOhos
@@ -556,9 +552,6 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
                     decoderMode: setup.preferences.decoderMode,
                     androidOutputMode: setup.preferences.androidOutputMode,
                   ),
-        supportsBufferedPosition: !platformCapabilities.isOhos || platformCapabilities.supportsOhosVideoBufferedPosition,
-        supportsEnhancement: !platformCapabilities.isOhos || platformCapabilities.supportsOhosVideoEnhancement,
-        supportsSystemVolume: !platformCapabilities.isOhos || platformCapabilities.supportsOhosSystemVolume,
       ),
     );
   }
@@ -579,16 +572,30 @@ final class SourceVideoPlayerDestinationState extends State<SourceVideoPlayerDes
   }
 }
 
-/// Opens a completed download without resolving a source catalog or URL.
+/// Active BT jobs lend the existing worker. Completed downloads need no swarm.
 Future<void> openCachedSourceVideoPlayer(BuildContext context, SourceVideoCacheEntry entry) async {
-  final cache = ProviderScope.containerOf(context, listen: false).read(sourceVideoCacheProvider);
+  final container = ProviderScope.containerOf(context, listen: false);
+  final cache = container.read(sourceVideoCacheProvider);
+  final torrent = entry.key.pluginId == torrentVideoDownloadSource;
+  if (torrent && entry.status != SourceVideoCacheStatus.completed) {
+    if (await cache.watchTorrent(entry.key, (session, file) => _openTorrentSession(context, session, file))) return;
+    if (cache.entryOf(entry.key)?.status != SourceVideoCacheStatus.completed) {
+      throw SourceVideoCacheException(cache.entryOf(entry.key)?.error ?? '暂时无法继续观看，请重试。');
+    }
+  }
   await cache.withExportFile<void>(entry.key, (file, _, _) async {
     if (!context.mounted) return;
     await _openLocalVideoPlayer(
       context,
       contentId: entry.key.contentId,
       source: _CachedVideoDataSource(entry, file.uri),
-      stateStore: _CachedVideoStateStore(),
+      stateStore: torrent
+          ? TorrentVideoPlaybackStateStore.offline(
+              contentId: entry.key.contentId,
+              fileIndex: int.parse(entry.key.episodeId),
+              openLibrary: () => container.read(appStartupControllerProvider).contentLibrary,
+            )
+          : _CachedVideoStateStore(),
     );
   });
 }
@@ -597,18 +604,41 @@ Future<void> openCachedSourceVideoPlayer(BuildContext context, SourceVideoCacheE
 /// handles remote traffic separately. Its HTTP address must stay on loopback.
 Future<void> openTorrentVideoPlayer(BuildContext context, TorrentVideoSession session, TorrentVideoFile selectedFile) async {
   if (!context.mounted) return;
-  final startup = ProviderScope.containerOf(context, listen: false).read(appStartupControllerProvider);
-  await _openLocalVideoPlayer(
-    context,
-    contentId: session.id,
-    source: TorrentVideoDataSource(session),
-    stateStore: TorrentVideoPlaybackStateStore(
-      session: session,
-      selectedFileIndex: selectedFile.index,
-      openLibrary: () => startup.contentLibrary,
-    ),
-    torrent: session,
+  final cache = ProviderScope.containerOf(context, listen: false).read(sourceVideoCacheProvider);
+  final key = (pluginId: torrentVideoDownloadSource, contentId: session.id, groupId: 'files', episodeId: '${selectedFile.index}');
+  await cache.findPlaybackUri(key);
+  if (!context.mounted) return;
+  final existing = cache.entryOf(key);
+  if (existing != null && existing.status != SourceVideoCacheStatus.completed) {
+    return openCachedSourceVideoPlayer(context, existing);
+  }
+  await _openTorrentSession(context, session, selectedFile);
+}
+
+Future<void> _openTorrentSession(BuildContext context, TorrentVideoSession session, TorrentVideoFile selectedFile) async {
+  if (!context.mounted) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final startup = container.read(appStartupControllerProvider);
+  container.read(sourceVideoCacheProvider).configureTorrentSession(session);
+  final source = TorrentVideoDataSource(
+    session,
+    cache: container.read(sourceVideoCacheProvider),
+    autoDownload: container.read(appSettingsProvider).get(AppSettingKeys.videoTorrentAutoDownload),
   );
+  try {
+    await _openLocalVideoPlayer(
+      context,
+      contentId: session.id,
+      source: source,
+      stateStore: TorrentVideoPlaybackStateStore(
+        session: session,
+        selectedFileIndex: selectedFile.index,
+        openLibrary: () => startup.contentLibrary,
+      ),
+    );
+  } finally {
+    await source.dispose();
+  }
 }
 
 Future<void> _openLocalVideoPlayer(
@@ -616,7 +646,6 @@ Future<void> _openLocalVideoPlayer(
   required String contentId,
   required VideoDataSource source,
   required VideoPlaybackStateStore stateStore,
-  TorrentVideoSession? torrent,
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final navigator = Navigator.of(context);
@@ -638,31 +667,41 @@ Future<void> _openLocalVideoPlayer(
     if (!context.mounted || !navigator.mounted) return;
     await fullscreen.activate();
     if (!context.mounted || !navigator.mounted) return;
-    final stats = torrent?.stats;
-    final prefetch = torrent == null ? null : TorrentPlaybackPrefetch(controller, torrent);
+    final torrent = source is TorrentVideoDataSource ? source : null;
+    final prefetch = torrent == null ? null : TorrentPlaybackPrefetch.forSource(controller, torrent);
     final route = MaterialPageRoute<void>(
       settings: const RouteSettings(name: appContentSessionRouteName),
       builder: (playerContext) => VideoPlayerView(
+        showNetworkStats: settings.get(AppSettingKeys.videoNetworkStats),
+        networkStats: torrent == null ? null : (preparing) => TorrentNetworkStats(source: torrent, preparing: preparing),
         contentId: contentId,
         dataSource: source,
         stateStore: stateStore,
         controller: controller,
-        observer: _DismissVideoPlayerObserver(navigator, fullscreen, platform, audio, prefetch: prefetch),
+        observer: _DismissVideoPlayerObserver(
+          navigator,
+          fullscreen,
+          platform,
+          audio,
+          route: ModalRoute.of(playerContext),
+          prefetch: prefetch,
+        ),
         tvMode: tvMode,
+        initiallyFullscreen: fullscreen.initiallyFullscreen,
         // BT may need separate verified pieces for the header and index.
-        firstFrameTimeout: stats == null ? const Duration(seconds: 25) : const Duration(minutes: 2),
+        firstFrameTimeout: torrent == null ? const Duration(seconds: 25) : const Duration(minutes: 2),
         // Pauses, episode changes and exit always flush the last position.
-        progressSaveThrottle: stats == null ? const Duration(seconds: 2) : const Duration(seconds: 30),
-        topRightAction: stats == null
+        progressSaveThrottle: torrent == null ? const Duration(seconds: 2) : const Duration(seconds: 30),
+        topRightAction: torrent == null
             ? null
             : IconButton(
                 tooltip: 'BT 传输状态',
                 icon: const Icon(Icons.swap_vert_rounded, color: Colors.white),
-                onPressed: () => _showTorrentStats(playerContext, stats),
+                onPressed: () => _showTorrentStats(playerContext, torrent, controller),
               ),
-        tvAction: stats == null
+        tvAction: torrent == null
             ? null
-            : (label: 'BT 传输状态', icon: Icons.swap_vert_rounded, onPressed: () => _showTorrentStats(playerContext, stats)),
+            : (label: 'BT 传输状态', icon: Icons.swap_vert_rounded, onPressed: () => _showTorrentStats(playerContext, torrent, controller)),
         backendFactory: () => platformCapabilities.isOhos
             ? createOhosVideoPlaybackBackend()
             : createMediaKitVideoPlaybackBackend(
@@ -688,12 +727,17 @@ Future<void> _openLocalVideoPlayer(
 /// A new episode ID is visible before its resource resolves. Its snapshot can
 /// still carry the old duration, so wait for the matching backend open.
 final class TorrentPlaybackPrefetch extends VideoPlayerObserver {
-  TorrentPlaybackPrefetch(this._controller, this._session) {
+  TorrentPlaybackPrefetch(VideoPlayerController controller, TorrentVideoSession session) : this._(controller, () => session);
+
+  TorrentPlaybackPrefetch.forSource(VideoPlayerController controller, TorrentVideoDataSource source)
+    : this._(controller, () => source.activeSession);
+
+  TorrentPlaybackPrefetch._(this._controller, this._session) {
     _controller.addListener(_update);
   }
 
   final VideoPlayerController _controller;
-  final TorrentVideoSession _session;
+  final TorrentVideoSession? Function() _session;
   bool _opened = false;
   ({String? episode, Duration duration, double rate})? _last;
 
@@ -718,31 +762,107 @@ final class TorrentPlaybackPrefetch extends VideoPlayerObserver {
     final index = int.tryParse(next.episode ?? '');
     if (index == null) return;
     _last = next;
-    _session.updatePlayback(fileIndex: index, duration: next.duration, rate: next.rate);
+    _session()?.updatePlayback(fileIndex: index, duration: next.duration, rate: next.rate);
   }
 
   void dispose() => _controller.removeListener(_update);
 }
 
-Future<void> _showTorrentStats(BuildContext context, ValueListenable<TorrentVideoStats> stats) => showDialog<void>(
+String _torrentDownloadStatus(VideoDataSource source, String? episodeId) {
+  if (source is! TorrentVideoDataSource || episodeId == null) return '';
+  final entry = source.downloadFor(episodeId);
+  if (entry == null) return '';
+  final progress = entry.progress;
+  final state = switch (entry.status) {
+    SourceVideoCacheStatus.queued => entry.paused ? '已暂停' : '等待下载',
+    SourceVideoCacheStatus.downloading =>
+      progress == null
+          ? '下载中'
+          : '${(progress * 100).floor()}%  ${formatStorageBytes(entry.receivedBytes)} / ${formatStorageBytes(entry.totalBytes!)}',
+    SourceVideoCacheStatus.completed => '已保存到「视频下载」',
+    SourceVideoCacheStatus.failed => entry.error ?? '下载失败',
+  };
+  return '完整视频  $state\n\n';
+}
+
+/// Measure the swarm, since the player only reads a local HTTP stream.
+class TorrentNetworkStats extends StatelessWidget {
+  const TorrentNetworkStats({required this.source, required this.preparing, super.key});
+
+  final TorrentVideoDataSource source;
+  final bool preparing;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<TorrentVideoSession?>(
+    valueListenable: source.sessionChanges,
+    builder: (_, session, _) {
+      if (session == null) return const SizedBox.shrink();
+      return ValueListenableBuilder<TorrentVideoStats>(
+        valueListenable: session.stats,
+        builder: (_, value, _) {
+          final speed = '下载 ${formatStorageBytes(value.bytesPerSecond)}/s';
+          final peers = value.knownPeers == null
+              ? (value.peers == 0 ? '等待节点' : '${value.peers} 个节点')
+              : '已连接 ${value.peers}/${value.knownPeers} · 做种 ${value.connectedSeeds}';
+          if (preparing) {
+            final phase = switch (value) {
+              TorrentVideoStats(firstPieceReady: true) => '首片已就绪',
+              TorrentVideoStats(peers: 0, knownPeers: 0) => '正在寻找节点',
+              TorrentVideoStats(peers: 0) => '正在连接节点',
+              _ => '等待首片完成',
+            };
+            return Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('$speed · $phase\n$peers', textAlign: TextAlign.center),
+            );
+          }
+          return Container(
+            decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(6)),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Text('BT  $speed · $peers\n连续预取 ${formatStorageBytes(value.bufferedBytes)} · 请求节点 ${value.requestingPeers}'),
+          );
+        },
+      );
+    },
+  );
+}
+
+Future<void> _showTorrentStats(BuildContext context, TorrentVideoDataSource source, VideoPlayerController controller) => showDialog<void>(
   context: context,
   animationStyle: AppMotion.overlayStyle(context),
   builder: (context) => AlertDialog(
     scrollable: true,
     title: const Text('BT 传输状态'),
-    content: ValueListenableBuilder<TorrentVideoStats>(
-      valueListenable: stats,
-      builder: (_, value, _) => Text(
-        '连续预取  ${formatVideoBytes(value.bufferedBytes)}'
-        '${value.targetBytes > 0 ? ' / 目标 ${formatVideoBytes(value.targetBytes)}' : ''}\n'
-        '仅统计当前读取位置之后的连续数据\n\n'
-        '下载速度  ${formatVideoBytes(value.bytesPerSecond)}/s\n'
-        '已连接节点  ${value.peers}\n'
-        '并发请求节点  ${value.requestingPeers}\n'
-        '已校验数据  ${formatVideoBytes(value.downloadedBytes)}\n'
-        '内存缓存  ${formatVideoBytes(value.memoryBytes)}\n'
-        '累计写入磁盘  ${formatVideoBytes(value.writtenBytes)}',
-      ),
+    content: ListenableBuilder(
+      listenable: controller,
+      builder: (_, _) {
+        final stats = source.activeSession?.stats;
+        if (stats == null) {
+          return Text(
+            source.downloadFor(controller.snapshot.activeEpisodeId ?? '')?.status == SourceVideoCacheStatus.completed
+                ? '正在播放已下载的本地视频。'
+                : '正在打开视频…',
+          );
+        }
+        return ValueListenableBuilder<TorrentVideoStats>(
+          valueListenable: stats,
+          builder: (_, value, _) => Text(
+            '${_torrentDownloadStatus(source, controller.snapshot.activeEpisodeId)}'
+            '连续预取  ${formatStorageBytes(value.bufferedBytes)}'
+            '${value.targetBytes > 0 ? ' / 目标 ${formatStorageBytes(value.targetBytes)}' : ''}\n'
+            '仅统计当前读取位置之后的连续数据\n\n'
+            '下载速度  ${formatStorageBytes(value.bytesPerSecond)}/s\n'
+            '上传速度  ${formatStorageBytes(value.uploadBytesPerSecond)}/s\n'
+            '已上传  ${formatStorageBytes(value.uploadedBytes)}\n'
+            '已连接节点  ${value.peers}\n'
+            '${value.knownPeers == null ? '' : '已知节点  ${value.knownPeers}（含未连通）\n已连接做种者  ${value.connectedSeeds}\n'}'
+            '并发请求节点  ${value.requestingPeers}\n'
+            '已校验数据  ${formatStorageBytes(value.downloadedBytes)}\n'
+            '内存缓存  ${formatStorageBytes(value.memoryBytes)}\n'
+            '累计写入磁盘  ${formatStorageBytes(value.writtenBytes)}',
+          ),
+        );
+      },
     ),
     actions: [TextButton(autofocus: true, onPressed: () => Navigator.of(context).pop(), child: const Text('关闭'))],
   ),
@@ -762,14 +882,7 @@ final class _CachedVideoDataSource implements VideoDataSource {
       VideoEpisodeGroup(
         id: entry.key.groupId,
         title: '已缓存',
-        episodes: [
-          VideoEpisode(
-            id: entry.key.episodeId,
-            title: entry.episodeTitle,
-            uri: uri.toString(),
-            resourceType: VideoEpisodeResourceType.cachedFile,
-          ),
-        ],
+        episodes: [VideoEpisode(id: entry.key.episodeId, title: entry.episodeTitle, uri: uri.toString())],
       ),
     ],
   );
@@ -885,10 +998,12 @@ final class _DismissVideoPlayerObserver extends VideoPlayerObserver {
     this._fullscreenController,
     this._playbackPlatformController,
     this._audioSessionController, {
+    required this.route,
     this.prefetch,
   });
 
   final NavigatorState _navigator;
+  final ModalRoute<dynamic>? route;
   final SourceVideoFullscreenController _fullscreenController;
   final SourceVideoPlaybackPlatformController _playbackPlatformController;
   final SourceVideoAudioSessionController _audioSessionController;
@@ -929,7 +1044,9 @@ final class _DismissVideoPlayerObserver extends VideoPlayerObserver {
     } on Object {
       // Platform cleanup failures must not trap the user in the player route.
     } finally {
-      if (_navigator.mounted && _navigator.canPop()) _navigator.pop();
+      // Another back gesture or a replacement session may already have
+      // removed this route while native window and audio cleanup ran.
+      if (_navigator.mounted && route?.isCurrent == true && _navigator.canPop()) _navigator.pop();
     }
   }
 }

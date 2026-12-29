@@ -11,7 +11,8 @@ import 'source_management_tv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/byte_size.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/shared/presentation/widgets/app_loading_state.dart';
@@ -101,7 +102,6 @@ class _DetailContent extends ConsumerWidget {
     final isDevelopment = source.status == 'development';
     final isWindows = Platform.isWindows;
     final isDesktop = isWindows || Platform.isMacOS;
-    final verificationSupported = ref.watch(sourceVerificationHostProvider).supportsSourceVerification;
     final dataUsage = isDevelopment ? null : ref.watch(pluginRuntimeSourceDataSizeProvider(source.id));
     final archiveUsage = isDevelopment ? null : ref.watch(pluginRuntimeSourceArchiveSizeProvider(source.id));
     final opensArchive =
@@ -118,7 +118,6 @@ class _DetailContent extends ConsumerWidget {
       busy: busy,
       enabledControl: enabledControl,
       isDesktop: isDesktop,
-      verificationSupported: verificationSupported,
       isDevelopment: isDevelopment,
       isWindows: isWindows,
       opensArchive: opensArchive,
@@ -127,7 +126,7 @@ class _DetailContent extends ConsumerWidget {
       removing: removing,
       canVerify:
           !busy &&
-          verificationSupported &&
+          isDesktop &&
           source.canDiscoverAndSearch &&
           source.enabled &&
           source.activeVersion != null &&
@@ -353,7 +352,7 @@ class _InstallationSizeCard extends StatelessWidget {
             Text('安装后大小', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: AppSpacing.unit),
             Text(
-              '整个数据源插件：${total == null ? '统计中…' : _formatInstallationBytes(total)}',
+              '整个数据源插件：${total == null ? '统计中…' : formatStorageBytes(total, gigabyteDigits: 2)}',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: tokens.dataSourceAccent, fontWeight: FontWeight.w600),
             ),
             _InstallationSizeRow(label: '原始安装包', usage: archiveUsage),
@@ -375,7 +374,7 @@ class _InstallationSizeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
     final value = usage.when(
-      data: (PluginInstallationSize result) => '${_formatInstallationBytes(result.bytes)}（${result.fileCount} 个文件）',
+      data: (PluginInstallationSize result) => '${formatStorageBytes(result.bytes, gigabyteDigits: 2)}（${result.fileCount} 个文件）',
       error: (Object _, StackTrace _) => '统计失败',
       loading: () => '统计中…',
     );
@@ -536,15 +535,6 @@ class _DetailMetadataGrid extends StatelessWidget {
       );
     },
   );
-}
-
-String _formatInstallationBytes(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  if (bytes < 1024 * 1024 * 1024) {
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
 
 class _DetailFailure extends StatelessWidget {

@@ -1,11 +1,11 @@
 /// 数据源 TV 子页面布局。仅持有分区选择、滚动和焦点，不执行业务 IO。
-/// 左侧导航/操作与右侧内容分别滚动；短屏保留可达性，长正文支持方向键逐屏阅读。
+/// 导航/操作与内容分别滚动，窄窗上下排列。长正文支持方向键逐屏阅读。
 library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
 class TvSourceWorkspace extends StatelessWidget {
@@ -16,13 +16,18 @@ class TvSourceWorkspace extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      final stacked = constraints.maxWidth < 520;
+      final railWidth = constraints.maxWidth <= 1280
+          ? (constraints.maxWidth * .28).clamp(180.0, 320.0)
+          : (constraints.maxWidth * .25).clamp(320.0, 448.0);
       return Padding(
         padding: const EdgeInsets.fromLTRB(4, 8, 4, 12),
-        child: Row(
+        child: Flex(
+          direction: stacked ? Axis.vertical : Axis.horizontal,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: (constraints.maxWidth * .28).clamp(180.0, 320.0), child: sidebar),
-            const SizedBox(width: 20),
+            SizedBox(width: stacked ? null : railWidth, height: stacked ? constraints.maxHeight * .35 : null, child: sidebar),
+            const SizedBox(width: 20, height: 8),
             Expanded(child: child),
           ],
         ),
@@ -128,11 +133,16 @@ class _TvSourceScrollBodyState extends State<TvSourceScrollBody> {
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (!node.hasPrimaryFocus || event is KeyUpEvent || !_scroll.hasClients) return KeyEventResult.ignored;
-    final down = event.logicalKey == LogicalKeyboardKey.arrowDown;
-    final up = event.logicalKey == LogicalKeyboardKey.arrowUp;
-    if (!down && !up) return KeyEventResult.ignored;
     final position = _scroll.position;
-    final target = (position.pixels + (down ? 1 : -1) * position.viewportDimension * .7).clamp(0.0, position.maxScrollExtent);
+    final step = position.viewportDimension * .7;
+    final target = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.pageDown => position.pixels + step,
+      LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.pageUp => position.pixels - step,
+      LogicalKeyboardKey.home => position.minScrollExtent,
+      LogicalKeyboardKey.end => position.maxScrollExtent,
+      _ => null,
+    }?.clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (target == null) return KeyEventResult.ignored;
     if ((target - position.pixels).abs() < 1) return KeyEventResult.ignored;
     _scroll.jumpTo(target);
     return KeyEventResult.handled;

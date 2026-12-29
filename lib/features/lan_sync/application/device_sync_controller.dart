@@ -19,8 +19,8 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:mg_read/core/diagnostics/diagnostics.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
-import 'package:mg_read/features/lan_sync/application/app_update_service.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
+import 'package:mg_read/features/lan_sync/data/platform_app_update_service.dart';
 import 'package:mg_read/features/lan_sync/application/device_identity_store.dart';
 import 'package:mg_read/features/lan_sync/application/lan_peer_service.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_gateway.dart';
@@ -487,7 +487,6 @@ final class DeviceSyncController extends _DeviceSyncOperationsBase {
       final identity = _identity ?? await ref.read(deviceIdentityStoreProvider).loadOrCreateIdentity();
       if (secret == null) throw StateError('paired_secret_missing');
       final appUpdates = ref.read(appUpdateServiceProvider);
-      await appUpdates.ensureInstallPermission();
       await pullPairedAppUpdate(
         endpoint: endpoint,
         identity: identity,
@@ -520,7 +519,7 @@ final class DeviceSyncController extends _DeviceSyncOperationsBase {
     if (!_syncEnabled) return;
     await start();
     if (!_foregroundDesired) return;
-    if (pushChanges && _isMobileSyncPlatform) {
+    if (pushChanges && Platform.isAndroid) {
       _scheduleMobileDevelopmentSync();
       return;
     }
@@ -800,11 +799,13 @@ final class DeviceSyncController extends _DeviceSyncOperationsBase {
 }
 
 String _appUpdateFailureCode(Object error) {
+  if (error is PairedSyncPeerFailureException && error.code == 'app_update_abi_mismatch') return error.code;
   final match = RegExp(r'(app_update_[a-z_]+|lan_sync_[a-z_]+)').firstMatch(error.toString());
   return match?.group(1) ?? 'app_update_failed';
 }
 
 String _appUpdateFailureMessage(String label, String code) => switch (code) {
+  'app_update_abi_mismatch' => appUpdateAbiMismatchMessage,
   'app_update_not_newer' => '$label 的 App 版本不高于本机；如确实需要，请选择强制安装',
   'app_update_platform_mismatch' => '$label 没有适用于当前设备平台的 App 安装包',
   'app_update_install_permission_required' => '请在系统设置中允许安装未知来源应用，返回后再次升级',
@@ -812,9 +813,6 @@ String _appUpdateFailureMessage(String label, String code) => switch (code) {
   'app_update_installer_permission_denied' => '系统拒绝向安装程序授予 APK 读取权限',
   'app_update_file_provider_failed' => '安装包临时文件无法提供给系统安装程序',
   'app_update_installer_failed' => '系统安装程序启动失败',
-  'app_update_install_unsupported' => '鸿蒙普通应用没有可用的 HAP 用户确认安装入口，请通过应用市场升级',
-  'app_update_market_fallback_required' => '鸿蒙系统未向普通应用开放 HAP 安装确认入口，请通过应用市场升级',
-  'app_update_market_unavailable' => '未找到可用的鸿蒙应用市场，请手动打开应用市场升级',
   'lan_sync_peer_offline' => '$label 已离线，无法获取 App',
   _ => '从 $label 获取 App 失败（$code）',
 };

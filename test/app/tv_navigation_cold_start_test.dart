@@ -9,10 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mg_read/app/app_startup.dart';
 import 'package:mg_read/app/app_tv_source_navigation.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/discovery/application/discovery_page_controller.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'package:mg_read/features/discovery/application/tv_discovery_navigation_snapshot.dart';
 import 'package:mg_read/features/discovery/application/tv_discovery_navigation_store.dart';
 import 'package:mg_read/features/discovery/application/tv_discovery_session.dart';
@@ -62,6 +62,13 @@ void main() {
         .position;
     final offset = position.pixels;
     expect(offset, greaterThan(0));
+    // The final category still has two destinations after it on the new route.
+    final strip = tester.getRect(find.byKey(const Key('tv-outer-navigation')));
+    for (final label in ['分类 7', '发现', '设置']) {
+      final bounds = tester.getRect(find.ancestor(of: find.text(label), matching: find.byType(TvFocusable)).first);
+      expect(bounds.left, greaterThanOrEqualTo(strip.left - .5));
+      expect(bounds.right, lessThanOrEqualTo(strip.right + .5));
+    }
     gateway.homeGate!.complete();
     await tester.pumpAndSettle();
     expect(harness.container.read(discoveryPageControllerProvider).target, 'tab-7', reason: trace.join('\n'));

@@ -1,32 +1,5 @@
 part of 'epub_local_document_parser.dart';
 
-/// Reject obviously invalid raster payloads before publishing a mixed book.
-/// Full image decoding remains the reader's responsibility.
-Future<void> _checkIllustrationHeader(Directory output, LocalDocumentResource resource) async {
-  if (resource.mimeType == 'image/svg+xml') return;
-  final file = File('${output.path}/${resource.file}');
-  final handle = await file.open();
-  try {
-    final bytes = await handle.read(16);
-    bool starts(List<int> signature) =>
-        bytes.length >= signature.length && List<int>.generate(signature.length, (i) => i).every((i) => bytes[i] == signature[i]);
-    bool asciiAt(int offset, String value) =>
-        bytes.length >= offset + value.length && ascii.decode(bytes.sublist(offset, offset + value.length), allowInvalid: true) == value;
-    final valid = switch (resource.mimeType) {
-      'image/png' => starts([137, 80, 78, 71, 13, 10, 26, 10]) && resource.bytes >= 33,
-      'image/jpeg' => starts([255, 216, 255]) && resource.bytes >= 4,
-      'image/gif' => (asciiAt(0, 'GIF87a') || asciiAt(0, 'GIF89a')) && resource.bytes >= 13,
-      'image/webp' => asciiAt(0, 'RIFF') && asciiAt(8, 'WEBP'),
-      'image/avif' => asciiAt(4, 'ftyp') && (asciiAt(8, 'avif') || asciiAt(8, 'avis')),
-      'image/bmp' => asciiAt(0, 'BM') && resource.bytes >= 26,
-      _ => false,
-    };
-    if (!valid) throw LocalDocumentException('epub_image_invalid', resource.href);
-  } finally {
-    await handle.close();
-  }
-}
-
 /// XML safety, rich XHTML normalization, navigation extraction, and bounded
 /// chapter chunking helpers owned by [EpubLocalDocumentParser].
 XmlDocument _xmlBytes(Uint8List bytes, int max, String kind) {
@@ -214,7 +187,6 @@ void _parseCss(String source, Map<String, Map<String, String>> rules) {
             'margin-left',
             'text-indent',
             'direction',
-            'width',
           }.contains(key) &&
           !value.contains('url(') &&
           !value.contains('expression')) {
@@ -554,7 +526,7 @@ final class _BlockBuilder {
     final rules = css.where((rule) => _selectorMatches(rule['selector']!, e, classNames)).toList();
     bool has(String value) =>
         inline.contains(value) || rules.any((r) => (r[value.split(':').first]?.contains(value.split(':').last.trim()) ?? false));
-    final href = tag == 'a' ? e.getAttribute('href') : null;
+    final href = tag == 'a' ? e.getAttribute('href') : s.href;
     return _InheritedStyle(
       bold: s.bold || const {'b', 'strong'}.contains(tag) || has('font-weight:bold') || has('font-weight:700'),
       italic: s.italic || const {'i', 'em', 'cite', 'dfn'}.contains(tag) || has('font-style:italic'),
@@ -716,7 +688,6 @@ final class _BlockBuilder {
               'font-size',
               'color',
               'background-color',
-              'width',
             }.contains(k) &&
             !v.contains('url(') &&
             !v.contains('expression')) {
@@ -740,25 +711,13 @@ final class _BlockBuilder {
     var index = 1;
     for (final li in e.children.whereType<XmlElement>().where((c) => c.name.local.toLowerCase() == 'li')) {
       final text = _inlineText(li, _styleFor(li, s));
-      if (text.isNotEmpty || li.descendants.whereType<XmlElement>().any((e) => {'img', 'svg', 'image'}.contains(e.name.local))) {
-        _textBlock('listItem', text, li, s, extra: {'ordered': ordered, 'listIndex': index++, 'depth': depth});
-      }
+      if (text.isNotEmpty) _textBlock('listItem', text, li, s, extra: {'ordered': ordered, 'listIndex': index++, 'depth': depth});
     }
   }
 
   void _table(XmlElement e, _InheritedStyle s, int depth) {
     final rows = e.findAllElements('tr').toList(growable: false);
     if (rows.length > ContentLimits.epubTableRows) throw const LocalDocumentException('epub_table_too_large');
-    if (e.descendants.whereType<XmlElement>().any((node) => {'img', 'svg', 'image'}.contains(node.name.local))) {
-      for (final row in rows) {
-        final cells = row.children.whereType<XmlElement>().where((c) => {'td', 'th'}.contains(c.name.local)).toList();
-        if (cells.length > ContentLimits.epubTableColumns) throw const LocalDocumentException('epub_table_too_large');
-        for (final cell in cells) {
-          _textBlock('paragraph', '', cell, _styleFor(cell, s));
-        }
-      }
-      return;
-    }
     var rowIndex = 0;
     for (final row in rows) {
       final cells = <Map<String, Object?>>[];
@@ -786,7 +745,7 @@ final class _BlockBuilder {
         });
         col++;
       }
-      if (cells.isNotEmpty) _emit('row', cells.map((c) => c['text']).join('\t'), row, s, extra: {'children': cells, 'rowIndex': rowIndex});
+      _emit('row', cells.map((c) => c['text']).join('\t'), row, s, extra: {'children': cells, 'rowIndex': rowIndex});
       rowIndex++;
     }
   }
@@ -805,15 +764,17 @@ final class _BlockBuilder {
     final src = e.getAttribute('src') ?? e.attributes.where((attribute) => attribute.name.local == 'href').firstOrNull?.value ?? '';
     final path = _resolvePath(_dirOf(this.path), src);
     if (path == null) {
-      throw LocalDocumentException('epub_image_path', src);
+      warnings.add('已忽略外部或无效图片引用。');
+      return;
     }
     final target = files[path];
     if (target == null) {
-      throw LocalDocumentException('epub_image_missing', src);
+      warnings.add('图片资源缺失：$src');
+      return;
     }
     final item = items.where((i) => i.path == path).firstOrNull;
     final mime = item?.mediaType ?? _mediaType(path) ?? 'application/octet-stream';
-    if (!mime.startsWith('image/')) throw LocalDocumentException('epub_image_type', src);
+    if (!mime.startsWith('image/')) return;
     if (mime == 'image/svg+xml') {
       final svg = _xmlBytes(_bytes(target, _maxResource, 'image'), _maxResource, 'svg');
       final svgElements = svg.rootElement.descendants.whereType<XmlElement>();
@@ -835,7 +796,8 @@ final class _BlockBuilder {
             (element.getAttribute('href') ?? '').isNotEmpty ||
             (element.getAttribute('style') ?? '').toLowerCase().contains('url('),
       )) {
-        throw const LocalDocumentException('epub_unsafe_svg');
+        warnings.add('已忽略含活动内容的 SVG 图片。');
+        return;
       }
     }
     final resourceId = _copyResource(Directory(outputPath), path, mime, target, resourceByPath, resources);
@@ -861,7 +823,8 @@ final class _BlockBuilder {
                 (attribute.value.contains('url(') && !RegExp(r'''url\(\s*['"]?#''').hasMatch(attribute.value)),
           ),
     )) {
-      throw const LocalDocumentException('epub_unsafe_svg');
+      warnings.add('已忽略含活动内容的 SVG 图片。');
+      return;
     }
     final id = _stableId('svg', '$path|${_elementPath(e)}');
     final fileName = 'resources/$id.svg';

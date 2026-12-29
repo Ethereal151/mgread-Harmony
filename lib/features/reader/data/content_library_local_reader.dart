@@ -8,12 +8,8 @@
 library;
 
 import 'dart:collection';
-import 'dart:typed_data';
-import 'dart:ui' as ui;
 
-import 'package:flutter/painting.dart' show MemoryImage;
 import 'package:novel_reader_ui/novel_reader_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'package:mg_read/core/content_library/content_library.dart';
 import 'package:mg_read/core/errors/app_error.dart';
@@ -22,7 +18,6 @@ import 'package:mg_read/features/reader/application/library_reader_launcher.dart
 import 'package:mg_read/features/reader/application/reader_launch_failure.dart';
 import 'package:mg_read/features/reader/application/reader_launch_request.dart';
 import 'package:mg_read/features/reader/data/content_library_text_reader_state_store.dart';
-import 'package:mg_read/features/reader/data/local_comic_image_bytes.dart';
 import 'package:mg_read/features/reader/data/content_library_local_comic_reader.dart';
 
 /// Opens a local TXT or EPUB item through a generation-pinned library lease.
@@ -98,13 +93,12 @@ final class ContentLibraryLocalReader implements LibraryReaderLauncher {
   }
 }
 
-final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, TextReaderLinkDataSource, DisposableReaderDataSource {
+final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, DisposableReaderDataSource {
   static const int _maxTextAnchorCacheChapters = 32;
 
   _ContentLibraryLocalDocumentSource(this._session);
 
   final LocalDocumentReadingSession _session;
-  final _illustrations = <String, TextReaderIllustration>{};
   Future<void>? _disposing;
   final LinkedHashMap<String, Set<String>> _textParagraphIds = LinkedHashMap<String, Set<String>>();
   final LinkedHashMap<String, Map<String, _TxtParagraphTarget>> _removedTextAnchors =
@@ -187,38 +181,13 @@ final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, 
       final id = block['id'] as String? ?? '';
       if (id.isEmpty) continue;
       final type = block['type'] as String? ?? 'paragraph';
-      if (type == 'image') {
-        final resourceId = block['resourceId'] as String?;
-        if (resourceId == null) throw const LocalDocumentException('image_missing');
-        final resource = await _loadIllustration(resourceId);
-        final width = (block['style'] as Map?)?['width'] as String?;
-        final percent = width?.endsWith('%') == true ? double.tryParse(width!.substring(0, width.length - 1)) : null;
-        final illustration = TextReaderIllustration(
-          image: resource.image,
-          aspectRatio: resource.aspectRatio,
-          widthFraction: percent != null && percent.isFinite && percent > 0 ? (percent / 100).clamp(0.01, 1) : 1,
-          description: block['text'] as String?,
-        );
-        retained.add((index, TextParagraph(id: id, text: '\uFFFC', illustration: illustration)));
-        continue;
-      }
       final text = _withoutOneLineEnding(block['text'] as String? ?? '');
       final duplicateFirstHeading = type == 'heading' && !sawHeading && text.trim() == title.trim();
       if (type == 'heading') sawHeading = true;
       if (duplicateFirstHeading || text.trim().isEmpty) {
         removed.add((index, id));
       } else {
-        final links = <TextReaderLink>[];
-        var offset = 0;
-        for (final span in (block['spans'] as List? ?? const []).whereType<Map>()) {
-          final length = (span['text'] as String? ?? '').length;
-          final href = span['href'] as String?;
-          if (href != null && length > 0 && offset < text.length) {
-            links.add(TextReaderLink(offset, (offset + length).clamp(0, text.length), href));
-          }
-          offset += length;
-        }
-        retained.add((index, TextParagraph(id: id, text: text, links: links)));
+        retained.add((index, TextParagraph(id: id, text: text)));
       }
     }
     final paragraphs = retained.map((entry) => entry.$2).toList(growable: false);
@@ -242,65 +211,6 @@ final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, 
     }
     _cacheTextAnchorMaps(chapterId, knownIds, anchorTargets, headingAnchorsAtEnd);
     return TextChapterContent(chapterId: raw['chapterId'] as String? ?? chapterId, title: title, paragraphs: paragraphs);
-  }
-
-  @override
-  Future<ReaderProgress?> openTextLink(String bookId, String chapterId, String href) async {
-    _requireBook(bookId);
-    final uri = Uri.tryParse(href);
-    if (uri == null) return null;
-    if (uri.hasScheme) {
-      if (uri.scheme == 'https' || uri.scheme == 'http') {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      }
-      return null;
-    }
-    final target = await _session.resolveLink(chapterId, href);
-    if (target == null) return null;
-    final chapter = _session.chapterById(target.chapterId);
-    if (chapter == null) return null;
-    String paragraphId = '';
-    if (target.anchor case final anchor?) {
-      final raw = await _session.readChapter(chapter.id);
-      for (final block in (raw['blocks'] as List? ?? const []).whereType<Map>()) {
-        if (block['id'] == anchor || block['anchor'] == anchor || (block['anchors'] as List? ?? const []).contains(anchor)) {
-          paragraphId = block['id'] as String? ?? '';
-          break;
-        }
-      }
-      if (paragraphId.isNotEmpty) {
-        paragraphId = (await resolveTextAnchor(chapter.id, paragraphId))?.paragraphId ?? '';
-      }
-    }
-    return ReaderProgress(chapterId: chapter.id, paragraphId: paragraphId, chapterIndex: chapter.index);
-  }
-
-  Future<TextReaderIllustration> _loadIllustration(String id) async {
-    final cached = _illustrations.remove(id);
-    if (cached != null) {
-      _illustrations[id] = cached;
-      return cached;
-    }
-    final bytes = await _session.readResource(id);
-    if (bytes == null || bytes.isEmpty) throw const LocalDocumentException('image_missing');
-    final raster = await prepareLocalComicImageBytes(Uint8List.fromList(bytes), mimeType: _session.resourceMimeType(id));
-    final buffer = await ui.ImmutableBuffer.fromUint8List(raster);
-    try {
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      try {
-        if (descriptor.width <= 0 || descriptor.height <= 0) throw const FormatException('Invalid image dimensions');
-        final result = TextReaderIllustration(image: MemoryImage(raster), aspectRatio: descriptor.width / descriptor.height);
-        _illustrations[id] = result;
-        while (_illustrations.length > 8) {
-          _illustrations.remove(_illustrations.keys.first);
-        }
-        return result;
-      } finally {
-        descriptor.dispose();
-      }
-    } finally {
-      buffer.dispose();
-    }
   }
 
   Future<_TxtParagraphTarget?> resolveTextAnchor(String chapterId, String paragraphId) async {
@@ -384,7 +294,6 @@ final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, 
   Future<void> dispose() => _disposing ??= _disposeSession();
 
   Future<void> _disposeSession() async {
-    _illustrations.clear();
     _clearTextAnchorMaps();
     await _session.close();
   }

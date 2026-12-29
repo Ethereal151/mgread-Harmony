@@ -9,10 +9,10 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
   LocalDeviceIdentity? get _identity;
   set _identity(LocalDeviceIdentity? value);
   PairedSyncHost? get _host;
-  Timer? get _networkProbeTimer;
-  set _networkProbeTimer(Timer? value);
   StreamSubscription<bool>? get _networkAvailabilitySubscription;
   set _networkAvailabilitySubscription(StreamSubscription<bool>? value);
+  Timer? get _networkProbeTimer;
+  set _networkProbeTimer(Timer? value);
   Timer? get _mobileDevelopmentSyncTimer;
   set _mobileDevelopmentSyncTimer(Timer? value);
   Future<bool>? get _networkRefreshFuture;
@@ -39,19 +39,22 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
   // Android must remain below the legacy eight-second peer lifetime while old
   // desktop builds can still be paired, otherwise each announcement looks like
   // a fresh online edge and repeatedly triggers automatic synchronization.
-  bool get _isMobileSyncPlatform => Platform.isAndroid || Platform.operatingSystem == 'ohos';
-  Duration get _announcementInterval => _isMobileSyncPlatform ? const Duration(seconds: 6) : const Duration(seconds: 3);
-  Duration get _advertisedPeerLifetime => _isMobileSyncPlatform ? const Duration(seconds: 20) : const Duration(seconds: 12);
-  Duration get _endpointCheckInterval => _isMobileSyncPlatform ? const Duration(seconds: 12) : const Duration(seconds: 3);
-  Duration get _networkProbeInterval => _isMobileSyncPlatform ? const Duration(seconds: 30) : const Duration(seconds: 15);
-  Duration get _reconciliationInterval => _isMobileSyncPlatform ? const Duration(minutes: 15) : const Duration(minutes: 5);
+  Duration get _announcementInterval =>
+      (Platform.isAndroid || Platform.operatingSystem == 'ohos') ? const Duration(seconds: 6) : const Duration(seconds: 3);
+  Duration get _advertisedPeerLifetime =>
+      (Platform.isAndroid || Platform.operatingSystem == 'ohos') ? const Duration(seconds: 20) : const Duration(seconds: 12);
+  Duration get _endpointCheckInterval =>
+      (Platform.isAndroid || Platform.operatingSystem == 'ohos') ? const Duration(seconds: 12) : const Duration(seconds: 3);
+  Duration get _networkProbeInterval =>
+      (Platform.isAndroid || Platform.operatingSystem == 'ohos') ? const Duration(seconds: 30) : const Duration(seconds: 15);
+  Duration get _reconciliationInterval =>
+      (Platform.isAndroid || Platform.operatingSystem == 'ohos') ? const Duration(minutes: 15) : const Duration(minutes: 5);
 
   void _startNetworkMonitor() {
     if (_networkProbeTimer != null || !_hostDesired || !_needsHost) return;
     final environment = ref.read(lanSyncNetworkEnvironmentProvider);
     if (environment is LanSyncNetworkEvents) {
-      final events = environment as LanSyncNetworkEvents;
-      _networkAvailabilitySubscription ??= events.availabilityChanges.listen((_) {
+      _networkAvailabilitySubscription ??= (environment as LanSyncNetworkEvents).availabilityChanges.listen((_) {
         if (!_disposed && _hostDesired) unawaited(_refreshNetworkAvailability());
       });
     }
@@ -107,7 +110,7 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
         state = state.copyWith(
           onlineDeviceIds: const <String>{},
           lastErrorCode: null,
-          lastMessage: Platform.isAndroid ? '未连接 Wi-Fi，局域网同步已暂停' : '未检测到可用局域网，同步已暂停',
+          lastMessage: (Platform.isAndroid || Platform.operatingSystem == 'ohos') ? '未连接 Wi-Fi，局域网同步已暂停' : '未检测到可用局域网，同步已暂停',
         );
       } else if (state.onlineDeviceIds.isNotEmpty) {
         state = state.copyWith(onlineDeviceIds: const <String>{});
@@ -140,7 +143,10 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
       }
     }
     if (changed && !_disposed && _foregroundDesired) {
-      state = state.copyWith(lastErrorCode: null, lastMessage: Platform.isAndroid ? 'Wi-Fi 已连接，正在发现已配对设备' : '局域网已连接，正在发现已配对设备');
+      state = state.copyWith(
+        lastErrorCode: null,
+        lastMessage: (Platform.isAndroid || Platform.operatingSystem == 'ohos') ? 'Wi-Fi 已连接，正在发现已配对设备' : '局域网已连接，正在发现已配对设备',
+      );
     }
     return true;
   }
@@ -151,7 +157,9 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
       return !_disposed && _foregroundDesired;
     }
     if (automatic || _disposed || !_foregroundDesired) return false;
-    final code = Platform.isAndroid ? 'lan_sync_wifi_required' : 'lan_sync_local_network_unavailable';
+    final code = (Platform.isAndroid || Platform.operatingSystem == 'ohos')
+        ? 'lan_sync_wifi_required'
+        : 'lan_sync_local_network_unavailable';
     final failure = PairedSyncFailure.fromException(stage: 'network', error: StateError(code), stackTrace: StackTrace.current, code: code);
     final diagnostics = _startPairedDiagnostics(device, operation: operation, automatic: false, role: 'paired_initiator');
     diagnostics.fail(failure);
@@ -166,11 +174,8 @@ abstract base class _DeviceSyncNetworkBase extends Notifier<DeviceSyncState> {
   }
 
   bool _shouldAutomaticallyInitiate(PairedDevice device) {
-    if ((Platform.isWindows || Platform.isMacOS) &&
-        (device.platform == PairedDevicePlatform.android || device.platform == PairedDevicePlatform.ohos)) {
-      return true;
-    }
-    if (_isMobileSyncPlatform && device.platform.isDesktop) return false;
+    if ((Platform.isWindows || Platform.isMacOS) && device.platform == PairedDevicePlatform.android) return true;
+    if (Platform.isAndroid && device.platform.isDesktop) return false;
     return (_identity?.deviceId.compareTo(device.deviceId) ?? 1) < 0;
   }
 

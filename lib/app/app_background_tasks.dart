@@ -10,9 +10,10 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'app_navigation_activity.dart';
+import 'package:mg_read/shared/presentation/app_navigation_activity.dart';
 import 'app_router.dart';
 import 'app_startup.dart';
 import 'package:mg_read/features/app_update/application/github_apk_update.dart';
@@ -20,6 +21,8 @@ import 'package:mg_read/features/app_update/presentation/github_apk_update_promp
 import 'package:mg_read/features/library/application/library_catalog_refresh_coordinator.dart';
 import 'package:mg_read/features/library/application/library_page_controller.dart';
 import 'package:mg_read/features/media/application/source_audio_playback_service.dart';
+import 'package:mg_read/features/media/application/source_video_cache.dart';
+import 'package:mg_read/features/media/application/torrent_tracker_service.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/plugins/application/source_update_coordinator.dart';
 
@@ -72,6 +75,11 @@ class _AppBackgroundTasksState extends ConsumerState<AppBackgroundTasks> with Wi
       await startup.waitForSuccessfulLibraryTerminalFrame();
       if (!mounted || startup.isClosed) return;
       _ready = true;
+      // Warm the local snapshot without gating download recovery on its IO.
+      if (Platform.isAndroid || Platform.isWindows) unawaited(ref.read(torrentTrackerServiceProvider).ready);
+      // Start durable transfers only after the local library is usable. Opening
+      // the download list joins the same app-scoped initialization.
+      unawaited(ref.read(sourceVideoCacheProvider).ready.catchError((Object _) {}));
       _trigger();
     });
   }
@@ -141,6 +149,9 @@ class _AppBackgroundTasksState extends ConsumerState<AppBackgroundTasks> with Wi
     if (!_canUpdateSources || _checkingSources) return;
     _checkingSources = true;
     try {
+      if (Platform.isAndroid || Platform.isWindows) {
+        unawaited(ref.read(torrentTrackerServiceProvider).refreshIfDue().catchError((Object _) {}));
+      }
       await ref.read(sourceUpdateCoordinatorProvider).prepareAutomaticUpdates(mayContinue: () => _canUpdateSources);
     } on Object {
       // Maintenance never interrupts the foreground route.

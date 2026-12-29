@@ -19,7 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:mg_read/shared/presentation/widgets/app_cover_image.dart';
 import 'package:flutter/services.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/media/application/source_media_system_ui_controller.dart';
 import 'package:mg_read/shared/presentation/widgets/default_content_cover_artwork.dart';
 
@@ -39,13 +39,13 @@ enum MediaEntryKind {
 }
 
 const SystemUiOverlayStyle _mediaEntrySystemUiStyle = SystemUiOverlayStyle(
-  // Audio and video preparation surfaces can be transparent overlays. Clear
-  // both colors so the bars follow the media surface instead of the page below.
-  statusBarColor: Colors.transparent,
+  // Media fullscreen is requested asynchronously. Use the same black
+  // fallback as the cover letterbox until Android has hidden the bars.
+  statusBarColor: Colors.black,
   statusBarIconBrightness: Brightness.light,
   statusBarBrightness: Brightness.dark,
-  systemNavigationBarColor: Colors.transparent,
-  systemNavigationBarDividerColor: Colors.transparent,
+  systemNavigationBarColor: Colors.black,
+  systemNavigationBarDividerColor: Colors.black,
   systemNavigationBarIconBrightness: Brightness.light,
   systemStatusBarContrastEnforced: false,
   systemNavigationBarContrastEnforced: false,
@@ -101,6 +101,7 @@ final class MediaEntryCoverTransition extends StatefulWidget {
     required this.title,
     required this.coverBytes,
     required this.presented,
+    this.loadingDetail,
     required this.onExit,
     required this.child,
     super.key,
@@ -110,6 +111,7 @@ final class MediaEntryCoverTransition extends StatefulWidget {
   final String title;
   final List<int>? coverBytes;
   final bool presented;
+  final Widget? loadingDetail;
   final VoidCallback onExit;
   final Widget child;
 
@@ -154,7 +156,13 @@ final class _MediaEntryCoverTransitionState extends State<MediaEntryCoverTransit
             onEnd: () {
               if (mounted && widget.presented) setState(() => _coverMounted = false);
             },
-            child: MediaEntryCoverSurface(kind: widget.kind, title: widget.title, coverBytes: widget.coverBytes, onExit: widget.onExit),
+            child: MediaEntryCoverSurface(
+              kind: widget.kind,
+              title: widget.title,
+              coverBytes: widget.coverBytes,
+              onExit: widget.onExit,
+              loadingDetail: widget.loadingDetail,
+            ),
           ),
       ],
     );
@@ -169,6 +177,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
     required this.coverBytes,
     required this.onExit,
     this.failureMessage,
+    this.loadingDetail,
     this.failureLocation,
     this.failureCode,
     this.failureDetail,
@@ -181,6 +190,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
   final List<int>? coverBytes;
   final VoidCallback onExit;
   final String? failureMessage;
+  final Widget? loadingDetail;
   final String? failureLocation;
   final String? failureCode;
   final String? failureDetail;
@@ -287,6 +297,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                                       context,
                                     ).textTheme.bodyMedium?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
                                   ),
+                                  if (!hasFailure && loadingDetail != null) loadingDetail!,
                                   if (hasFailure) ...<Widget>[
                                     const SizedBox(height: 6),
                                     ConstrainedBox(

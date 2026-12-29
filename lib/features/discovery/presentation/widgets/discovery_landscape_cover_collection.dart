@@ -15,11 +15,12 @@ import 'discovery_remote_action.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_view_data.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_book_cover.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_bookshelf_badge.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_drag_scroll_behavior.dart';
+import 'package:mg_read/features/discovery/presentation/widgets/discovery_video_facts.dart';
 
 class DiscoveryLandscapeCoverGrid extends StatelessWidget {
   const DiscoveryLandscapeCoverGrid({required this.items, required this.onPressed, required this.isInBookshelf, super.key});
@@ -84,15 +85,15 @@ class DiscoveryLandscapeCoverShelf extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
-    const itemWidth = 224.0;
-    const coverHeight = itemWidth * AppSpacing.discoveryLandscapeCoverAspectRatio;
+    final tv = TvModeScope.isEnabled(context);
+    final itemWidth = 224.0 * (tv ? discoveryTvShelfScale(context) : 1);
+    final coverHeight = itemWidth * AppSpacing.discoveryLandscapeCoverAspectRatio;
     return SizedBox(
       key: const Key('runtime-discovery-landscape-cover-shelf'),
-      height:
-          coverHeight + (TvModeScope.isEnabled(context) ? discoveryRemoteMetadataExtent(context) : AppSpacing.discoveryCoverMetadataExtent),
+      height: coverHeight + (tv ? discoveryRemoteMetadataExtent(context) : AppSpacing.discoveryCoverMetadataExtent),
       child: ScrollConfiguration(
         behavior: discoveryDragScrollBehavior(context),
-        child: TvModeScope.isEnabled(context)
+        child: tv
             ? SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -161,7 +162,8 @@ class _LandscapeCoverTile extends StatelessWidget {
     final content = item.content;
     final theme = Theme.of(context);
     final tokens = AppThemeTokens.of(context);
-    final metadata = _metadata(content);
+    final video = DiscoveryVideoFacts.of(content);
+    final metadata = video?.subtitle ?? _metadata(content);
     return DiscoveryRemoteAction(
       onPressed: onPressed,
       label: content.title,
@@ -192,6 +194,7 @@ class _LandscapeCoverTile extends StatelessWidget {
                       width: width,
                       height: coverHeight,
                     ),
+                    ...?video?.overlays(context, inBookshelf: inBookshelf, hasMetric: item.metric != null),
                     if (inBookshelf) const Positioned(top: 6, right: 6, child: DiscoveryBookshelfBadge()),
                     if (item.metric != null)
                       Positioned(

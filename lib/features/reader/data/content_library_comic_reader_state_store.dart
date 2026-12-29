@@ -88,15 +88,6 @@ final class ContentLibraryComicReaderStateStore implements ComicReaderStateStore
   @override
   Future<ComicReaderPreferences?> loadPreferences() async {
     final raw = settings?.get(AppSettingKeys.comicReaderPreferences) ?? const <String, Object?>{};
-    final Object? rawReadingMode = raw['readingMode'];
-    final ComicReadingMode readingMode = rawReadingMode == null
-        ? ComicReadingMode.verticalScroll
-        : switch (rawReadingMode) {
-            'verticalScroll' => ComicReadingMode.verticalScroll,
-            'horizontalLeftToRight' => ComicReadingMode.horizontalLeftToRight,
-            'horizontalRightToLeft' => ComicReadingMode.horizontalRightToLeft,
-            _ => throw StateError('Unknown comic reading mode.'),
-          };
     return raw.isEmpty
         ? null
         : ComicReaderPreferences(
@@ -106,7 +97,8 @@ final class ContentLibraryComicReaderStateStore implements ComicReaderStateStore
             pageTurnShortcuts: raw['pageTurnShortcuts'] as bool? ?? true,
             pageTurnFraction: (raw['pageTurnFraction'] as num?)?.toDouble() ?? .9,
             pageTurnLayout: raw['pageTurnLayout'] == 'horizontal' ? ComicPageTurnLayout.horizontal : ComicPageTurnLayout.vertical,
-            readingMode: readingMode,
+            readingMode:
+                ComicReadingMode.values.where((mode) => mode.name == raw['readingMode']).firstOrNull ?? ComicReadingMode.verticalScroll,
             singleHandMode: raw['singleHandMode'] as bool? ?? false,
             imageSpacing: (raw['imageSpacing'] as num?)?.toDouble() ?? 0,
             contentWidthFraction: (raw['contentWidthFraction'] as num?)?.toDouble() ?? 1,

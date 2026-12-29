@@ -16,21 +16,50 @@ import 'package:mg_read_video_player/mg_read_video_player.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/content_limits.dart';
-import '../../../platform/platform_capabilities.dart';
+import '../../../core/settings/settings.dart';
 import '../../network_proxy/application/flutter_network_proxy_manager.dart';
 import '../../network_proxy/application/network_proxy_settings.dart';
 import '../data/source_video_transfer.dart';
+import '../data/torrent_range_server.dart';
+import 'torrent_tracker_service.dart';
+import 'torrent_video_session.dart';
+
+part 'torrent_downloads.dart';
 
 final sourceVideoCacheProvider = Provider<SourceVideoCache>((ref) {
+  final settings = ref.read(appSettingsProvider);
+  bool directBlocked() =>
+      NetworkProxySettings.fromSettingValue(settings.get(AppSettingKeys.networkProxyPreferences)).isEnabled(NetworkProxyTraffic.video);
   final cache = SourceVideoCache(
-    supportDirectory: platformCapabilities.isOhos ? () async => (await platformCapabilities.resolvePersistenceRoot()).parent : null,
+    videoProxyEnabled: directBlocked,
+    settings: () => settings,
+    createTorrent: (trackers) {
+      final snapshot = ref.read(torrentTrackerServiceProvider).snapshotForSession();
+      return trackers ? TorrentVideoSession.withPublicTrackers(trackers: snapshot) : TorrentVideoSession();
+    },
     createClient: () => ref.read(configuredFlutterNetworkProxyManagerProvider).createHttpClient(NetworkProxyTraffic.video),
   );
-  ref.onDispose(cache.dispose);
+  // Observe committed changes synchronously. Waiting for the next settings
+  // status frame can leave a direct peer connection alive after a proxy edit.
+  final subscription = settings.changes.listen((_) {
+    if (cache._directSessions.isNotEmpty && directBlocked()) cache._stopDirectConnections();
+  });
+  ref.onDispose(() {
+    unawaited(subscription.cancel());
+    cache.dispose();
+  });
   return cache;
 });
 
 typedef SourceVideoCacheKey = ({String pluginId, String contentId, String groupId, String episodeId});
+
+const torrentVideoDownloadSource = '@bt';
+typedef SourceVideoFileTransfer =
+    Future<SourceVideoTransferResult> Function(
+      Future<Directory> Function() stage,
+      void Function(int received, int? total) onProgress,
+      Future<void> cancellation,
+    );
 
 enum SourceVideoCacheStatus { queued, downloading, completed, failed }
 
@@ -44,6 +73,7 @@ final class SourceVideoCacheEntry {
     this.receivedBytes = 0,
     this.totalBytes,
     this.error,
+    this.paused = false,
     this.coverBytes,
     this.coverFile,
     this._mediaName,
@@ -58,6 +88,7 @@ final class SourceVideoCacheEntry {
   final int receivedBytes;
   final int? totalBytes;
   final String? error;
+  final bool paused;
   final Uint8List? coverBytes;
   final File? coverFile;
   final String? _mediaName;
@@ -80,14 +111,26 @@ final class SourceVideoCacheException implements Exception {
 }
 
 final class SourceVideoCache extends ChangeNotifier {
-  SourceVideoCache({Future<Directory> Function()? supportDirectory, this._createClient, int parallelDownloads = 2})
-    : assert(parallelDownloads > 0),
-      _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
-      _parallelDownloads = parallelDownloads;
+  SourceVideoCache({
+    Future<Directory> Function()? supportDirectory,
+    this._createClient,
+    int parallelDownloads = 2,
+    this._settings,
+    this._videoProxyEnabled,
+    this._createTorrent,
+  }) : assert(parallelDownloads > 0),
+       _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
+       _parallelDownloads = parallelDownloads;
 
   final Future<Directory> Function() _supportDirectory;
   final Future<HttpClient> Function()? _createClient;
   final int _parallelDownloads;
+  final AppSettingsManager Function()? _settings;
+  final bool Function()? _videoProxyEnabled;
+  final TorrentVideoSession Function(bool publicTrackers)? _createTorrent;
+  final _torrents = <SourceVideoCacheKey, _TorrentTask>{};
+  final _directSessions = <TorrentVideoSession>{};
+  final _registering = <SourceVideoCacheKey, Future<void>>{};
   final _entries = <SourceVideoCacheKey, SourceVideoCacheEntry>{};
   final _jobs = <SourceVideoCacheKey, _DownloadJob>{};
   final _queue = Queue<_DownloadJob>();
@@ -96,7 +139,13 @@ final class SourceVideoCache extends ChangeNotifier {
   Future<void>? _opening;
   late Directory _root;
   int _active = 0;
+  int _activeTorrents = 0;
+  void _notifyTransfers() => notifyListeners();
   bool _disposed = false;
+
+  /// Interactive imports and recovered jobs use the same current public list.
+  TorrentVideoSession createTorrentSession(bool publicTrackers) =>
+      _createTorrent?.call(publicTrackers) ?? (publicTrackers ? TorrentVideoSession.withPublicTrackers() : TorrentVideoSession());
 
   Future<void> get ready => _opening ??= _initialize().onError((Object error, StackTrace stack) {
     _opening = null;
@@ -131,6 +180,38 @@ final class SourceVideoCache extends ChangeNotifier {
     required Future<VideoEpisode> Function() resolve,
     List<int>? coverBytes,
     Future<HttpClient> Function()? createClient,
+  }) => downloadFile(
+    key: key,
+    title: title,
+    episodeTitle: episodeTitle,
+    coverBytes: coverBytes,
+    transfer: (stage, onProgress, cancellation) async {
+      final episode = await Future.any<VideoEpisode>([
+        Future<VideoEpisode>.sync(resolve),
+        cancellation.then<VideoEpisode>((_) => throw const SourceVideoCacheException('下载已取消。')),
+      ]);
+      final uri = Uri.tryParse(episode.uri ?? '');
+      if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+        throw const SourceVideoCacheException('数据源没有提供可下载的视频地址。');
+      }
+      return downloadSourceVideo(
+        uri: uri,
+        headers: episode.httpHeaders,
+        directory: await stage(),
+        onProgress: onProgress,
+        cancellation: cancellation,
+        createClient: createClient ?? _createClient,
+      );
+    },
+  );
+
+  /// All transports share the queue and publish only a finished staging file.
+  Future<SourceVideoCacheEntry> downloadFile({
+    required SourceVideoCacheKey key,
+    required String title,
+    required String episodeTitle,
+    required SourceVideoFileTransfer transfer,
+    List<int>? coverBytes,
   }) async {
     await ready;
     while (true) {
@@ -162,8 +243,7 @@ final class SourceVideoCache extends ChangeNotifier {
             ? null
             : Uint8List.fromList(coverBytes).asUnmodifiableView(),
       ),
-      resolve: resolve,
-      createClient: createClient ?? _createClient,
+      transfer: transfer,
     );
     _jobs[key] = job;
     _queue.add(job);
@@ -229,10 +309,13 @@ final class SourceVideoCache extends ChangeNotifier {
   Future<void> _initialize() async {
     final root = await Directory(_child((await _supportDirectory()).path, 'video-downloads')).create(recursive: true);
     final found = <SourceVideoCacheKey, SourceVideoCacheEntry>{};
+    final pending = <Directory>[];
     await for (final item in root.list(followLinks: false)) {
       if (item is! Directory) continue;
       final name = _leaf(item.path);
-      if (name.startsWith('.partial-') || name.startsWith('.deleted-')) {
+      if (name.startsWith('.bt-job-')) {
+        pending.add(item);
+      } else if (name.startsWith('.partial-') || name.startsWith('.deleted-')) {
         await _discard(item);
       } else if (RegExp(r'^[a-f0-9]{64}$').hasMatch(name)) {
         final entry = await _readManifest(item, name);
@@ -241,53 +324,54 @@ final class SourceVideoCache extends ChangeNotifier {
     }
     _root = root;
     _entries.addAll(found);
+    if (!_disposed && pending.isNotEmpty) await _restoreTorrents(pending);
     if (!_disposed) notifyListeners();
   }
 
   void _drain() {
-    while (!_disposed && _active < _parallelDownloads && _queue.isNotEmpty) {
-      final job = _queue.removeFirst();
-      _active++;
-      unawaited(_run(job));
+    while (!_disposed && _queue.isNotEmpty) {
+      final next = _queue
+          .where(
+            (job) => job.torrent == null
+                ? _active - _activeTorrents < _parallelDownloads
+                : _activeTorrents < (_settings?.call().get(AppSettingKeys.torrentParallel) ?? _parallelDownloads),
+          )
+          .firstOrNull;
+      if (next == null) break;
+      _queue.remove(next);
+      unawaited(_run(next));
     }
   }
 
   Future<void> _run(_DownloadJob job) async {
+    _active++;
+    if (job.torrent != null) _activeTorrents++;
     final key = job.entry.key;
     Directory? staging;
     SourceVideoCacheEntry result;
     try {
       _publish(job.withStatus(SourceVideoCacheStatus.downloading));
-      final episode = await Future.any<VideoEpisode>([
-        Future<VideoEpisode>.sync(job.resolve),
-        job.cancellation.future.then<VideoEpisode>((_) => throw const SourceVideoCacheException('下载已取消。')),
-      ]);
-      final uri = Uri.tryParse(episode.uri ?? '');
-      if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
-        throw const SourceVideoCacheException('数据源没有提供可下载的视频地址。');
+      Future<Directory> stage() async {
+        job.checkCancellation();
+        final task = job.torrent;
+        final directory = staging ??= task == null ? await _root.createTemp('.partial-') : await task.stage.create();
+        job.checkCancellation();
+        return directory;
       }
+
+      final transferred = await job.transfer(stage, (received, total) {
+        if (job.cancellation.isCompleted) return;
+        job.received = received;
+        job.total = total;
+        final now = DateTime.now();
+        final previous = job.lastProgress;
+        if (previous != null && now.difference(previous) < const Duration(milliseconds: 150)) return;
+        job.lastProgress = now;
+        _publish(job.withStatus(SourceVideoCacheStatus.downloading));
+      }, job.cancellation.future);
       job.checkCancellation();
-      final directory = await _root.createTemp('.partial-');
-      staging = directory;
-      job.checkCancellation();
-      final transferred = await downloadSourceVideo(
-        uri: uri,
-        headers: episode.httpHeaders,
-        directory: directory,
-        onProgress: (received, total) {
-          if (job.cancellation.isCompleted) return;
-          job.received = received;
-          job.total = total;
-          final now = DateTime.now();
-          final previous = job.lastProgress;
-          if (previous != null && now.difference(previous) < const Duration(milliseconds: 150)) return;
-          job.lastProgress = now;
-          _publish(job.withStatus(SourceVideoCacheStatus.downloading));
-        },
-        cancellation: job.cancellation.future,
-        createClient: job.createClient,
-      );
-      job.checkCancellation();
+      final directory = staging;
+      if (directory == null) throw const SourceVideoCacheException('下载的视频文件为空。');
       final mediaName = _leaf(transferred.file.path);
       if (!_isMediaName(mediaName)) {
         throw const SourceVideoCacheException('视频文件名无效。');
@@ -322,10 +406,20 @@ final class SourceVideoCache extends ChangeNotifier {
     } on Object {
       result = _failed(job, job.cancellation.isCompleted ? '下载已取消。' : '视频下载失败，请检查网络和存储空间后重试。');
     } finally {
-      if (staging != null) await _discard(staging);
+      if (staging case final partial? when job.torrent == null) await _discard(partial);
+    }
+    if (job.torrent case final task?) {
+      task.finish();
+      if (result.status == SourceVideoCacheStatus.completed) {
+        await task.discard(published: true);
+        _torrents.remove(key);
+      } else if (task.paused) {
+        result = task.entry(received: job.received);
+      }
     }
     _jobs.remove(key);
     _active--;
+    if (job.torrent != null) _activeTorrents--;
     _publish(result);
     job.result.complete(result);
     _drain();
@@ -340,6 +434,11 @@ final class SourceVideoCache extends ChangeNotifier {
         job.result.complete(_failed(job, '下载已取消。'));
       }
       await job.result.future;
+    }
+    final task = _torrents.remove(key);
+    if (task != null) {
+      task.finish();
+      await task.discard();
     }
     await _retire(_directoryFor(key));
     _entries.remove(key);
@@ -484,7 +583,8 @@ final class SourceVideoCache extends ChangeNotifier {
     final safe = cleaned.isEmpty || RegExp(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', caseSensitive: false).hasMatch(cleaned)
         ? '视频-$cleaned'
         : cleaned;
-    return '$safe.${entry._mediaName!.split('.').last}';
+    final suffix = '.${entry._mediaName!.split('.').last}';
+    return safe.toLowerCase().endsWith(suffix.toLowerCase()) ? safe : '$safe$suffix';
   }
 
   static String _child(String parent, String name) => '$parent${Platform.pathSeparator}$name';
@@ -493,11 +593,11 @@ final class SourceVideoCache extends ChangeNotifier {
 }
 
 final class _DownloadJob {
-  _DownloadJob({required this.entry, required this.resolve, required this.createClient});
+  _DownloadJob({required this.entry, required this.transfer, this.torrent});
 
   final SourceVideoCacheEntry entry;
-  final Future<VideoEpisode> Function() resolve;
-  final Future<HttpClient> Function()? createClient;
+  final _TorrentTask? torrent;
+  final SourceVideoFileTransfer transfer;
   final cancellation = Completer<void>();
   final result = Completer<SourceVideoCacheEntry>();
   int received = 0;

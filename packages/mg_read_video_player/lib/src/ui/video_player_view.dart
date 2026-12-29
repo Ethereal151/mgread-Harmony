@@ -24,6 +24,7 @@ import 'video_player_host_bridge.dart';
 import 'video_player_shutdown.dart';
 import 'video_player_keyboard.dart';
 import 'video_player_stage.dart';
+import 'video_player_visuals.dart' show videoPlayerUsesPointerControls;
 import 'video_tv_seek_gesture.dart';
 
 part 'video_player_view_actions.dart';
@@ -47,11 +48,14 @@ final class VideoPlayerView extends StatefulWidget {
     this.supportsSystemVolume = true,
     this.autoPlay = true,
     this.tvMode = false,
+    this.initiallyFullscreen = false,
     this.autoAdvance = true,
     this.progressSaveThrottle = const Duration(seconds: 2),
     this.controlsAutoHideDelay = const Duration(seconds: 3),
     this.firstFrameTimeout = const Duration(seconds: 25),
     this.topRightAction,
+    this.networkStats,
+    this.showNetworkStats = false,
     this.tvAction,
     super.key,
   });
@@ -98,6 +102,12 @@ final class VideoPlayerView extends StatefulWidget {
   /// Enables remote-first controls without changing content or persistence.
   final bool tvMode;
 
+  /// Whether the host already entered fullscreen before mounting this view.
+  ///
+  /// Sampled once. This seeds the first snapshot without asking the host to
+  /// enter fullscreen again, so Escape can return to the existing window.
+  final bool initiallyFullscreen;
+
   /// Whether natural completion should continue with the next ordered episode.
   final bool autoAdvance;
 
@@ -115,6 +125,13 @@ final class VideoPlayerView extends StatefulWidget {
   /// Use an icon button. It shares chrome visibility and gesture locking, and
   /// is omitted in TV mode.
   final Widget? topRightAction;
+
+  /// Overrides direct HTTP statistics for host-managed transports.
+  /// Builds a loading line when preparing, otherwise a compact watermark.
+  final Widget? Function(bool preparing)? networkStats;
+
+  /// Keep network diagnostics visible after the first frame.
+  final bool showNetworkStats;
 
   /// Optional host action presented in the TV playback control band.
   final VideoPlayerTvAction? tvAction;
@@ -154,7 +171,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
   VideoFitMode _fitMode = VideoFitMode.contain;
   bool _controlsVisible = true;
   bool _pointerOverControls = false;
-  bool _fullscreenRequested = false;
+  late bool _fullscreenRequested;
   bool _controlsLocked = false;
   late bool _autoAdvance;
   late bool _playbackDesired;
@@ -166,6 +183,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
   double _volumeBeforeMute = 100;
   int _loadGeneration = 0;
   int _episodeGeneration = 0;
+  int _networkGeneration = 0;
   int _reloadGeneration = 0;
   int _completionGeneration = 0;
   String? _reportedFirstFrameSelection;
@@ -179,6 +197,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
   @override
   void initState() {
     super.initState();
+    _fullscreenRequested = widget.initiallyFullscreen;
     _focusNode.addListener(_handleTvSeekFocus);
     _ownsController = widget.controller == null;
     _controller = widget.controller ?? VideoPlayerController();
@@ -452,6 +471,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
         state: VideoStartupState.started,
         resourceRole: VideoStartupResourceRole.backend,
       );
+      _networkGeneration = generation;
       await backend.open(
         playableEpisode,
         initialPosition: _clampPosition(
@@ -494,7 +514,7 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
   }
 
   void _handleBackendState() {
-    if (_disposed) return;
+    if (_disposed || (_exitRequested && !_episodeOpened)) return;
     final previous = _backendState;
     final next = _backend.state.value;
     _backendState = next;
@@ -716,7 +736,16 @@ final class _VideoPlayerViewState extends State<VideoPlayerView>
     _publish();
   }
 
-  void _publish() => _controller.publish(this, _snapshot);
+  void _publish() => _controller.publish(
+    this,
+    _snapshot,
+    downloadBytesPerSecond:
+        _episodeGeneration == _networkGeneration &&
+            _status != VideoPlayerStatus.failure &&
+            _status != VideoPlayerStatus.empty
+        ? _backendState.downloadBytesPerSecond
+        : null,
+  );
 
   @override
   void dispose() {

@@ -3,13 +3,14 @@
 library;
 
 import 'dart:async';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
-import 'package:mg_read/app/app_theme.dart';
-import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/plugins/presentation/plugin_runtime_status_page.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
@@ -24,6 +25,52 @@ void main() {
       'packages/novel_reader_ui/MiSans',
     )..addFont(rootBundle.load('packages/novel_reader_ui/assets/fonts/MiSansVF.ttf'))).load();
     await (FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+  });
+
+  testWidgets('wide TV sources keep their own details and context menus in a multi-column layout', (tester) async {
+    _viewport(tester, const Size(1920, 1080));
+    final opened = <String>[];
+    await tester.pumpWidget(_host(onDetail: opened.add));
+    await tester.pumpAndSettle();
+    final first = find.byKey(const Key('data-source-open-org.mgread.qidian'));
+    final second = find.byKey(const Key('data-source-open-org.mgread.fanqie'));
+    expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
+    expect(tester.getTopRight(first).dx, lessThan(tester.getTopLeft(second).dx));
+    await tester.tap(second, kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('data-source-detail-org.mgread.fanqie')), findsOneWidget);
+    expect(opened, isEmpty);
+    await _key(tester, LogicalKeyboardKey.escape);
+    await tester.tap(first, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(opened, ['org.mgread.qidian']);
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(_focus(tester, 'data-source-open-org.mgread.qimao').hasFocus, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV sources keep the touched item and remote menu when the grid stacks in portrait', (tester) async {
+    _viewport(tester, const Size(1920, 1080));
+    final opened = <String>[];
+    await tester.pumpWidget(_host(onDetail: opened.add));
+    await tester.pumpAndSettle();
+    final second = find.byKey(const Key('data-source-open-org.mgread.fanqie'));
+    await tester.tap(second);
+    await tester.pumpAndSettle();
+    expect(opened, ['org.mgread.fanqie']);
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pumpAndSettle();
+    final first = find.byKey(const Key('data-source-open-org.mgread.qidian'));
+    final filters = find.byKey(const Key('data-source-filters'));
+    expect(tester.getBottomLeft(filters).dy, lessThan(tester.getTopLeft(first).dy));
+    expect(tester.getTopLeft(second).dy, greaterThan(tester.getTopLeft(first).dy));
+    expect(second.hitTestable(), findsOneWidget);
+    expect(_focus(tester, 'data-source-open-org.mgread.fanqie').hasFocus, isTrue);
+    await _key(tester, LogicalKeyboardKey.contextMenu);
+    expect(find.byKey(const Key('data-source-detail-org.mgread.fanqie')), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.escape);
+    expect(opened, ['org.mgread.fanqie']);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('empty TV library focuses add and hides irrelevant filters', (tester) async {
@@ -94,6 +141,31 @@ void main() {
     await _key(tester, LogicalKeyboardKey.escape);
     expect(_focus(tester, 'data-source-open-org.mgread.qidian').hasFocus, isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV keyboard and remote find open one source search without modifying a cancelled query', (tester) async {
+    _viewport(tester);
+    await tester.pumpWidget(_host());
+    await tester.pumpAndSettle();
+    const search = Key('data-source-search');
+    final category = _focus(tester, 'data-source-filter-all');
+    category.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await _key(tester, LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.enterText(find.byKey(search), '起点');
+    await _key(tester, LogicalKeyboardKey.escape);
+    expect(category.hasFocus, isTrue);
+    expect(find.text('番茄小说'), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.browserSearch);
+    expect(find.byKey(search), findsOneWidget);
+    await tester.enterText(find.byKey(search), '起点');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.byKey(search), findsNothing);
+    expect(find.text('番茄小说'), findsNothing);
+    expect(find.text('起点中文网'), findsOneWidget);
   });
 
   testWidgets('TV search applies on confirmation and supports cancel and clearing no matches', (tester) async {

@@ -17,7 +17,6 @@ class _SourceDetailBody extends StatelessWidget {
     required this.sourceVariants,
     required this.onSourceVariantRequested,
     required this.isRefreshing,
-    required this.isCatalogLoading,
     required this.hasLoadFailure,
     required this.onTextChapterRequested,
     required this.onComicChapterRequested,
@@ -45,7 +44,6 @@ class _SourceDetailBody extends StatelessWidget {
   final List<SourceSearchHit> sourceVariants;
   final SourceSearchVariantRequested? onSourceVariantRequested;
   final bool isRefreshing;
-  final bool isCatalogLoading;
   final bool hasLoadFailure;
   final SourceTextChapterRequested? onTextChapterRequested;
   final SourceComicChapterRequested? onComicChapterRequested;
@@ -73,10 +71,8 @@ class _SourceDetailBody extends StatelessWidget {
     final tokens = AppThemeTokens.of(context);
     final theme = Theme.of(context);
     final firstChapter = bundle.chapters.items.isEmpty ? null : bundle.chapters.items.first;
-    final isVideo = content.contentKind == PluginContentKind.video;
     final canStartReading =
         !isRefreshing &&
-        !isCatalogLoading &&
         !hasLoadFailure &&
         firstChapter != null &&
         switch (content.contentKind) {
@@ -86,7 +82,6 @@ class _SourceDetailBody extends StatelessWidget {
         };
     final canChangeShelf =
         !isRefreshing &&
-        !isCatalogLoading &&
         !hasLoadFailure &&
         (shelfState != SourceDetailShelfState.canAdd
             ? onRemoveFromShelf != null && !isRemovingFromShelf
@@ -98,25 +93,6 @@ class _SourceDetailBody extends StatelessWidget {
     if (TvModeScope.isEnabled(context) && (content.contentKind == PluginContentKind.video || onShelfAction == null)) {
       return _TvContentDetail(body: this, canPlay: canStartReading, canChangeShelf: canChangeShelf);
     }
-    final VoidCallback? coverAction = isVideo
-        ? canStartReading
-              ? () => unawaited(
-                  _openTextChapter(
-                    context,
-                    gateway: gateway,
-                    detail: detail,
-                    firstCatalogPage: bundle.chapters,
-                    chapter: firstChapter,
-                    onTextChapterRequested: onTextChapterRequested,
-                    onComicChapterRequested: onComicChapterRequested,
-                    onAudioChapterRequested: onAudioChapterRequested,
-                    onVideoEpisodeRequested: onVideoEpisodeRequested,
-                  ),
-                )
-              : null
-        : content.coverUrl == null
-        ? null
-        : () => unawaited(_openUrl(context, content.coverUrl));
     return ListView(
       key: const Key('source-content-detail-sheet'),
       padding: const EdgeInsets.fromLTRB(
@@ -126,7 +102,11 @@ class _SourceDetailBody extends StatelessWidget {
         AppSpacing.page,
       ),
       children: <Widget>[
-        _DetailSummaryHeader(content: content, labels: labels, onCoverTap: coverAction),
+        _DetailSummaryHeader(
+          content: content,
+          labels: labels,
+          onCoverTap: content.coverUrl == null ? null : () => unawaited(_openUrl(context, content.coverUrl)),
+        ),
         if (sourceVariants.length > 1 && onSourceVariantRequested != null) ...<Widget>[
           const SizedBox(height: AppSpacing.compact),
           OutlinedButton.icon(
@@ -219,7 +199,7 @@ class _SourceDetailBody extends StatelessWidget {
                       disabledForegroundColor: tokens.mutedText,
                       shape: const RoundedRectangleBorder(borderRadius: AppRadii.control),
                     ),
-                    child: isRefreshing || isCatalogLoading
+                    child: isRefreshing
                         ? const _DetailLoadingButtonLabel()
                         : Text(switch (content.contentKind) {
                             PluginContentKind.audio || PluginContentKind.video => '开始播放',
@@ -305,7 +285,7 @@ class _SourceDetailBody extends StatelessWidget {
           gateway: gateway,
           contentId: content.id,
           contentKind: content.contentKind,
-          isRefreshing: isCatalogLoading,
+          isRefreshing: isRefreshing,
           chapterTotal: chapterTotal,
           visibleChapterCount: visibleChapterCount,
           onLoadMore: onLoadMore,

@@ -7,14 +7,13 @@ library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:mg_read/app/app_restart.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/core/lifecycle/app_restart.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/media/application/android_rendering_settings.dart';
 import 'package:mg_read/features/media/application/source_video_preferences.dart';
@@ -125,7 +124,7 @@ class _ProfileVideoSettingsState extends ConsumerState<ProfileVideoSettings> {
     }
   }
 
-  Future<void> _selectAdFilter(bool enabled) async {
+  Future<void> _selectFlag(SettingKey<bool> key, String id, bool enabled) async {
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -134,10 +133,10 @@ class _ProfileVideoSettingsState extends ConsumerState<ProfileVideoSettings> {
     });
     try {
       final settings = ref.read(appSettingsProvider);
-      await settings.set(AppSettingKeys.videoAdFilterEnabled, enabled);
+      await settings.set(key, enabled);
       final flushed = await settings.flush();
       if (!flushed.persisted) throw StateError('Video settings were not persisted.');
-      _saved('video-ad-filter', '已保存，重新打开视频后生效。');
+      _saved(id, '已保存，重新打开视频后生效。');
     } on Object {
       if (mounted) setState(() => _saveError = '播放设置保存失败，请重试。');
     } finally {
@@ -176,20 +175,17 @@ class _ProfileVideoSettingsState extends ConsumerState<ProfileVideoSettings> {
           description: '全局尝试过滤支持的 HLS 点播插片，无需数据源提供规则。无法确认的片段保留，画面内广告不受影响。重新打开视频后生效。',
           selected: settings.get(AppSettingKeys.videoAdFilterEnabled) ? 'on' : 'off',
           options: const [('on', '开启（推荐）'), ('off', '关闭')],
-          onSelect: (value) => _selectAdFilter(value == 'on'),
+          onSelect: (value) => _selectFlag(AppSettingKeys.videoAdFilterEnabled, 'video-ad-filter', value == 'on'),
         ),
         const SizedBox(height: AppSpacing.regular),
-        if (!kIsWeb && Platform.operatingSystem == 'ohos')
-          Text('视频解码由鸿蒙 AVPlayer 自动选择。', style: TextStyle(color: muted))
-        else
-          _choices(
-            id: 'video-decoder',
-            title: '视频解码',
-            description: '自动保留设备兼容策略；软件解码更依赖处理器性能。修改后重新打开视频生效。',
-            selected: settings.get(AppSettingKeys.videoDecoderMode),
-            options: const [('auto', '自动（推荐）'), ('hardware', '硬件优先'), ('software', '软件解码')],
-            onSelect: (value) => _selectVideo(value, decoder: true),
-          ),
+        _choices(
+          id: 'video-decoder',
+          title: '视频解码',
+          description: '自动保留设备兼容策略；软件解码更依赖处理器性能。修改后重新打开视频生效。',
+          selected: settings.get(AppSettingKeys.videoDecoderMode),
+          options: const [('auto', '自动（推荐）'), ('hardware', '硬件优先'), ('software', '软件解码')],
+          onSelect: (value) => _selectVideo(value, decoder: true),
+        ),
         if (_android) ...[
           const SizedBox(height: AppSpacing.regular),
           _choices(
@@ -233,6 +229,24 @@ class _ProfileVideoSettingsState extends ConsumerState<ProfileVideoSettings> {
           ],
         ],
 
+        const SizedBox(height: AppSpacing.regular),
+        _choices(
+          id: 'video-network-stats',
+          title: '播放时显示网络统计',
+          description: '准备视频时自动显示可用的下载速度。开启后，播放时也会在画面左上角显示下载速度等网络信息。',
+          selected: settings.get(AppSettingKeys.videoNetworkStats) ? 'on' : 'off',
+          options: const [('off', '关闭'), ('on', '开启')],
+          onSelect: (value) => _selectFlag(AppSettingKeys.videoNetworkStats, 'video-network-stats', value == 'on'),
+        ),
+        const SizedBox(height: AppSpacing.regular),
+        _choices(
+          id: 'video-torrent-download',
+          title: 'BT 自动保存完整视频',
+          description: '播放磁力链接或 .torrent 种子中的视频时，优先缓冲播放位置，继续下载所选视频的其余部分。退出播放器后，应用运行期间仍会下载。完成后可在「视频下载」离线观看。',
+          selected: settings.get(AppSettingKeys.videoTorrentAutoDownload) ? 'on' : 'off',
+          options: const [('off', '关闭'), ('on', '开启')],
+          onSelect: (value) => _selectFlag(AppSettingKeys.videoTorrentAutoDownload, 'video-torrent-download', value == 'on'),
+        ),
         if (_saveError != null)
           Padding(
             padding: const EdgeInsets.only(top: AppSpacing.compact),

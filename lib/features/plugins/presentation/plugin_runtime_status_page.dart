@@ -17,12 +17,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focus_traversal.dart';
 import 'source_management_tv.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_text_input_navigation.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_search_shortcuts.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/plugins/application/source_collection_import.dart';
 import 'package:mg_read/features/plugins/application/source_plugin_transfer_gateway.dart';
@@ -80,7 +81,6 @@ class PluginRuntimeStatusPage extends ConsumerWidget {
           return DataSourceManagementSheet(
             canCheckUpdates: supportsSourceCollectionImport,
             canVerify: onVerifyAllRequested != null,
-            verificationSupported: sheetRef.watch(sourceVerificationHostProvider).supportsSourceVerification,
             canDiagnose: onRuntimeStatusRequested != null,
             canUninstall: sources.any((source) => !source.isDevelopment),
             busy: importing || pending.isNotEmpty,

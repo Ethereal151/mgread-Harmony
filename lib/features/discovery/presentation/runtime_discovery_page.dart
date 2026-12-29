@@ -21,11 +21,11 @@
 ///
 library;
 
-import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'source_preview_page.dart';
 import '../application/tv_discovery_session.dart';
 import 'widgets/discovery_filters.dart';
+import 'widgets/discovery_action_section.dart';
 import 'widgets/discovery_form_dialog.dart';
 import 'widgets/discovery_tv_pagination.dart';
 
@@ -34,8 +34,8 @@ import 'package:mg_read/shared/presentation/motion/app_content_transition.dart';
 import 'package:flutter/services.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
-import 'package:mg_read/app/app_theme.dart';
-import 'package:mg_read/app/app_theme_mode_scope.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme_mode_scope.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_page.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_composite_components.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_content_state.dart';
@@ -52,6 +52,7 @@ import 'package:mg_read/shared/presentation/tv_source_navigation_scope.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 import 'package:mg_read/shared/presentation/widgets/async_book_cover_loader.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_search_shortcuts.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
 /// Host-controlled, lossless renderer for a validated source discovery tree.
@@ -73,6 +74,7 @@ class RuntimeDiscoveryPage extends StatelessWidget {
     this.allowsRoutePop = false,
     this.navigationDepth = 0,
     this.sourceName,
+    this.sourceIcon,
     this.accountTitle,
     this.siteSessionAction,
     this.isContentLoading = false,
@@ -104,6 +106,7 @@ class RuntimeDiscoveryPage extends StatelessWidget {
   final bool allowsRoutePop;
   final int navigationDepth;
   final String? sourceName;
+  final Widget? sourceIcon;
   final String? accountTitle;
   final Widget? siteSessionAction;
   final bool isContentLoading;
@@ -129,130 +132,147 @@ class RuntimeDiscoveryPage extends StatelessWidget {
     final outer = TvSourceNavigationScope.maybeOf(context);
     final tvContent = tv && outer?.showContent == true;
     final activeTvTitle = outer?.entries.where((entry) => entry.target == outer.target).firstOrNull?.label;
-    return AppSystemUiStyle(
-      statusBarColor: AppThemeTokens.of(context).pageBackground,
-      navigationBarColor: AppThemeTokens.of(context).pageBackground,
-      child: BookCoverSourceScope(
-        pluginId: result?.pluginId ?? 'unavailable',
-        child: TvFocusRegion(
-          child: CallbackShortcuts(
-            // Discovery owns an in-page navigation stack. Keep Escape on the same
-            // callback as the visible back button and PopScope; do not pop the
-            // outer GoRouter destination while a category stack still exists.
-            bindings: <ShortcutActivator, VoidCallback>{
-              if (canNavigateBack || allowsRoutePop)
-                const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): onBackRequested,
-            },
-            child: Focus(
-              autofocus: !TvModeScope.isEnabled(context),
-              canRequestFocus: !TvModeScope.isEnabled(context),
-              child: PopScope(
-                canPop: allowsRoutePop || !canNavigateBack,
-                onPopInvokedWithResult: (didPop, _) {
-                  if (!allowsRoutePop && !didPop) onBackRequested();
-                },
-                child: MotionScaffold(
-                  extendBody: !TvModeScope.isEnabled(context),
-                  appBar: tv && !isNestedPage && !SourcePreviewScope.active(context)
-                      ? AppBottomNavigation(selected: AppNavigationDestination.discover, onSelected: onDestinationRequested)
-                      : tv && isNestedPage
-                      ? MotionAppBarSurface(
-                          child: AppBar(
-                            automaticallyImplyLeading: false,
-                            toolbarHeight: 76,
-                            title: Row(
-                              key: const Key('runtime-discovery-nested-header'),
-                              children: [
+    final accountPage = accountTitle != null;
+    final page = BookCoverSourceScope(
+      pluginId: result?.pluginId ?? 'unavailable',
+      child: TvFocusRegion(
+        child: CallbackShortcuts(
+          // Discovery owns an in-page navigation stack. Keep Escape on the same
+          // callback as the visible back button and PopScope; do not pop the
+          // outer GoRouter destination while a category stack still exists.
+          bindings: <ShortcutActivator, VoidCallback>{
+            if (canNavigateBack || allowsRoutePop) const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): onBackRequested,
+          },
+          child: Focus(
+            autofocus: !TvModeScope.isEnabled(context),
+            canRequestFocus: !TvModeScope.isEnabled(context),
+            child: PopScope(
+              canPop: allowsRoutePop || !canNavigateBack,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!allowsRoutePop && !didPop) onBackRequested();
+              },
+              child: MotionScaffold(
+                extendBody: !tv && !accountPage,
+                appBar: tv && !isNestedPage && !SourcePreviewScope.active(context)
+                    ? AppBottomNavigation(selected: AppNavigationDestination.discover, onSelected: onDestinationRequested)
+                    : tv && isNestedPage
+                    ? MotionAppBarSurface(
+                        child: AppBar(
+                          automaticallyImplyLeading: false,
+                          toolbarHeight: 76,
+                          title: Row(
+                            key: const Key('runtime-discovery-nested-header'),
+                            children: [
+                              TvFocusable(
+                                key: const Key('runtime-discovery-back'),
+                                label: '返回上一级',
+                                onPressed: onBackRequested,
+                                child: const Icon(Icons.arrow_back_rounded),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(child: Text(_nestedPageTitle(components) ?? '发现', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                              TvFocusable(
+                                key: const Key('discovery-refresh-action'),
+                                label: '刷新',
+                                onPressed: onRefreshRequested,
+                                child: const Icon(Icons.refresh_rounded),
+                              ),
+                              if (onSearchRequested != null) ...[
+                                const SizedBox(width: 12),
                                 TvFocusable(
-                                  key: const Key('runtime-discovery-back'),
-                                  label: '返回上一级',
-                                  onPressed: onBackRequested,
-                                  child: const Icon(Icons.arrow_back_rounded),
+                                  key: const Key('discovery-search-action'),
+                                  label: '搜索',
+                                  onPressed: onSearchRequested,
+                                  child: const Icon(Icons.search_rounded),
                                 ),
-                                const SizedBox(width: 16),
-                                Expanded(child: Text(_nestedPageTitle(components) ?? '发现', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                                TvFocusable(
-                                  key: const Key('discovery-refresh-action'),
-                                  label: '刷新',
-                                  onPressed: onRefreshRequested,
-                                  child: const Icon(Icons.refresh_rounded),
-                                ),
-                                if (onSearchRequested != null) ...[
-                                  const SizedBox(width: 12),
-                                  TvFocusable(
-                                    key: const Key('discovery-search-action'),
-                                    label: '搜索',
-                                    onPressed: onSearchRequested,
-                                    child: const Icon(Icons.search_rounded),
-                                  ),
-                                ],
                               ],
-                            ),
+                            ],
                           ),
-                        )
-                      : null,
-                  body: SafeArea(
-                    bottom: false,
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: LayoutBuilder(
-                            builder: (BuildContext context, BoxConstraints constraints) {
-                              final bool useWidePagePadding = constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint;
-                              final double pagePadding = useWidePagePadding ? AppSpacing.widePagePadding : AppSpacing.discoveryPagePadding;
-                              return Align(
-                                alignment: isNestedPage && !tv ? Alignment.topLeft : Alignment.topCenter,
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: tv
-                                        ? constraints.maxWidth
-                                        : isNestedPage
-                                        ? AppSpacing.discoveryListMaxWidth
-                                        : AppSpacing.contentMaxWidth,
-                                  ),
-                                  child: AppContentTransition(
-                                    child: KeyedSubtree(
-                                      key: ValueKey<String>('runtime-discovery-page-$navigationDepth'),
-                                      child: DiscoveryTvPaginationHost(
-                                        enabled: tv && !SourcePreviewScope.active(context),
-                                        identity: paginationIdentity ?? (result?.pluginId, tvPrimaryTarget, navigationDepth),
-                                        replacingContent: isContentLoading,
-                                        loadingCollectionId: loadingCollectionId,
-                                        onLoadMore: onLoadMore,
-                                        child: ListView(
-                                          key: tvNavigation == null
-                                              ? PageStorageKey<int>(navigationDepth)
-                                              : PageStorageKey<(String, String?)>((tvNavigation!.home.pluginId, tvPrimaryTarget)),
-                                          padding: EdgeInsets.fromLTRB(
-                                            pagePadding,
-                                            AppSpacing.pageHeaderTopPaddingFor(context),
-                                            pagePadding,
-                                            (tv ? 24 : AppSpacing.bottomNavigationContentBottomPadding) +
-                                                MediaQuery.viewPaddingOf(context).bottom,
-                                          ),
-                                          children: <Widget>[
-                                            if ((!tvContent || isNestedPage) && !(tv && isNestedPage))
-                                              DiscoveryTopBar(
-                                                title: accountTitle ?? (isNestedPage ? _nestedPageTitle(components) ?? '发现' : '发现'),
-                                                sourceName: resolvedSourceName,
-                                                onSourcePressed: onSourcePressed,
-                                                onSearchPressed: onSearchRequested,
-                                                onToggleTheme: () =>
-                                                    AppThemeModeScope.of(context).onToggleTheme(Theme.of(context).brightness),
-                                                onRefreshPressed: onRefreshRequested,
-                                                onBackPressed: isNestedPage ? onBackRequested : null,
-                                                barKey: isNestedPage ? const Key('runtime-discovery-nested-header') : null,
-                                                backButtonKey: isNestedPage ? const Key('runtime-discovery-back') : null,
-                                                showSourceSelector: accountTitle == null && !isNestedPage && !tvContent,
-                                                showSearchAction: !tvContent,
-                                                showThemeToggle: false,
-                                              ),
-                                            if (!isNestedPage && siteSessionAction != null)
-                                              Align(alignment: Alignment.centerRight, child: siteSessionAction),
-                                            if (result != null && components.isNotEmpty && contentFailureMessage != null)
-                                              DiscoveryContentState(
-                                                isLoading: false,
-                                                isEmpty: false,
+                        ),
+                      )
+                    : null,
+                body: SafeArea(
+                  bottom: false,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: LayoutBuilder(
+                          builder: (BuildContext context, BoxConstraints constraints) {
+                            final bool useWidePagePadding = constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint;
+                            final double pagePadding = useWidePagePadding ? AppSpacing.widePagePadding : AppSpacing.discoveryPagePadding;
+                            return Align(
+                              alignment: isNestedPage && !tv && !accountPage ? Alignment.topLeft : Alignment.topCenter,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: tv
+                                      ? constraints.maxWidth
+                                      : accountPage
+                                      ? AppSpacing.readableContentMaxWidth
+                                      : isNestedPage
+                                      ? AppSpacing.discoveryListMaxWidth
+                                      : AppSpacing.contentMaxWidth,
+                                ),
+                                child: AppContentTransition(
+                                  child: KeyedSubtree(
+                                    key: ValueKey<String>('runtime-discovery-page-$navigationDepth'),
+                                    child: DiscoveryTvPaginationHost(
+                                      enabled: tv && !SourcePreviewScope.active(context),
+                                      identity: paginationIdentity ?? (result?.pluginId, tvPrimaryTarget, navigationDepth),
+                                      replacingContent: isContentLoading,
+                                      loadingCollectionId: loadingCollectionId,
+                                      onLoadMore: onLoadMore,
+                                      child: ListView(
+                                        key: tvNavigation == null
+                                            ? PageStorageKey<int>(navigationDepth)
+                                            : PageStorageKey<(String, String?)>((tvNavigation!.home.pluginId, tvPrimaryTarget)),
+                                        padding: EdgeInsets.fromLTRB(
+                                          pagePadding,
+                                          AppSpacing.pageHeaderTopPaddingFor(context),
+                                          pagePadding,
+                                          accountPage
+                                              ? AppSpacing.comfortable + (isNestedPage || tv ? MediaQuery.viewPaddingOf(context).bottom : 0)
+                                              : (tv ? 24 : AppSpacing.bottomNavigationContentBottomPadding) +
+                                                    MediaQuery.viewPaddingOf(context).bottom,
+                                        ),
+                                        children: <Widget>[
+                                          if ((!tvContent || isNestedPage) && !(tv && isNestedPage))
+                                            DiscoveryTopBar(
+                                              title: accountTitle ?? (isNestedPage ? _nestedPageTitle(components) ?? '发现' : '发现'),
+                                              sourceName: resolvedSourceName,
+                                              sourceIcon: sourceIcon,
+                                              onSourcePressed: onSourcePressed,
+                                              onSearchPressed: onSearchRequested,
+                                              onToggleTheme: () =>
+                                                  AppThemeModeScope.of(context).onToggleTheme(Theme.of(context).brightness),
+                                              onRefreshPressed: onRefreshRequested,
+                                              onBackPressed: isNestedPage ? onBackRequested : null,
+                                              barKey: isNestedPage ? const Key('runtime-discovery-nested-header') : null,
+                                              backButtonKey: isNestedPage ? const Key('runtime-discovery-back') : null,
+                                              showSourceSelector: accountTitle == null && !isNestedPage && !tvContent,
+                                              showSearchAction: !tvContent,
+                                              showThemeToggle: false,
+                                            ),
+                                          if (!isNestedPage && siteSessionAction != null)
+                                            Align(alignment: Alignment.centerRight, child: siteSessionAction),
+                                          if (result != null && components.isNotEmpty && contentFailureMessage != null)
+                                            DiscoveryContentState(
+                                              isLoading: false,
+                                              isEmpty: false,
+                                              failureMessage: contentFailureMessage,
+                                              failureDetail: contentFailureDetail,
+                                              failureCode: contentFailureCode,
+                                              failureCopyPayload: contentFailureCopyPayload,
+                                              onCopy: onCopyFailure,
+                                              onRetry: onRefreshRequested,
+                                            ),
+                                          if (result == null || components.isEmpty)
+                                            Padding(
+                                              padding: const EdgeInsets.only(top: AppSpacing.section),
+                                              child: DiscoveryContentState(
+                                                isLoading: isContentLoading,
+                                                isEmpty:
+                                                    contentIsEmpty ||
+                                                    (!isContentLoading && contentFailureMessage == null && components.isEmpty),
                                                 failureMessage: contentFailureMessage,
                                                 failureDetail: contentFailureDetail,
                                                 failureCode: contentFailureCode,
@@ -260,77 +280,136 @@ class RuntimeDiscoveryPage extends StatelessWidget {
                                                 onCopy: onCopyFailure,
                                                 onRetry: onRefreshRequested,
                                               ),
-                                            if (result == null || components.isEmpty)
-                                              Padding(
-                                                padding: const EdgeInsets.only(top: AppSpacing.section),
-                                                child: DiscoveryContentState(
-                                                  isLoading: isContentLoading,
-                                                  isEmpty:
-                                                      contentIsEmpty ||
-                                                      (!isContentLoading && contentFailureMessage == null && components.isEmpty),
-                                                  failureMessage: contentFailureMessage,
-                                                  failureDetail: contentFailureDetail,
-                                                  failureCode: contentFailureCode,
-                                                  failureCopyPayload: contentFailureCopyPayload,
-                                                  onCopy: onCopyFailure,
-                                                  onRetry: onRefreshRequested,
-                                                ),
-                                              )
-                                            else
-                                              for (var index = 0; index < components.length; index++) ...<Widget>[
-                                                _DiscoveryComponentRenderer(
-                                                  key: ValueKey(components[index].id),
-                                                  pluginId: result.pluginId,
-                                                  component: components[index],
-                                                  hideSectionTitle:
-                                                      (isNestedPage && index == 0) ||
-                                                      (accountTitle != null &&
-                                                          index == 0 &&
-                                                          _repeatsSectionTitle(components[index], accountTitle)) ||
-                                                      (tvContent && _repeatsSectionTitle(components[index], activeTvTitle)),
-                                                  onTabSelected: onTabSelected,
-                                                  onCategorySelected: onCategorySelected,
-                                                  onContentPressed: onContentPressed,
-                                                  onLoadMore: onLoadMore,
-                                                  loadingCollectionId: loadingCollectionId,
-                                                  isInBookshelf: isInBookshelf,
-                                                ),
-                                                if (index != components.length - 1)
-                                                  const SizedBox(height: AppSpacing.discoverySectionSpacing),
-                                              ],
+                                            )
+                                          else ...[
+                                            if (accountPage) const SizedBox(height: AppSpacing.compact),
+                                            ..._discoveryBlocks(
+                                              components,
+                                              result.pluginId,
+                                              accountPage ? AppSpacing.comfortable : AppSpacing.discoverySectionSpacing,
+                                              (index) => _DiscoveryComponentRenderer(
+                                                key: ValueKey(components[index].id),
+                                                pluginId: result.pluginId,
+                                                component: components[index],
+                                                hideSectionTitle:
+                                                    (!accountPage && isNestedPage && index == 0) ||
+                                                    (accountTitle != null &&
+                                                        index == 0 &&
+                                                        _repeatsSectionTitle(components[index], accountTitle)) ||
+                                                    (tvContent && _repeatsSectionTitle(components[index], activeTvTitle)),
+                                                onTabSelected: onTabSelected,
+                                                onCategorySelected: onCategorySelected,
+                                                onContentPressed: onContentPressed,
+                                                onLoadMore: onLoadMore,
+                                                loadingCollectionId: loadingCollectionId,
+                                                isInBookshelf: isInBookshelf,
+                                              ),
+                                            ),
                                           ],
-                                        ),
+                                        ],
                                       ),
                                     ),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
+                              ),
+                            );
+                          },
                         ),
-                        if (result != null && components.isNotEmpty && isContentLoading)
-                          const Positioned(top: 0, left: 0, right: 0, child: IgnorePointer(child: MotionLinearProgressIndicator())),
-                      ],
-                    ),
+                      ),
+                      if (result != null && components.isNotEmpty && isContentLoading)
+                        const Positioned(top: 0, left: 0, right: 0, child: IgnorePointer(child: MotionLinearProgressIndicator())),
+                    ],
                   ),
-                  bottomNavigationBar: tv || isNestedPage || SourcePreviewScope.active(context)
-                      ? null
-                      : SafeArea(
-                          top: false,
-                          child: AppBottomNavigation(
-                            selected: AppNavigationDestination.discover,
-                            onSelected: (destination) {
-                              if (accountTitle != null || destination != AppNavigationDestination.discover) {
-                                onDestinationRequested(destination);
-                              }
-                            },
-                          ),
-                        ),
                 ),
+                bottomNavigationBar: tv || isNestedPage || SourcePreviewScope.active(context)
+                    ? null
+                    : SafeArea(
+                        top: false,
+                        child: AppBottomNavigation(
+                          selected: AppNavigationDestination.discover,
+                          onSelected: (destination) {
+                            if (accountTitle != null || destination != AppNavigationDestination.discover) {
+                              onDestinationRequested(destination);
+                            }
+                          },
+                        ),
+                      ),
               ),
             ),
           ),
         ),
+      ),
+    );
+    final loading = isContentLoading || loadingCollectionId != null;
+    if (accountPage) return AccountActionScope(refresh: onRefreshRequested, loading: loading, child: page);
+    return TvSearchShortcuts(onSearch: onSearchRequested, onRefresh: loading ? null : onRefreshRequested, child: page);
+  }
+}
+
+/// Composition follows the public component shapes, never a particular source,
+/// action ID or translated label. No action is reordered or auto-submitted.
+Iterable<Widget> _discoveryBlocks(
+  List<PluginDiscoveryComponent> components,
+  String pluginId,
+  double gap,
+  Widget Function(int) render,
+) sync* {
+  for (var index = 0; index < components.length; index++) {
+    if (index > 0) yield SizedBox(height: gap);
+    final current = components[index];
+    final next = index + 1 < components.length ? components[index + 1] : null;
+    if (current is PluginDiscoveryProfileCardComponent &&
+        current.details.length == 1 &&
+        next is PluginDiscoveryFormDialogComponent &&
+        next.direct &&
+        next.toggleValue == null &&
+        next.fields.isEmpty) {
+      yield DiscoveryProfileCard(
+        key: ValueKey('runtime-discovery-component-${current.id}'),
+        profile: current,
+        action: DiscoveryFormDialog(key: ValueKey((pluginId, next.id)), pluginId: pluginId, component: next, inline: true),
+      );
+      index++;
+    } else if (current is PluginDiscoveryFormDialogComponent) {
+      final actions = [render(index)];
+      while (index + 1 < components.length && components[index + 1] is PluginDiscoveryFormDialogComponent) {
+        actions.add(render(++index));
+      }
+      yield _ActionPanel(key: ValueKey(current.id), actions: actions);
+    } else {
+      yield render(index);
+    }
+  }
+}
+
+class _ActionPanel extends StatelessWidget {
+  const _ActionPanel({required this.actions, super.key});
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = AppThemeTokens.of(context);
+    return MotionMaterial(
+      color: tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadii.discoveryPanel,
+        side: BorderSide(color: tokens.divider.withValues(alpha: .8)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var index = 0; index < actions.length; index++) ...[
+            if (index > 0)
+              Divider(
+                height: 1,
+                indent: AppSpacing.comfortable,
+                endIndent: AppSpacing.comfortable,
+                color: tokens.divider.withValues(alpha: .65),
+              ),
+            actions[index],
+          ],
+        ],
       ),
     );
   }
@@ -375,6 +454,11 @@ class _DiscoveryComponentRenderer extends StatelessWidget {
       PluginDiscoveryTabsComponent(:final tabs, :final selectedTabId) => _TabsComponent(
         component: PluginDiscoveryTabsComponent(id: component.id, tabs: tabs, selectedTabId: selectedTabId),
         onSelected: onTabSelected,
+      ),
+      PluginDiscoverySectionComponent section when !hideSectionTitle && DiscoveryActionSection.supports(section) => DiscoveryActionSection(
+        key: ValueKey((pluginId, section.id)),
+        pluginId: pluginId,
+        section: section,
       ),
       PluginDiscoverySectionComponent(:final title, :final subtitle, :final children, :final icon) => _SectionComponent(
         component: PluginDiscoverySectionComponent(id: component.id, title: title, subtitle: subtitle, children: children, icon: icon),
@@ -427,23 +511,23 @@ class _ChildrenComponent extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: <Widget>[
-      for (var index = 0; index < children.length; index++) ...<Widget>[
-        _DiscoveryComponentRenderer(
-          key: ValueKey(children[index].id),
-          pluginId: renderer.pluginId,
-          component: children[index],
-          onTabSelected: renderer.onTabSelected,
-          onCategorySelected: renderer.onCategorySelected,
-          onContentPressed: renderer.onContentPressed,
-          onLoadMore: renderer.onLoadMore,
-          loadingCollectionId: renderer.loadingCollectionId,
-          isInBookshelf: renderer.isInBookshelf,
-          hideSectionTitle: false,
-        ),
-        if (index != children.length - 1) const SizedBox(height: AppSpacing.discoveryComponentGap),
-      ],
-    ],
+    children: _discoveryBlocks(
+      children,
+      renderer.pluginId,
+      AppSpacing.discoveryComponentGap,
+      (index) => _DiscoveryComponentRenderer(
+        key: ValueKey(children[index].id),
+        pluginId: renderer.pluginId,
+        component: children[index],
+        onTabSelected: renderer.onTabSelected,
+        onCategorySelected: renderer.onCategorySelected,
+        onContentPressed: renderer.onContentPressed,
+        onLoadMore: renderer.onLoadMore,
+        loadingCollectionId: renderer.loadingCollectionId,
+        isInBookshelf: renderer.isInBookshelf,
+        hideSectionTitle: false,
+      ),
+    ).toList(growable: false),
   );
 }
 
@@ -508,6 +592,7 @@ class _SectionComponent extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = AppThemeTokens.of(context);
+    final hasActions = component.children.any((c) => c is PluginDiscoveryFormDialogComponent);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -533,16 +618,18 @@ class _SectionComponent extends StatelessWidget {
                         key: ValueKey<String>('runtime-discovery-section-title-${component.id}'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleLarge?.copyWith(color: theme.colorScheme.onSurface),
+                        style: hasActions
+                            ? theme.textTheme.titleMedium
+                            : theme.textTheme.titleLarge?.copyWith(color: theme.colorScheme.onSurface),
                       ),
                       if (component.subtitle != null) ...<Widget>[
                         const SizedBox(height: AppSpacing.unit),
                         Text(
                           component.subtitle!,
                           key: ValueKey<String>('runtime-discovery-section-subtitle-${component.id}'),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+                          maxLines: hasActions ? null : 2,
+                          overflow: hasActions ? null : TextOverflow.ellipsis,
+                          style: (hasActions ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall)?.copyWith(color: tokens.mutedText),
                         ),
                       ],
                     ],
@@ -559,7 +646,8 @@ class _SectionComponent extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
           ),
-        if (!hideTitle || component.subtitle != null) const SizedBox(height: AppSpacing.discoverySectionContentGap),
+        if (!hideTitle || component.subtitle != null)
+          SizedBox(height: hasActions ? AppSpacing.compact : AppSpacing.discoverySectionContentGap),
         child,
       ],
     );

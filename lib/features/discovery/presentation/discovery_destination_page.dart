@@ -23,13 +23,15 @@ import '../application/source_login_cookies.dart';
 import 'widgets/source_login_cookie_dialog.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mg_read/shared/presentation/motion/app_content_transition.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_search_shortcuts.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/features/discovery/application/discovery_page_controller.dart';
 import 'package:mg_read/features/discovery/application/discovery_page_state.dart';
@@ -37,13 +39,15 @@ import 'package:mg_read/features/discovery/application/bookshelf_membership.dart
 import 'package:mg_read/features/discovery/application/discovery_bookshelf_saver.dart';
 import 'package:mg_read/features/discovery/application/discovery_bookshelf_remover.dart';
 import 'package:mg_read/features/discovery/application/discovery_source_selection_store.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'package:mg_read/features/discovery/presentation/runtime_discovery_page.dart';
 import 'package:mg_read/features/discovery/presentation/source_content_detail_sheet.dart';
 import 'package:mg_read/features/discovery/presentation/source_picker_sheet.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_top_action.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
+import 'package:mg_read/features/source_account/application/source_account.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
+import 'package:mg_read/shared/presentation/source_branding.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 import 'package:mg_read/shared/presentation/widgets/app_page_title.dart';
 
@@ -163,12 +167,16 @@ class DiscoveryDestinationPage extends ConsumerWidget {
     };
 
     final tvNavigation = TvModeScope.isEnabled(context) && !SourcePreviewScope.active(context);
-    return _TvDiscoveryLifecycle(
+    final navigation = AppBottomNavigation(selected: AppNavigationDestination.discover, onSelected: onDestinationRequested);
+    final page = _TvDiscoveryLifecycle(
       child: TvFocusRegion(
         child: MotionScaffold(
           extendBody: !TvModeScope.isEnabled(context),
           appBar: tvNavigation
-              ? AppBottomNavigation(selected: AppNavigationDestination.discover, onSelected: onDestinationRequested)
+              ? PreferredSize(
+                  preferredSize: navigation.preferredSize,
+                  child: Focus(canRequestFocus: false, onKeyEvent: _enterEmptyDiscovery, child: navigation),
+                )
               : MotionAppBarSurface(
                   child: AppBar(
                     toolbarHeight: AppSpacing.pageHeaderHeight,
@@ -220,6 +228,19 @@ class DiscoveryDestinationPage extends ConsumerWidget {
         ),
       ),
     );
+    return TvSearchShortcuts(onSearch: openSearch, child: page);
+  }
+
+  // The wider management button can be horizontally closer to the tab than
+  // the search action above it. Enter the first row before ordinary traversal.
+  KeyEventResult _enterEmptyDiscovery(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent || event.logicalKey != LogicalKeyboardKey.arrowDown) return KeyEventResult.ignored;
+    final search = node.nearestScope?.traversalDescendants
+        .where((candidate) => candidate.context?.findAncestorWidgetOfExactType<TvDiscoverySearchAction>() != null)
+        .firstOrNull;
+    if (search == null) return KeyEventResult.ignored;
+    requestTvFocus(search);
+    return KeyEventResult.handled;
   }
 }
 
@@ -281,6 +302,19 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
     final bookshelfMembership = ref.watch(bookshelfMembershipProvider);
     final selectedSource = _selectedSource(state);
     if (selectedSource == null) return const SizedBox.shrink();
+    if (isPredictiveBackRoute && visualDepth > state.navigationDepth) {
+      // A login change also revokes the routes that mirrored private pages.
+      if (ModalRoute.isCurrentOf(context) == true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted &&
+              ModalRoute.isCurrentOf(context) == true &&
+              ref.read(discoveryPageControllerProvider).navigationDepth < visualDepth) {
+            Navigator.pop(context);
+          }
+        });
+      }
+      return const SizedBox.shrink();
+    }
 
     final bool isCoveredByChild = visualDepth < state.navigationDepth;
     final retained = visualDepth < state.retainedParents.length ? state.retainedParents[visualDepth] : null;
@@ -325,6 +359,7 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
       final cookies = HgemeLoginCookies(PluginRuntime());
       final imported = await showDialog<bool>(
         context: context,
+        animationStyle: AppMotion.overlayStyle(context),
         barrierDismissible: false,
         builder: (_) => SourceLoginCookieDialog(onCopy: cookies.copy, onImport: cookies.restore),
       );
@@ -333,7 +368,8 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
         context,
       ).showMotionSnackBar(context, SnackBar(content: Text(imported ? 'Cookie 已导入，登录验证成功。' : '已复制登录 Cookie，使用后请清空剪贴板。')));
       if (imported && ref.read(discoveryPageControllerProvider).selectedSourceId == HgemeLoginCookies.sourceId) {
-        await controller.refresh();
+        if (ref.read(sourceAccountProvider)?.source.id == HgemeLoginCookies.sourceId) ref.invalidate(sourceAccountProvider);
+        await controller.reloadAfterAccountChange(HgemeLoginCookies.sourceId);
       }
     }
 
@@ -344,7 +380,7 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
               isActiveLayer &&
               !canNavigateBack &&
               !SourcePreviewScope.active(context) &&
-              Platform.operatingSystem == 'ohos'
+              (Platform.isWindows || Platform.isAndroid)
           ? TextButton.icon(
               key: const Key('discovery-site-cookies'),
               label: const Text('导入或导出登录 Cookie'),
@@ -356,6 +392,13 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
       tvPrimaryTarget: controller.tvPrimaryTarget,
       paginationIdentity: (state.selectedSourceId, state.target, visualDepth),
       sourceName: selectedSource.displayName,
+      sourceIcon: SourceIcon(
+        sourceId: selectedSource.id,
+        displayName: selectedSource.displayName,
+        iconUrl: selectedSource.iconUrl,
+        size: 18,
+        borderRadius: 5,
+      ),
       onDestinationRequested: onDestinationRequested,
       // The landing page searches all sources. A category starts in its own source.
       onSearchRequested: onSearchRequested == null ? null : () => onSearchRequested!(canNavigateBack ? state.selectedSourceId : null),
@@ -365,7 +408,14 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
       onCategorySelected: (target) => _pushCategoryRoute(context, ref, controller, target),
       isInBookshelf: (content) => bookshelfMembership.contains(pluginId: state.selectedSourceId!, title: content.title),
       onContentPressed: (content) => unawaited(openContent(content)),
-      onRefreshRequested: () => unawaited(controller.refresh()),
+      onRefreshRequested: () {
+        final account = ref.exists(sourceAccountProvider) ? ref.read(sourceAccountProvider) : null;
+        if (account != null && account.waiting && account.source.id == selectedSource.id && account.source.account!.usesForm) {
+          unawaited(ref.read(sourceAccountProvider.notifier).refresh());
+        } else {
+          unawaited(controller.refresh());
+        }
+      },
       onLoadMore: (collection) => unawaited(controller.loadMore(collection)),
       canNavigateBack: canNavigateBack,
       onBackRequested: isPredictiveBackRoute ? () => Navigator.of(context).pop() : controller.goBack,

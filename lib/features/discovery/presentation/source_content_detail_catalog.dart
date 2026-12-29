@@ -55,9 +55,9 @@ class _DetailCatalogSection extends StatelessWidget {
     final theme = Theme.of(context);
     final hasGroups = catalog.groups.isNotEmpty;
     final isVideo = contentKind == PluginContentKind.video;
+    final tv = TvModeScope.isEnabled(context);
     if (isVideo && catalog.isTorrentCatalog) {
       final releases = catalog.groups.single.episodes;
-      final tv = TvModeScope.isEnabled(context);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -70,13 +70,13 @@ class _DetailCatalogSection extends StatelessWidget {
                 key: ValueKey('source-chapter-${entry.id}'),
                 autofocus: entry == releases.first,
                 onPressed: entry.isLocked == true ? null : () => onChapterSelected(entry, catalog),
-                child: Text(entry.title, maxLines: 3, overflow: TextOverflow.ellipsis),
+                child: _TorrentReleaseSummary(entry),
               )
             else
               MotionListTile(
                 key: ValueKey('source-chapter-${entry.id}'),
                 contentPadding: EdgeInsets.zero,
-                title: Text(entry.title, maxLines: 3, overflow: TextOverflow.ellipsis),
+                title: _TorrentReleaseSummary(entry),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: entry.isLocked == true ? null : () => onChapterSelected(entry, catalog),
               ),
@@ -88,40 +88,56 @@ class _DetailCatalogSection extends StatelessWidget {
         ],
       );
     }
-    if (tvVideoTitle != null && hasGroups && !(isRefreshing && catalog.items.isEmpty)) {
-      return _GroupedDetailCatalog(
-        key: ValueKey(contentId),
-        catalog: catalog,
-        gateway: gateway,
-        contentId: contentId,
-        onEpisodeSelected: onChapterSelected,
-        tvVideoTitle: tvVideoTitle,
+    final loading = isRefreshing && catalog.items.isEmpty;
+    final title = Text(isVideo ? '选集播放' : '目录', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700));
+    final summary = Text(
+      hasGroups
+          ? catalog.groups.any((group) => group.deferred)
+                ? '共 ${catalog.groups.length} 个分组'
+                : '共 ${catalog.items.length} 集 · ${catalog.groups.length} 个分组'
+          : chapterTotal == null
+          ? '暂无章节'
+          : '共 $chapterTotal ${isVideo ? '集' : '章'}',
+      key: const Key('source-detail-catalog-summary'),
+      style: (tv && !isVideo ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall)?.copyWith(color: tokens.mutedText),
+    );
+    if (tv && hasGroups && !loading) {
+      return Padding(
+        padding: EdgeInsets.only(top: isVideo ? 0 : AppSpacing.compactPagePadding),
+        child: _GroupedDetailCatalog(
+          key: ValueKey(contentId),
+          catalog: catalog,
+          gateway: gateway,
+          contentId: contentId,
+          onEpisodeSelected: onChapterSelected,
+          tvVideoTitle: tvVideoTitle,
+          tvHeading: isVideo
+              ? title
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    title,
+                    const SizedBox(height: AppSpacing.unit),
+                    summary,
+                  ],
+                ),
+        ),
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         if (tvVideoTitle == null) const SizedBox(height: AppSpacing.section),
-        if (!TvModeScope.isEnabled(context)) ...[Divider(color: tokens.divider, height: 1), const SizedBox(height: AppSpacing.comfortable)],
-        Text(isVideo ? '选集播放' : '目录', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-        if (isRefreshing && catalog.items.isEmpty) ...<Widget>[
+        if (!tv) ...[Divider(color: tokens.divider, height: 1), const SizedBox(height: AppSpacing.comfortable)],
+        title,
+        if (loading) ...<Widget>[
           const SizedBox(height: AppSpacing.compact),
           const _DetailShimmerBlock(height: 12, widthFactor: .22),
           const SizedBox(height: AppSpacing.comfortable),
           const _DetailLoadingChapterRows(),
         ] else ...<Widget>[
           const SizedBox(height: AppSpacing.unit),
-          Text(
-            hasGroups
-                ? catalog.groups.any((group) => group.deferred)
-                      ? '共 ${catalog.groups.length} 个分组'
-                      : '共 ${catalog.items.length} 集 · ${catalog.groups.length} 个分组'
-                : chapterTotal == null
-                ? '暂无章节'
-                : '共 $chapterTotal ${isVideo ? '集' : '章'}',
-            key: const Key('source-detail-catalog-summary'),
-            style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
-          ),
+          summary,
           if (hasGroups)
             _GroupedDetailCatalog(
               key: ValueKey(contentId),
@@ -131,7 +147,7 @@ class _DetailCatalogSection extends StatelessWidget {
               onEpisodeSelected: onChapterSelected,
             )
           else ...<Widget>[
-            if (TvModeScope.isEnabled(context))
+            if (tv)
               _TvUngroupedCatalog(
                 key: ValueKey(contentId),
                 episodes: catalog.items,
@@ -141,7 +157,7 @@ class _DetailCatalogSection extends StatelessWidget {
             else
               for (final chapter in catalog.items.take(visibleChapterCount))
                 _ChapterRow(chapter: chapter, onRead: () => onChapterSelected(chapter, catalog), onOpenUrl: onOpenUrl),
-            if (onLoadMore != null && !TvModeScope.isEnabled(context))
+            if (onLoadMore != null && !tv)
               Padding(
                 padding: const EdgeInsets.only(top: AppSpacing.regular),
                 child: OutlinedButton(
@@ -157,6 +173,59 @@ class _DetailCatalogSection extends StatelessWidget {
   }
 }
 
+/// Website figures describe a release at the time of listing. They are
+/// independent of the peers in the session opened after a user selects it.
+class _TorrentReleaseSummary extends StatelessWidget {
+  const _TorrentReleaseSummary(this.entry);
+
+  final PluginChapterSummary entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = AppThemeTokens.of(context);
+    final theme = Theme.of(context).textTheme;
+    final facts = <Widget>[];
+    final stats = <Widget>[];
+    for (final attribute in entry.attributes) {
+      final value = attribute.value.trim();
+      if (value.isEmpty) continue;
+      final key = attribute.key;
+      final highlight = key == 'resolution' || key == 'size';
+      final seed = key == 'seeds';
+      final line = highlight || key == 'published' ? facts : stats;
+      line.add(
+        Text(
+          highlight ? value : '${attribute.label} $value',
+          style: theme.bodySmall?.copyWith(
+            color: seed
+                ? tokens.success
+                : highlight
+                ? tokens.accent
+                : tokens.mutedText,
+            fontWeight: highlight || seed ? FontWeight.w600 : null,
+          ),
+        ),
+      );
+    }
+    if (facts.isEmpty && stats.isEmpty) return Text(entry.title);
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.compact),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: tokens.divider)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: AppSpacing.unit,
+        children: [
+          if (facts.isNotEmpty) Wrap(spacing: AppSpacing.regular, runSpacing: AppSpacing.unit, children: facts),
+          Text(entry.title, style: theme.bodyMedium?.copyWith(fontWeight: FontWeight.w500)),
+          if (stats.isNotEmpty) Wrap(spacing: AppSpacing.regular, runSpacing: AppSpacing.unit, children: stats),
+        ],
+      ),
+    );
+  }
+}
+
 class _GroupedDetailCatalog extends StatefulWidget {
   const _GroupedDetailCatalog({
     super.key,
@@ -165,6 +234,7 @@ class _GroupedDetailCatalog extends StatefulWidget {
     required this.contentId,
     required this.onEpisodeSelected,
     this.tvVideoTitle,
+    this.tvHeading,
   });
 
   final PluginChaptersResult catalog;
@@ -172,6 +242,7 @@ class _GroupedDetailCatalog extends StatefulWidget {
   final SourceContentGateway gateway;
   final String contentId;
   final String? tvVideoTitle;
+  final Widget? tvHeading;
   final void Function(PluginChapterSummary, PluginChaptersResult) onEpisodeSelected;
 
   @override
@@ -228,9 +299,7 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
         });
       }
     } on Object {
-      if (mounted && generation == _generation) {
-        setState(() => _failed.add(id));
-      }
+      if (mounted && generation == _generation) setState(() => _failed.add(id));
     } finally {
       if (mounted && generation == _generation) setState(() => _loading.remove(id));
     }
@@ -296,13 +365,27 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (widget.tvVideoTitle != null)
-          Row(
-            children: [
-              Text('选集播放', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-              const SizedBox(width: 20),
-              Expanded(child: tabs),
-            ],
+        if (widget.tvHeading case final heading?)
+          LayoutBuilder(
+            builder: (context, bounds) {
+              if (widget.tvVideoTitle == null && bounds.maxWidth < 480 * MediaQuery.textScalerOf(context).scale(1)) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    heading,
+                    const SizedBox(height: AppSpacing.regular),
+                    tabs,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  heading,
+                  const SizedBox(width: 20),
+                  Expanded(child: tabs),
+                ],
+              );
+            },
           )
         else ...[
           const SizedBox(height: AppSpacing.regular),

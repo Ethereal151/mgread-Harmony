@@ -13,7 +13,7 @@ import 'package:flutter/material.dart';
 import 'source_management_tv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/plugins/application/source_verification.dart';
 import 'package:mg_read/platform/platform_capabilities.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';

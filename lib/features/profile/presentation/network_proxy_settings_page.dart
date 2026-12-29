@@ -13,7 +13,7 @@ import 'package:mg_read/shared/presentation/widgets/tv_text_input_navigation.dar
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/profile/presentation/widgets/profile_detail_list.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';
@@ -181,8 +181,7 @@ final class _NetworkProxySettingsPageState extends ConsumerState<NetworkProxySet
         ref.read(playerLocalProxyPolicyControllerProvider).update(value);
         final runtime = ref.read(pluginRuntimeFacadeProvider);
         await runtime.configureNodeEnvironmentProxy(true);
-        final proxyConfiguration = await proxyManager.runtimeSourceProxyConfiguration();
-        await runtime.configurePluginHttpProxy(proxyConfiguration.proxyUri, noProxy: proxyConfiguration.noProxy);
+        await runtime.configurePluginHttpProxy(await proxyManager.runtimeSourceProxyUri());
       } on Object {
         applyWarning = '设置已保存；当前 Node Runtime 代理切换失败，Runtime 下次启动时会重新应用。';
       }
@@ -410,9 +409,7 @@ class _ProxyTrafficCard extends StatelessWidget {
               _ProxyTrafficRow(
                 traffic: traffic,
                 value: enabled[traffic] ?? false,
-                enabled:
-                    !saving &&
-                    !(Platform.operatingSystem == 'ohos' && (traffic == NetworkProxyTraffic.video || traffic == NetworkProxyTraffic.audio)),
+                enabled: !saving,
                 onChanged: (bool value) => onChanged(traffic, value),
               ),
               if (traffic != NetworkProxyTraffic.values.last)

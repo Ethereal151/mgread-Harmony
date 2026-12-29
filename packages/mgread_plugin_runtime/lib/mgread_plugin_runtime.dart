@@ -2,7 +2,7 @@
 ///
 /// 职责：
 /// - 暴露版本化、强类型的 Runtime Facade 与插件内容调用模型。
-/// - 统一管理 Windows/macOS/Android/OHOS Runtime 的生命周期和内部 wire 协议。
+/// - 统一管理 Windows/macOS/Android Runtime 的生命周期和内部 wire 协议。
 ///
 /// 注意：
 /// - Flutter 只能调用 [PluginRuntime.invoke]，不得获得 PID、端口或 WebSocket。
@@ -11,8 +11,6 @@
 library mgread_plugin_runtime;
 
 import 'src/content_limits.dart';
-import 'src/webview_cookie_transfer.dart';
-export 'src/webview_cookie_transfer.dart' show CookieTransferFailure;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
@@ -25,14 +23,15 @@ import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 
 import 'src/windows_job_object.dart';
-import 'src/browser_session_host.dart';
 import 'src/windows_browser_session_host.dart';
+import 'src/browser_session_host.dart';
 import 'src/ohos_browser_session_host.dart';
-import 'src/source_account_platform.dart';
+import 'src/webview_cookie_transfer.dart';
+import 'src/android_node_browser_session_host.dart';
 
+export 'src/webview_cookie_transfer.dart' show CookieTransferFailure;
 export 'src/ohos_browser_session_surface.dart';
 export 'src/ohos_browser_session_host.dart';
-import 'src/android_node_browser_session_host.dart';
 
 part 'src/android_node_runtime_settings.dart';
 part 'src/desktop_runtime_settings.dart';
@@ -41,7 +40,6 @@ part 'src/system_proxy.dart';
 part 'src/runtime_loopback_transport.dart';
 part 'src/desktop_supervisor.dart';
 part 'src/desktop_lifecycle_gate.dart';
-part 'src/ohos_lifecycle_gate.dart';
 part 'src/desktop_plugin_artifact_io.dart';
 part 'src/desktop_development_synchronization.dart';
 part 'src/desktop_supervisor_bundle.dart';
@@ -50,6 +48,7 @@ part 'src/desktop_supervisor_http.dart';
 part 'src/development_plugin_change.dart';
 part 'src/android_supervisor.dart';
 part 'src/ohos_supervisor.dart';
+part 'src/ohos_lifecycle_gate.dart';
 part 'src/android_node_process_supervisor.dart';
 part 'src/plugin_content_summary.dart';
 part 'src/plugin_content_invocation.dart';

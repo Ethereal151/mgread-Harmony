@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mg_read/app/app_restart.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/core/lifecycle/app_restart.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/profile/presentation/profile_video_settings.dart';
 
@@ -63,6 +63,30 @@ void main() {
       if (tester.widget<ChoiceChip>(find.byKey(const Key('video-decoder-auto'))).onSelected != null) break;
     }
   }
+
+  testWidgets('network statistics default off and can be toggled independently of BT downloads', (tester) async {
+    await tester.pumpWidget(await host());
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('video-network-stats-off'))).selected, isTrue);
+    await choose(tester, 'video-network-stats-on');
+    expect(settings.get(AppSettingKeys.videoNetworkStats), isTrue);
+    expect(settings.get(AppSettingKeys.videoTorrentAutoDownload), isFalse);
+    expect(find.text('已保存，重新打开视频后生效。'), findsOneWidget);
+    await choose(tester, 'video-network-stats-off');
+    expect(settings.get(AppSettingKeys.videoNetworkStats), isFalse);
+    expect(restartCount, 0);
+  });
+
+  testWidgets('BT full download defaults off and can be toggled without restarting', (tester) async {
+    await tester.pumpWidget(await host());
+    await tester.pumpAndSettle();
+    expect(settings.get(AppSettingKeys.videoTorrentAutoDownload), isFalse);
+    await choose(tester, 'video-torrent-download-on');
+    expect(settings.get(AppSettingKeys.videoTorrentAutoDownload), isTrue);
+    await choose(tester, 'video-torrent-download-off');
+    expect(settings.get(AppSettingKeys.videoTorrentAutoDownload), isFalse);
+    expect(restartCount, 0);
+  });
 
   testWidgets('global ad filtering defaults on and can be disabled without reopening a decoder', (tester) async {
     await tester.pumpWidget(await host());

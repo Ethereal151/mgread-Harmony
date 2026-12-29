@@ -284,6 +284,52 @@ final class AppSettingKeys {
     validator: _validateBool,
   );
 
+  /// Keep network statistics visible after the first frame.
+  static const videoNetworkStats = SettingKey<bool>(
+    id: 'mediaPlayback.videoNetworkStats',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: false,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
+
+  static const videoTorrentAutoDownload = SettingKey<bool>(
+    id: 'mediaPlayback.videoTorrentAutoDownload',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: false,
+    codec: SettingCodec<bool>(_boolEncode, _boolDecode),
+    validator: _validateBool,
+  );
+
+  static const torrentDownKiB = SettingKey<int>(
+    id: 'mediaPlayback.torrentDownKiB',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: 0,
+    codec: SettingCodec<int>(_intEncode, _intDecode),
+    validator: _validateTorrentRate,
+  );
+  static const torrentUpKiB = SettingKey<int>(
+    id: 'mediaPlayback.torrentUpKiB',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: 0,
+    codec: SettingCodec<int>(_intEncode, _intDecode),
+    validator: _validateTorrentRate,
+  );
+  static const torrentPeers = SettingKey<int>(
+    id: 'mediaPlayback.torrentPeers',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: 0,
+    codec: SettingCodec<int>(_intEncode, _intDecode),
+    validator: _validateTorrentPeers,
+  );
+  static const torrentParallel = SettingKey<int>(
+    id: 'mediaPlayback.torrentParallel',
+    documentKind: 'settings.mediaPlayback',
+    defaultValue: 2,
+    codec: SettingCodec<int>(_intEncode, _intDecode),
+    validator: _validateTorrentParallel,
+  );
+
   static const audioKeepScreenOn = SettingKey<bool>(
     id: 'mediaPlayback.audioKeepScreenOn',
     documentKind: 'settings.mediaPlayback',
@@ -380,6 +426,12 @@ final class AppSettingKeys {
     videoDecoderMode,
     videoAndroidOutputMode,
     videoAdFilterEnabled,
+    videoNetworkStats,
+    videoTorrentAutoDownload,
+    torrentDownKiB,
+    torrentUpKiB,
+    torrentPeers,
+    torrentParallel,
     lanSyncEnabled,
   ];
 
@@ -459,6 +511,18 @@ void _validateBookshelfCatalogRefreshIntervalHours(int value) {
 
 void _validateNonNegativeInt(int value) {
   if (value < 0) throw ArgumentError.value(value);
+}
+
+void _validateTorrentRate(int value) {
+  if (value < 0 || value > 1048576) throw ArgumentError.value(value);
+}
+
+void _validateTorrentPeers(int value) {
+  if (value != 0 && (value < 16 || value > 256)) throw ArgumentError.value(value);
+}
+
+void _validateTorrentParallel(int value) {
+  if (value < 1 || value > 4) throw ArgumentError.value(value);
 }
 
 Object? _searchHistoryEncode(List<String> value) => List<String>.of(value);

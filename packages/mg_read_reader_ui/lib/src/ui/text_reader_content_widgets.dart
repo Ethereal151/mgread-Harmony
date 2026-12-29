@@ -320,6 +320,7 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
         PointerDeviceKind.touch,
         PointerDeviceKind.stylus,
         PointerDeviceKind.invertedStylus,
+        PointerDeviceKind.trackpad,
       },
       onTapUp: (TapUpDetails details) =>
           _handleHorizontalTap(details.localPosition),
@@ -348,7 +349,6 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
           : null,
       child: Listener(
         behavior: HitTestBehavior.translucent,
-        onPointerSignal: _handlePointerSignal,
         onPointerDown: (PointerDownEvent event) {
           _pauseAdjacentPreparationForInteraction();
           _trackMousePointerDown(event);
@@ -387,34 +387,19 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
               physics: _readerInteractionBlocked || _usesDirectPageTurns
                   ? const NeverScrollableScrollPhysics()
                   : const PageScrollPhysics(),
-              // An unfinished prefix is not a chapter end. Only expose the
-              // next-chapter sheet once all current text has been paginated.
-              itemCount: _pages.length + (_currentPaginationComplete ? 2 : 1),
+              itemCount: _pages.length + 2,
               onPageChanged: _onHorizontalPageChanged,
-              // Preserve child identity when the page prefix grows.
-              findChildIndexCallback: (Key key) {
-                if (key is! ValueKey<String>) return null;
-                return switch (key.value) {
-                  'reader-page-previous-boundary' => 0,
-                  'reader-page-next-boundary' => _pages.length + 1,
-                  final String value when value.startsWith('reader-page-') =>
-                    int.tryParse(value.substring('reader-page-'.length)),
-                  _ => null,
-                };
-              },
               itemBuilder: (BuildContext context, int index) {
                 final Widget page = index == 0
                     ? _chapterBoundary(ReaderStrings.previousChapter)
                     : index == _pages.length + 1
                     ? _buildNextChapterBoundary()
                     : _buildPage(_pages[index - 1], index - 1);
-                final String childKey = index == 0
-                    ? 'reader-page-previous-boundary'
-                    : index == _pages.length + 1
-                    ? 'reader-page-next-boundary'
-                    : 'reader-page-$index';
-                return KeyedSubtree(
-                  key: ValueKey<String>(childKey),
+                // Claim wheel signals inside the PageView. Otherwise its
+                // pixel scroll can cancel the requested whole-page turn.
+                return Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerSignal: _handlePointerSignal,
                   child: _buildPageEffect(index, page),
                 );
               },
@@ -430,12 +415,19 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
       MediaQuery.disableAnimationsOf(context);
 
   void _handlePointerSignal(PointerSignalEvent event) {
-    _pauseAdjacentPreparationForInteraction();
     if (_readerInteractionBlocked ||
         event is! PointerScrollEvent ||
         _changingChapter) {
       return;
     }
+    GestureBinding.instance.pointerSignalResolver.register(
+      event,
+      (_) => _turnPageFromWheel(event),
+    );
+  }
+
+  void _turnPageFromWheel(PointerScrollEvent event) {
+    _pauseAdjacentPreparationForInteraction();
     final double delta =
         event.scrollDelta.dy.abs() >= event.scrollDelta.dx.abs()
         ? event.scrollDelta.dy
@@ -596,9 +588,6 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
   }
 
   Widget _buildPageBlock(ReaderPageBlock block, String chapterId) {
-    if (block.illustration case final illustration?) {
-      return _readerIllustration(illustration, block.illustrationHeight);
-    }
     final bool showComment =
         block.hasParagraphTrailing && _preferences.showParagraphComments;
     final ReaderCommentTarget? target = showComment
@@ -610,8 +599,6 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
         : null;
     return ReaderBodyText(
       text: block.text,
-      links: block.links,
-      onLink: (href) => unawaited(_openTextLink(chapterId, href)),
       style: _bodyTextStyle,
       firstLineIndent: block.isParagraphStart
           ? _preferences.firstLineIndent

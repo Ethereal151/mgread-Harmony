@@ -110,6 +110,12 @@ final class VideoPlayerController extends ChangeNotifier {
   /// Latest immutable state published by the mounted view.
   VideoPlayerSnapshot get snapshot => _snapshot;
 
+  final _downloadRate = ValueNotifier<int?>(null);
+
+  /// Recent direct HTTP(S) cache reads in bytes/s, or null without a sample.
+  /// Loopback producers report their own network statistics separately.
+  ValueListenable<int?> get downloadBytesPerSecond => _downloadRate;
+
   /// Starts playback.
   Future<void> play() => _requireDelegate().play();
 
@@ -170,7 +176,9 @@ final class VideoPlayerController extends ChangeNotifier {
   Future<void> requestFullscreen(bool fullscreen) =>
       _requireDelegate().requestFullscreen(fullscreen);
 
-  /// Flushes progress and requests host route exit.
+  /// In TV mode, explicitly exits playback after saving, even in fullscreen.
+  /// Use [handleRemoteKey] with [VideoRemoteKey.back] for layered TV Back.
+  /// In ordinary mode, a fullscreen request is dismissed before route exit.
   Future<void> requestExit() => _requireDelegate().requestExit();
 
   /// Routes one discrete key through the same actions as the TV key handler.
@@ -198,13 +206,19 @@ final class VideoPlayerController extends ChangeNotifier {
     if (!identical(_owner, owner)) return;
     _owner = null;
     _delegate = null;
+    _downloadRate.value = null;
   }
 
   /// Publishes state from the attached view.
   @internal
-  void publish(Object owner, VideoPlayerSnapshot snapshot) {
+  void publish(
+    Object owner,
+    VideoPlayerSnapshot snapshot, {
+    int? downloadBytesPerSecond,
+  }) {
     if (_disposed || !identical(_owner, owner)) return;
     _snapshot = snapshot;
+    _downloadRate.value = downloadBytesPerSecond;
     notifyListeners();
   }
 
@@ -223,6 +237,7 @@ final class VideoPlayerController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _downloadRate.dispose();
     _owner = null;
     _delegate = null;
     super.dispose();

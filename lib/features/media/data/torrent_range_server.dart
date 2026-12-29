@@ -14,7 +14,6 @@ import 'dart:typed_data';
 typedef _Read = int Function(int requestId, int position, Uint8List target);
 typedef _Selection = ({String path, String mime, int size, _Read read, void Function(int) cancel});
 
-/// Wait for a verified piece while bytes are arriving, with idle and total limits.
 final class TorrentReadDeadline {
   TorrentReadDeadline({required int initialProgress, required this.idleTimeout, this.maxTimeout = const Duration(minutes: 20)})
     : _progress = initialProgress;
@@ -34,24 +33,23 @@ final class TorrentReadDeadline {
 }
 
 final class TorrentRangeServer {
-  TorrentRangeServer._(this._server, this._readTimeout, this._payloadProgress) {
+  TorrentRangeServer._(this._server, this._readTimeout) {
     _server.listen(_serve, onError: (Object _) {});
   }
 
   // A whole piece must be verified before mpv can read even its first byte.
   // Cold peers can take tens of seconds to unchoke and finish a large piece.
-  static const defaultReadTimeout = Duration(minutes: 20);
-  static const idleReadTimeout = Duration(seconds: 75);
+  static const defaultReadTimeout = Duration(seconds: 75);
 
-  static Future<TorrentRangeServer> bind({Duration readTimeout = defaultReadTimeout, int Function()? payloadProgress}) async {
+  static Future<TorrentRangeServer> bind({Duration readTimeout = defaultReadTimeout}) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    return TorrentRangeServer._(server, readTimeout, payloadProgress);
+    return TorrentRangeServer._(server, readTimeout);
   }
 
   final HttpServer _server;
   final Duration _readTimeout;
-  final int Function()? _payloadProgress;
   final _active = <int, _Reader>{};
+  _Reader? _foreground;
   _Selection? _selection;
   int _nextId = 1;
   Future<void>? _closing;
@@ -70,7 +68,7 @@ final class TorrentRangeServer {
     final random = Random.secure();
     final token = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
     final extension = name.split('.').last.toLowerCase();
-    final mime = _mimeTypes[extension];
+    final mime = torrentVideoMimeTypes[extension];
     final path = '/$token/video.${mime == null ? 'bin' : extension}';
     _selection = (path: path, mime: mime ?? 'application/octet-stream', size: size, read: read, cancel: cancel);
     return Uri.http('127.0.0.1:${_server.port}', path);
@@ -92,7 +90,19 @@ final class TorrentRangeServer {
     final reader = _active.remove(id);
     if (reader == null) return;
     reader.socket?.destroy();
+    _finishReading(reader);
+  }
+
+  void _finishReading(_Reader reader) {
     reader.release();
+    if (_foreground != reader) return;
+    // mpv may retain its main connection during an index/tail probe. As
+    // soon as that probe finishes, restore the previous reader's priority.
+    _foreground = null;
+    for (final other in _active.values) {
+      if (other.socket != null && other.reading) _foreground = other;
+    }
+    _foreground?.wake();
   }
 
   Future<void> _serve(HttpRequest request) async {
@@ -150,31 +160,38 @@ final class TorrentRangeServer {
         return;
       }
       reader.socket = socket;
+      if ((_foreground?.id ?? 0) < id) _foreground = reader;
       socket.done.ignore();
       socket.listen(null, onDone: () => _release(id), onError: (Object _) => _release(id));
       final length = end - start + 1;
       final buffer = Uint8List(min(128 * 1024, length));
       final waiting = Stopwatch();
-      TorrentReadDeadline? deadline;
+      var misses = 0;
       var position = start;
       while (_active.containsKey(id) && position <= end) {
-        final target = Uint8List.sublistView(buffer, 0, min(buffer.length, end - position + 1));
-        final count = file.read(id, position, target);
-        if (count == 0) {
-          final progress = _payloadProgress?.call() ?? 0;
-          deadline ??= TorrentReadDeadline(
-            initialProgress: progress,
-            idleTimeout: _readTimeout < idleReadTimeout ? _readTimeout : idleReadTimeout,
-            maxTimeout: _readTimeout,
-          );
-          waiting.start();
-          if (!deadline.expired(waiting.elapsed, progress)) {
-            await Future<void>.delayed(const Duration(milliseconds: 60));
-            continue;
+        final limit = min(buffer.length, end - position + 1);
+        var count = 0;
+        var failed = false;
+        var missing = false;
+        // Native reads end at piece boundaries. Send the very first bytes
+        // immediately, then coalesce ready short reads in this same buffer.
+        // Bound synchronous calls so tiny pieces cannot starve seek events.
+        for (var i = 0; i < 8 && count < limit; ++i) {
+          final target = count == 0 && limit == buffer.length ? buffer : Uint8List.sublistView(buffer, count, limit);
+          final n = file.read(id, position + count, target);
+          if (n == 0) {
+            missing = true;
+            break;
           }
+          if (n < 0 || n > target.length) {
+            failed = true;
+            break;
+          }
+          count += n;
+          if (position == start) break;
         }
-        if (count <= 0 || count > target.length) {
-          reader.release();
+        if (count == 0 && (failed || waiting.elapsed >= _readTimeout)) {
+          _finishReading(reader);
           // Never finish a partial response with fake bytes or a clean EOF.
           if (position == start) {
             socket.write('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
@@ -182,24 +199,39 @@ final class TorrentRangeServer {
           }
           return;
         }
-        waiting
-          ..stop()
-          ..reset();
-        deadline = null;
-        // The last bytes have been copied. Release the native priority window
-        // immediately, even if the client takes time to drain the TCP buffer.
-        if (position + count > end) reader.release();
-        if (position == start) {
-          socket.write(
-            'HTTP/1.1 ${partial ? '206 Partial Content' : '200 OK'}\r\n'
-            'Connection: close\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n'
-            'Content-Type: ${file.mime}\r\nContent-Length: $length\r\n'
-            '${partial ? 'Content-Range: bytes $start-$end/${file.size}\r\n' : ''}\r\n',
-          );
+        if (count > 0) {
+          if (waiting.isRunning) {
+            waiting
+              ..stop()
+              ..reset();
+            misses = 0;
+          }
+          // The last bytes have been copied. Release the native priority window
+          // immediately, even if the client takes time to drain the TCP buffer.
+          if (position + count > end || failed) _finishReading(reader);
+          if (position == start) {
+            socket.write(
+              'HTTP/1.1 ${partial ? '206 Partial Content' : '200 OK'}\r\n'
+              'Connection: close\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n'
+              'Content-Type: ${file.mime}\r\nContent-Length: $length\r\n'
+              '${partial ? 'Content-Range: bytes $start-$end/${file.size}\r\n' : ''}\r\n',
+            );
+          }
+          socket.add(count == buffer.length ? buffer : Uint8List.sublistView(buffer, 0, count));
+          await socket.flush().timeout(const Duration(minutes: 2));
+          if (failed) return;
+          position += count;
         }
-        socket.add(Uint8List.sublistView(target, 0, count));
-        await socket.flush().timeout(const Duration(minutes: 2));
-        position += count;
+        if (missing && _active.containsKey(id)) {
+          waiting.start();
+          // No verified-piece event crosses the native boundary. Probe a
+          // fresh seek promptly and keep the old 60 ms cap on cold swarms.
+          const retryMs = [8, 16, 32, 60];
+          final ms = _foreground == reader ? retryMs[min(misses++, retryMs.length - 1)] : 240;
+          final delay = Duration(milliseconds: ms);
+          final remaining = _readTimeout - waiting.elapsed;
+          await reader.wait(delay < remaining ? delay : remaining);
+        }
       }
     } finally {
       _release(id);
@@ -212,8 +244,25 @@ final class _Reader {
   final int id;
   void Function(int)? _cancel;
   Socket? socket;
+  Timer? _timer;
+  Completer<void>? _pending;
+  bool get reading => _cancel != null;
+
+  Future<void> wait(Duration delay) {
+    final pending = _pending = Completer<void>();
+    _timer = Timer(delay, wake);
+    return pending.future;
+  }
+
+  void wake() {
+    _timer?.cancel();
+    _timer = null;
+    _pending?.complete();
+    _pending = null;
+  }
 
   void release() {
+    wake();
     final cancel = _cancel;
     _cancel = null;
     cancel?.call(id);
@@ -236,7 +285,7 @@ final class _Reader {
   return (start, min(end, size - 1));
 }
 
-const _mimeTypes = {
+const torrentVideoMimeTypes = {
   'mp4': 'video/mp4',
   'm4v': 'video/x-m4v',
   'mov': 'video/quicktime',
@@ -251,4 +300,6 @@ const _mimeTypes = {
   'ogv': 'video/ogg',
   'wmv': 'video/x-ms-wmv',
   '3gp': 'video/3gpp',
+  'rmvb': 'application/vnd.rn-realmedia-vbr',
+  'vob': 'video/mpeg',
 };

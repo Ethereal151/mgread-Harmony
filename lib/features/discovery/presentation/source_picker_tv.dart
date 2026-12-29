@@ -3,7 +3,7 @@
 part of 'source_picker_sheet.dart';
 
 extension _TvSourcePickerLayout on _DiscoverySourcePickerSheetState {
-  Widget _buildTvPicker(Widget list) => TvFocusRegion(
+  Widget _buildTvPicker(Widget list, List<PluginSourceDescriptor> matches, {required bool emptyCategory}) => TvFocusRegion(
     child: MotionScaffold(
       appBar: MotionAppBarSurface(child: AppBar(title: const Text('选择数据源'))),
       body: SafeArea(
@@ -25,6 +25,7 @@ extension _TvSourcePickerLayout on _DiscoverySourcePickerSheetState {
                   child: MotionTextField(
                     key: const Key('discovery-source-picker-search'),
                     controller: _searchController,
+                    focusNode: _tvSearchFocus,
                     autofocus: true,
                     onChanged: _setTvQuery,
                     decoration: const InputDecoration(hintText: '名称或用途', prefixIcon: Icon(Icons.search)),
@@ -55,7 +56,19 @@ extension _TvSourcePickerLayout on _DiscoverySourcePickerSheetState {
               Text('共 ${widget.sources.length} 个 · 菜单键查看更多操作', style: Theme.of(context).textTheme.bodySmall),
             ],
           ),
-          child: CustomScrollView(key: const Key('tv-source-picker-scroll'), slivers: [list]),
+          child: CustomScrollView(
+            key: const Key('tv-source-picker-scroll'),
+            slivers: [
+              if (widget.sources.expand((s) => s.contentKinds).toSet().length > 1)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: TvSourceFilters(sources: matches, selected: _kind, onChanged: _setKind),
+                  ),
+                ),
+              if (emptyCategory) SliverToBoxAdapter(child: Center(child: Text('暂无${_kind?.label}数据源'))) else list,
+            ],
+          ),
         ),
       ),
     ),
@@ -107,19 +120,8 @@ class _TvSourcePickerRow extends StatelessWidget {
         autofocus: owner.selected,
         onPressed: owner.onPressed,
         onMore: () => _more(context),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(owner.source.displayName, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 6),
-            Text(
-              SourceBranding.description(sourceId: owner.source.id, displayName: owner.source.displayName, value: owner.source.description),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
+        padding: EdgeInsets.zero,
+        child: TvSourceSummary(source: owner.source, selected: owner.selected),
       ),
       const SizedBox(height: 8),
       Row(

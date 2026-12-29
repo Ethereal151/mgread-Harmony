@@ -117,7 +117,7 @@ class _DeferredSourceDetailScreen extends StatelessWidget {
       final data = snapshot.data;
       final pluginId = data?.pluginId ?? previewDetail.pluginId;
       final id = data?.id ?? previewDetail.summary.id;
-      final detail = preserveSourceContentCover(detail: data?.initialDetail ?? previewDetail, fallbackSummary: previewDetail.summary);
+      final detail = data?.initialDetail ?? previewDetail;
       return _SourceDetailScreen(
         key: ValueKey((pluginId, id)),
         gateway: gateway,

@@ -26,6 +26,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 
 import 'package:mg_read/features/lan_sync/application/app_update_service.dart';
+import 'package:mg_read/features/lan_sync/data/platform_app_update_service.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_checksum.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 
@@ -65,17 +66,40 @@ bool isGitHubApkUpdateCheckDue(DateTime? lastCheck, DateTime now) =>
 String githubAndroidApkAssetName(AppVersionInfo version) =>
     'MgRead-${version.version}${version.buildNumber > 0 ? '+${version.buildNumber}' : ''}-android-arm64.apk';
 
+typedef _ManifestApk = ({String name, String sha256, int size});
+
+/// Validate every advertised package before selection. Old v1 manifests may omit
+/// a variant or the byte count. A broken entry must never trigger a fallback.
+_ManifestApk? _selectManifestApk(Map<String, dynamic> manifest, AppVersionInfo version, String? abi) {
+  _ManifestApk? read(String key, String name) {
+    if (!manifest.containsKey(key)) return null;
+    final apk = manifest[key];
+    if (apk is! Map<String, dynamic> || apk['name'] != name) throw const FormatException('Invalid APK name');
+    final sha256 = apk['sha256'];
+    if (sha256 is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(sha256)) throw const FormatException('Invalid APK digest');
+    final size = apk['size'];
+    if (apk.containsKey('size') && (size is! int || size <= 0 || size > appUpdateMaxPackageBytes)) {
+      throw const FormatException('Invalid APK size');
+    }
+    return (name: name, sha256: sha256.toLowerCase(), size: size as int? ?? 0);
+  }
+
+  final prefix = 'MgRead-${version.version}+${version.buildNumber}-android';
+  final arm64 = read('apk', githubAndroidApkAssetName(version));
+  final armv7 = read('armv7Apk', '$prefix-armv7.apk');
+  final universal = read('universalApk', '$prefix-universal.apk');
+  return switch (abi) {
+    'arm64-v8a' => arm64 ?? universal,
+    'armeabi-v7a' => armv7 ?? universal,
+    _ => universal,
+  };
+}
+
 final githubApkUpdateCoordinatorProvider = Provider<GitHubApkUpdateCoordinator>((ref) {
   final service = ref.watch(appUpdateServiceProvider);
   return GitHubApkUpdateCoordinator(
     currentVersion: service.currentVersion,
     downloadAndInstall: (release, {onProgress}) async {
-      if (release.version.platform == AppUpdatePlatform.ohos) {
-        if (!await OhosSystemClient.openUri(release.releaseUrl)) {
-          throw StateError('github_release_page_unavailable');
-        }
-        return;
-      }
       await service.ensureInstallPermission();
       final prepared = await release.download(onProgress: onProgress);
       try {
@@ -99,6 +123,7 @@ final githubApkUpdateCoordinatorProvider = Provider<GitHubApkUpdateCoordinator>(
 final class GitHubApkRelease {
   const GitHubApkRelease({
     required this.version,
+    this.packageName,
     required this.apkUrl,
     required this.apkName,
     required this.sha256,
@@ -120,10 +145,10 @@ final class GitHubApkRelease {
     this.commitUrl,
     this.compareUrl,
     this.checksumUrl,
-    this.packageName = 'com.mgread.mg_read',
   });
 
   final AppVersionInfo version;
+  final String? packageName;
   final Uri apkUrl;
   final String apkName;
   final String sha256;
@@ -145,7 +170,6 @@ final class GitHubApkRelease {
   final Uri? commitUrl;
   final Uri? compareUrl;
   final Uri? checksumUrl;
-  final String packageName;
 
   /// Stable machine-readable release record for diagnostics and update logs.
   Map<String, Object?> toJson() => <String, Object?>{
@@ -239,13 +263,7 @@ final class GitHubApkRelease {
         sha256: sha256,
       ), debugLabel: 'github-apk-verification');
       return PreparedAppPackage(
-        descriptor: AppPackageDescriptor(
-          version: version,
-          packageName: packageName,
-          bytes: verified.bytes,
-          checksum: verified.checksum,
-          fileName: apkName,
-        ),
+        descriptor: AppPackageDescriptor(version: version, bytes: verified.bytes, checksum: verified.checksum, fileName: apkName),
         file: file,
         onClose: () async {
           if (await directory.exists()) await directory.delete(recursive: true);
@@ -284,7 +302,7 @@ Future<({int bytes, String checksum})> _verifyGitHubApk(
       digestSink.value != request.sha256) {
     throw const FormatException('github_apk_hash_mismatch');
   }
-  return (bytes: verifiedBytes, checksum: checksum.close());
+  return (bytes: verifiedBytes, checksum: digestSink.value!);
 }
 
 @immutable
@@ -339,10 +357,12 @@ final class GitHubApkUpdateCoordinator {
     Uri? manifestUri,
     bool? isAndroid,
     bool? isOhos,
+    String? Function()? processAbi,
   }) : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
        _clock = clock ?? DateTime.now,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _manifestUri = manifestUri ?? Uri.parse(githubApkUpdateManifestUrl),
+       _processAbi = processAbi ?? androidUpdateAbi,
        _isAndroid = isAndroid ?? Platform.isAndroid,
        _isOhos = isOhos ?? (isAndroid == null && Platform.operatingSystem == 'ohos');
 
@@ -352,6 +372,7 @@ final class GitHubApkUpdateCoordinator {
   final DateTime Function() _clock;
   final HttpClient Function() _httpClientFactory;
   final Uri _manifestUri;
+  final String? Function() _processAbi;
   final bool _isAndroid;
   final bool _isOhos;
   Future<UpdateCheckResult<GitHubApkRelease>>? _checkInFlight;
@@ -446,7 +467,7 @@ final class GitHubApkUpdateCoordinator {
   /// Parses the `mgread.android-update.v1` asset uploaded with each GitHub Release.
   ///
   /// Required fields: schema, repository, version, buildNumber, tag,
-  /// publishedAt, and apk.name/apk.sha256. APK and release URLs are derived
+  /// publishedAt, and a compatible APK with a name and digest. APK and release URLs are derived
   /// from the fixed repository and tag to keep the manifest compact.
   GitHubApkRelease? _parseManifest(List<int> bytes) {
     try {
@@ -459,8 +480,6 @@ final class GitHubApkUpdateCoordinator {
       final versionText = manifest['version'];
       final buildNumber = manifest['buildNumber'];
       final tag = manifest['tag'];
-      final hasUniversalApk = manifest.containsKey('universalApk');
-      final apk = hasUniversalApk ? manifest['universalApk'] : manifest['apk'];
       final publishedAt = DateTime.tryParse(manifest['publishedAt'] as String? ?? '');
       if (versionText is! String ||
           !RegExp(r'^\d+\.\d+\.\d+$').hasMatch(versionText) ||
@@ -469,14 +488,13 @@ final class GitHubApkUpdateCoordinator {
           buildNumber > 2147483647 ||
           tag is! String ||
           tag != 'v$versionText+$buildNumber' ||
-          apk is! Map<String, dynamic> ||
           publishedAt == null) {
         return null;
       }
       final version = AppVersionInfo(platform: AppUpdatePlatform.android, version: versionText, buildNumber: buildNumber);
-      final apkName = hasUniversalApk ? 'MgRead-$versionText+$buildNumber-android-universal.apk' : githubAndroidApkAssetName(version);
-      final sha256 = apk['sha256'];
-      if (apk['name'] != apkName || sha256 is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(sha256)) return null;
+      final apk = _selectManifestApk(manifest, version, _processAbi());
+      if (apk == null) return null;
+      final apkName = apk.name;
       final apkUrl = Uri.parse('https://github.com/lingy-Mg/mg_read/releases/latest/download/${Uri.encodeComponent(apkName)}');
       final releaseUrl = Uri.parse('https://github.com/lingy-Mg/mg_read/releases/tag/${Uri.encodeComponent(tag)}');
       final tagUrl = Uri.parse('https://github.com/lingy-Mg/mg_read/tree/${Uri.encodeComponent(tag)}');
@@ -494,12 +512,11 @@ final class GitHubApkUpdateCoordinator {
           : Uri.https('github.com', '/lingy-Mg/mg_read/commit/$commitSha');
       final compareUrl = _githubUri(manifest['compareUrl']);
       final createdAt = DateTime.tryParse(manifest['createdAt'] as String? ?? '');
-      final assetSize = apk['size'] is int && (apk['size'] as int) > 0 ? apk['size'] as int : 0;
       final assets = <GitHubApkReleaseAsset>[
         GitHubApkReleaseAsset(
           name: apkName,
           downloadUrl: apkUrl,
-          size: assetSize,
+          size: apk.size,
           downloadCount: 0,
           contentType: 'application/vnd.android.package-archive',
           createdAt: createdAt,
@@ -510,7 +527,7 @@ final class GitHubApkUpdateCoordinator {
         version: version,
         apkUrl: apkUrl,
         apkName: apkName,
-        sha256: sha256.toLowerCase(),
+        sha256: apk.sha256,
         repository: 'lingy-Mg/mg_read',
         title: manifest['title'] is String && (manifest['title'] as String).isNotEmpty ? manifest['title'] as String : tag,
         tag: tag,
@@ -542,8 +559,24 @@ Uri? _githubUri(Object? value) {
   return uri;
 }
 
-/// Reads the HAP asset from the Harmony repository's stable release.
-/// The published asset digest and size are required.
+Uri? _githubAvatarUri(Object? value) {
+  if (value is! String) return null;
+  final uri = Uri.tryParse(value);
+  if (uri == null || uri.scheme != 'https' || uri.host != 'avatars.githubusercontent.com') return null;
+  return uri;
+}
+
+Future<List<int>> _readBounded(HttpClientResponse response, int limit) async {
+  final output = BytesBuilder(copy: false);
+  var length = 0;
+  await for (final chunk in response.timeout(_requestTimeout)) {
+    length += chunk.length;
+    if (length > limit) throw const FormatException('github_release_metadata_too_large');
+    output.add(chunk);
+  }
+  return output.takeBytes();
+}
+
 GitHubApkRelease? parseOhosGitHubRelease(List<int> bytes, {required String packageName}) {
   if (!RegExp(r'^[A-Za-z0-9._-]{1,256}$').hasMatch(packageName)) return null;
   try {
@@ -592,22 +625,4 @@ GitHubApkRelease? parseOhosGitHubRelease(List<int> bytes, {required String packa
   } on Object {
     return null;
   }
-}
-
-Uri? _githubAvatarUri(Object? value) {
-  if (value is! String) return null;
-  final uri = Uri.tryParse(value);
-  if (uri == null || uri.scheme != 'https' || uri.host != 'avatars.githubusercontent.com') return null;
-  return uri;
-}
-
-Future<List<int>> _readBounded(HttpClientResponse response, int limit) async {
-  final output = BytesBuilder(copy: false);
-  var length = 0;
-  await for (final chunk in response.timeout(_requestTimeout)) {
-    length += chunk.length;
-    if (length > limit) throw const FormatException('github_release_metadata_too_large');
-    output.add(chunk);
-  }
-  return output.takeBytes();
 }

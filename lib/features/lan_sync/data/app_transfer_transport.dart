@@ -2,7 +2,7 @@
 ///
 /// 职责：
 /// - 用独立二维码建立一次性 App 会话并显示双方版本。
-/// - 通过标准 HTTP Range、ETag 和 SHA-256 传输 App 包。
+/// - 通过标准 HTTP Range、ETag 和 CRC32 传输 App 包。
 /// - 下载完成后才把本地文件交给平台安装边界。
 ///
 /// 注意：App 包不会进入书架/插件 manifest；普通升级只接受更高版本，显式
@@ -15,13 +15,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'package:mg_read/features/lan_sync/application/app_update_service.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_checksum.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_client.dart';
+import 'package:mg_read/features/lan_sync/data/lan_sync_http_file.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_transport.dart';
 import 'package:mg_read/features/lan_sync/domain/app_transfer_qr_payload.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
@@ -131,6 +131,7 @@ final class AppTransferSenderService {
         }
         final offer = offers.where((item) => item.available && item.version.platform == remote.platform).firstOrNull;
         if (offer == null) throw const LanSyncTransportException('app_update_platform_mismatch');
+        if (!offer.supportsReceiver(body['androidAbi'])) throw const LanSyncTransportException('app_update_abi_mismatch');
         final serverNonce = _randomToken(16);
         final code = _pairing('$sessionId|$nonce|$serverNonce');
         _pairingCode = code;
@@ -215,6 +216,7 @@ final class AppTransferReceiverConnection {
           'sessionId': offer.sessionId,
           'clientNonce': nonce,
           ...localVersion.toJson(),
+          if (localVersion.platform == AppUpdatePlatform.android) 'androidAbi': androidUpdateAbi(),
         }, null).timeout(const Duration(seconds: 5));
         final serverNonce = value['serverNonce'];
         final code = value['pairingCode'];
@@ -224,10 +226,14 @@ final class AppTransferReceiverConnection {
         final remote = AppPackageOffer.fromJson(
           (value['offer'] as Map).map<String, Object?>((key, value) => MapEntry(key as String, value)),
         );
+        if (!remote.available || !remote.supportsReceiver(androidUpdateAbi())) {
+          throw const LanSyncTransportException('app_update_abi_mismatch');
+        }
         return AppTransferReceiverConnection._(remote, code! as String, base, client, controlTimeout);
       } on Object catch (error) {
         last = error;
         client.close(force: true);
+        if (error is LanSyncTransportException && error.code == 'app_update_abi_mismatch') rethrow;
       }
     }
     throw last ?? const LanSyncTransportException('app_update_connect_failed');
@@ -296,40 +302,8 @@ final class AppTransferReceiverConnection {
   }
 }
 
-Future<void> serveAppPackage(HttpRequest request, File file, AppPackageDescriptor descriptor) async {
-  if (request.method != 'GET' && request.method != 'HEAD') {
-    request.response.statusCode = HttpStatus.methodNotAllowed;
-    await request.response.close();
-    return;
-  }
-  final etag = '"sha256-${descriptor.checksum}"';
-  final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-  final ifRange = request.headers.value(HttpHeaders.ifRangeHeader);
-  final range = rangeHeader == null || (ifRange != null && ifRange != etag) ? null : _range(rangeHeader, descriptor.bytes);
-  final response = request.response;
-  response.headers
-    ..set(HttpHeaders.acceptRangesHeader, 'bytes')
-    ..set(HttpHeaders.etagHeader, etag)
-    ..contentType = ContentType.binary;
-  if (rangeHeader != null && ifRange != null && ifRange != etag) {
-    response.statusCode = HttpStatus.ok;
-    response.contentLength = descriptor.bytes;
-  } else if (rangeHeader != null && range == null) {
-    response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-    response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */${descriptor.bytes}');
-    response.contentLength = 0;
-    return response.close();
-  } else if (range != null) {
-    response.statusCode = HttpStatus.partialContent;
-    response.headers.set(HttpHeaders.contentRangeHeader, 'bytes ${range.$1}-${range.$2}/${descriptor.bytes}');
-    response.contentLength = range.$2 - range.$1 + 1;
-  } else {
-    response.statusCode = HttpStatus.ok;
-    response.contentLength = descriptor.bytes;
-  }
-  if (request.method == 'GET') await response.addStream(file.openRead(range?.$1 ?? 0, (range?.$2 ?? descriptor.bytes - 1) + 1));
-  await response.close();
-}
+Future<void> serveAppPackage(HttpRequest request, File file, AppPackageDescriptor descriptor) =>
+    serveLanSyncFile(request, file, bytes: descriptor.bytes, etag: '"hash-${descriptor.checksum}"', advertiseMethods: false);
 
 Future<File> downloadAppPackage(
   Uri uri,
@@ -377,7 +351,7 @@ Future<File> downloadAppPackage(
           throw LanSyncTransportException('app_update_http_failed', reason: 'status_${response.statusCode}');
         }
         final responseEtag = response.headers.value(HttpHeaders.etagHeader);
-        if (responseEtag != '"sha256-${descriptor.checksum}"') throw const LanSyncTransportException('app_update_package_changed');
+        if (responseEtag != '"hash-${descriptor.checksum}"') throw const LanSyncTransportException('app_update_package_changed');
         if (offset > 0 && response.statusCode == HttpStatus.ok) {
           offset = 0;
           await file.writeAsBytes(const <int>[]);
@@ -386,9 +360,9 @@ Future<File> downloadAppPackage(
         final sink = file.openWrite(mode: offset == 0 ? FileMode.write : FileMode.append);
         try {
           await for (final chunk in response.timeout(idleTimeout)) {
-            sink.add(chunk);
             offset += chunk.length;
             if (offset > descriptor.bytes) throw const LanSyncTransportException('app_update_size_mismatch');
+            sink.add(chunk);
             onProgress?.call(offset, descriptor.bytes);
           }
           await sink.close();
@@ -407,7 +381,8 @@ Future<File> downloadAppPackage(
     }
     if (offset != descriptor.bytes) throw const LanSyncTransportException('app_update_transfer_incomplete');
     onVerifying?.call();
-    if (await _checksumFile(file) != descriptor.checksum) {
+    if ((descriptor.checksum.length == 64 ? (await sha256.bind(file.openRead()).first).toString() : await _checksumFile(file)) !=
+        descriptor.checksum) {
       throw const LanSyncTransportException('app_update_hash_mismatch');
     }
     return file;
@@ -420,13 +395,11 @@ Future<File> downloadAppPackage(
 }
 
 Future<String> _checksumFile(File file) async {
-  final output = AccumulatorSink<Digest>();
-  final input = sha256.startChunkedConversion(output);
+  final sink = LanSyncChecksumSink();
   await for (final chunk in file.openRead()) {
-    input.add(chunk);
+    sink.add(chunk);
   }
-  input.close();
-  return output.events.single.toString();
+  return sink.close();
 }
 
 void _verifyPreparedOffer(AppPackageDescriptor descriptor, AppPackageOffer offer) {
@@ -435,22 +408,6 @@ void _verifyPreparedOffer(AppPackageDescriptor descriptor, AppPackageOffer offer
       descriptor.version.buildNumber != offer.version.buildNumber) {
     throw const LanSyncTransportException('app_update_package_changed');
   }
-}
-
-(int, int)? _range(String value, int length) {
-  final match = RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(value);
-  if (length <= 0 || match == null || value.contains(',')) return null;
-  final first = match.group(1)!;
-  final second = match.group(2)!;
-  if (first.isEmpty) {
-    final suffix = int.tryParse(second);
-    if (suffix == null || suffix <= 0) return null;
-    return (length - suffix.clamp(1, length), length - 1);
-  }
-  final start = int.tryParse(first);
-  final end = second.isEmpty ? length - 1 : int.tryParse(second);
-  if (start == null || end == null || start >= length || end < start) return null;
-  return (start, end.clamp(start, length - 1));
 }
 
 Future<Map<String, Object?>> _request(

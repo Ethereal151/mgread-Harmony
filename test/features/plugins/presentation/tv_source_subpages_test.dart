@@ -7,8 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
-import 'package:mg_read/app/app_theme.dart';
-import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mg_read/features/plugins/application/plugin_cache_manager.dart';
 import 'package:mg_read/features/plugins/application/source_collection_import.dart';
@@ -129,6 +129,15 @@ void main() {
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
     await _key(tester, LogicalKeyboardKey.arrowUp);
+    await _key(tester, LogicalKeyboardKey.end);
+    expect(find.text('末尾信息').hitTestable(), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.pageUp);
+    expect(find.text('末尾信息').hitTestable(), findsNothing);
+    await _key(tester, LogicalKeyboardKey.home);
+    expect(find.text('操作说明 0').hitTestable(), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.pageDown);
+    expect(find.text('操作说明 0').hitTestable(), findsNothing);
+    expect(confirmed, isFalse);
     for (var i = 0; i < 40; i++) {
       await _key(tester, LogicalKeyboardKey.arrowDown);
     }

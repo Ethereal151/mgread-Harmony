@@ -5,16 +5,23 @@
 /// Navigation selects on focus; Search and content commands require OK.
 library;
 
-import 'package:mg_read_motion/mg_read_motion.dart';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:flutter/services.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
 import 'package:mg_read/features/library/presentation/library_book_list_view_data.dart';
 import 'package:mg_read/features/library/presentation/library_home_view_data.dart';
 import 'package:mg_read/features/library/presentation/tv_library_data.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_search_shortcuts.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_top_navigation.dart';
+import 'package:mg_read_motion/mg_read_motion.dart';
 import 'tv_library_cards.dart';
 
 class TvLibraryShell extends StatefulWidget {
@@ -38,18 +45,74 @@ class TvLibraryShell extends StatefulWidget {
   State<TvLibraryShell> createState() => _TvLibraryShellState();
 }
 
+enum _ShelfInput { remote, keyboard, mouse, touch, trackpad }
+
 class _TvLibraryShellState extends State<TvLibraryShell> {
   TvLibraryFilter _filter = TvLibraryFilter.all;
   bool _busy = false;
   bool _dialogOpen = false;
   final ScrollController _scroll = ScrollController();
   final FocusNode _homeFocus = FocusNode();
+  final _input = ValueNotifier<_ShelfInput?>(null);
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_observeKey);
+  }
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_observeKey);
+    _input.dispose();
     _scroll.dispose();
     _homeFocus.dispose();
     super.dispose();
+  }
+
+  // Cards handle OK before it can bubble up. Observe only this shelf's
+  // focused descendants, without claiming keys from them or from dialogs.
+  KeyEventResult _observeKey(KeyEvent event) {
+    if (event is KeyDownEvent && FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<_TvLibraryShellState>() == this) {
+      _input.value = switch (event.logicalKey) {
+        LogicalKeyboardKey.tab ||
+        LogicalKeyboardKey.enter ||
+        LogicalKeyboardKey.numpadEnter ||
+        LogicalKeyboardKey.escape ||
+        LogicalKeyboardKey.f5 ||
+        LogicalKeyboardKey.keyF => _ShelfInput.keyboard,
+        _ => _ShelfInput.remote,
+      };
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _observePointer(PointerEvent event) {
+    _input.value = switch (event.kind) {
+      PointerDeviceKind.mouse => _ShelfInput.mouse,
+      PointerDeviceKind.trackpad => _ShelfInput.trackpad,
+      _ => _ShelfInput.touch,
+    };
+  }
+
+  String _hint(_ShelfInput? input, double width) {
+    final desktop = switch (defaultTargetPlatform) {
+      TargetPlatform.windows || TargetPlatform.macOS || TargetPlatform.linux => true,
+      _ => false,
+    };
+    final searchKey = defaultTargetPlatform == TargetPlatform.macOS ? '⌘F' : 'Ctrl+F';
+    final source = input ?? (desktop ? _ShelfInput.keyboard : _ShelfInput.remote);
+    final compact = width < 560;
+    return switch (source) {
+      _ShelfInput.touch => compact ? '轻触打开    长按更多' : '轻触打开    长按更多    左右滑动切换栏目',
+      _ShelfInput.trackpad => compact ? '双指横滑切换栏目' : '点按打开    双指上下滚动    双指横滑切换栏目',
+      _ShelfInput.mouse => compact ? '单击打开    右键更多' : '单击打开    右键更多    滚轮浏览    拖动顶部分类栏',
+      _ShelfInput.keyboard when width >= 1100 =>
+        '单击 / Enter 打开    右键 / 菜单键 更多    方向键 移动    '
+            '${widget.callbacks.onSearch == null ? '' : '$searchKey 搜索    '}F5 刷新    Esc 返回',
+      _ShelfInput.keyboard => compact ? 'Enter 打开    Esc 返回' : 'Enter 打开    Ctrl+Tab 切换栏目    F5 刷新    Esc 返回',
+      _ShelfInput.remote => compact ? 'OK 打开    长按 OK 更多' : '方向键 移动    OK 打开    长按 OK / 菜单键 更多    返回键 返回',
+    };
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -135,7 +198,8 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
   }
 
   Widget _dialogAction(BuildContext context, String label, String value, {bool autofocus = false}) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
+    // Compact text actions already leave space inside their touch targets.
+    padding: EdgeInsets.only(bottom: 10 * (1 - TvLayout.of(context).compactness)),
     child: TvFocusable(
       autofocus: autofocus,
       onPressed: () => Navigator.pop(context, value),
@@ -149,7 +213,7 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
     final hero = _filter == TvLibraryFilter.all ? widget.data.resume ?? entries.firstOrNull : null;
     final theme = Theme.of(context);
     final tokens = AppThemeTokens.of(context);
-    return PopScope<void>(
+    final page = PopScope<void>(
       canPop: _filter == TvLibraryFilter.all,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
@@ -165,12 +229,15 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final short = constraints.maxHeight < 450;
-                final margin = constraints.maxWidth >= 900 ? 40.0 : 16.0;
+                final layout = TvLayout.of(context);
+                final compactness = layout.compactness;
+                final margin = constraints.maxWidth >= 900 ? 40 - 24 * compactness : 16 * layout.insetFactor;
+                final hintWidth = constraints.maxWidth * 16 / MediaQuery.textScalerOf(context).scale(16);
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     SizedBox(
-                      height: AppSpacing.bottomNavigationHeight,
+                      height: layout.navigationHeight,
                       child: TvTopNavigation(
                         selected: AppNavigationDestination.home,
                         homeFocusNode: _homeFocus,
@@ -188,7 +255,12 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
                           key: const PageStorageKey('tv-library-scroll'),
                           slivers: [
                             SliverPadding(
-                              padding: EdgeInsets.fromLTRB(margin, 8, margin, 24),
+                              padding: EdgeInsets.fromLTRB(
+                                margin,
+                                8 - 4 * compactness,
+                                margin,
+                                entries.isEmpty ? 24 : 24 * (1 - compactness),
+                              ),
                               sliver: SliverList.list(
                                 children: [
                                   ?widget.errorNotice,
@@ -198,11 +270,11 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
                                       onPlay: () => _run(() => widget.onPlay(hero.book)),
                                       onDetail: () => _run(() => widget.onDetail(hero.book)),
                                     ),
-                                    const SizedBox(height: 24),
+                                    SizedBox(height: 24 - 16 * compactness),
                                   ],
                                   Wrap(
-                                    spacing: 16,
-                                    runSpacing: 8,
+                                    spacing: 16 - 10 * layout.compactness,
+                                    runSpacing: 8 * layout.insetFactor,
                                     crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
                                       Text(switch (_filter) {
@@ -211,11 +283,21 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
                                         TvLibraryFilter.series => '剧集收藏',
                                         TvLibraryFilter.reading => '阅读与听书',
                                       }, style: theme.textTheme.headlineSmall),
+                                      _nav('全部影视', 'all', () => _select(TvLibraryFilter.all), selected: _filter == TvLibraryFilter.all),
+                                      _nav(
+                                        '阅读与听书',
+                                        'reading',
+                                        () => _select(TvLibraryFilter.reading),
+                                        selected: _filter == TvLibraryFilter.reading,
+                                      ),
                                       _nav(_busy ? '正在处理…' : '刷新收藏', 'refresh', () => _run(widget.onRefresh)),
-                                      if (_filter != TvLibraryFilter.reading) _nav('全部影视', 'all', () => _select(TvLibraryFilter.all)),
+                                      if (widget.callbacks.onManageSources != null)
+                                        _nav('管理数据源', 'sources', widget.callbacks.onManageSources!),
+                                      if (widget.callbacks.onReadingHistory != null)
+                                        _nav('观看与阅读记录', 'history', widget.callbacks.onReadingHistory!),
                                     ],
                                   ),
-                                  SizedBox(height: short ? 8 : 18),
+                                  SizedBox(height: 18 - 10 * compactness),
                                   if (entries.isEmpty)
                                     Padding(
                                       padding: EdgeInsets.symmetric(vertical: short ? 4 : 40),
@@ -244,20 +326,33 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
                             ),
                             if (entries.isNotEmpty)
                               SliverPadding(
-                                padding: EdgeInsets.symmetric(horizontal: margin),
+                                padding: EdgeInsets.fromLTRB(margin, 0, margin, 24),
                                 sliver: SliverLayoutBuilder(
                                   builder: (context, shelf) {
-                                    final columns = (shelf.crossAxisExtent / 250).floor().clamp(1, 5);
-                                    final width = (shelf.crossAxisExtent - (columns - 1) * 20) / columns;
+                                    final spacing = 20 - 10 * compactness;
+                                    final titleSize = theme.textTheme.titleLarge!.fontSize!;
+                                    final scale = math.max(1.0, MediaQuery.textScalerOf(context).scale(titleSize) / titleSize);
+                                    final details = TvLibraryCard.detailsHeight(context, layout, scale);
+                                    final targetWidth =
+                                        (280 - 88 * compactness) * (1 + (math.min(scale, 1.6) - 1) * (1 - .75 * compactness));
+                                    final available = shelf.crossAxisExtent + spacing;
+                                    // The sliver viewport already excludes the navigation, hints and safe area.
+                                    // Keep the 16:9 image and both actions together without shrinking the font.
+                                    final fitWidth = math.max(148.0, (shelf.viewportMainAxisExtent - details) * 16 / 9 + 12);
+                                    final columns = math.max(
+                                      (available / (targetWidth + spacing)).round(),
+                                      compactness > 0 ? (available / (fitWidth + spacing)).ceil() : 1,
+                                    );
+                                    final width = (shelf.crossAxisExtent - (columns - 1) * spacing) / columns;
                                     final indices = {for (var i = 0; i < entries.length; i++) entries[i].book.id: i};
                                     return SliverGrid.builder(
                                       itemCount: entries.length,
                                       findChildIndexCallback: (key) => key is ValueKey<String> ? indices[key.value] : null,
                                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                         crossAxisCount: columns,
-                                        crossAxisSpacing: 20,
-                                        mainAxisSpacing: 24,
-                                        mainAxisExtent: (width - 12) * 9 / 16 + 160 * MediaQuery.textScalerOf(context).scale(1),
+                                        crossAxisSpacing: spacing,
+                                        mainAxisSpacing: 24 - 14 * compactness,
+                                        mainAxisExtent: (width - 12) * 9 / 16 + details,
                                       ),
                                       itemBuilder: (context, index) {
                                         final entry = entries[index];
@@ -273,40 +368,19 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
                                   },
                                 ),
                               ),
-                            SliverPadding(
-                              padding: EdgeInsets.fromLTRB(margin, 0, margin, 24),
-                              sliver: SliverList.list(
-                                children: [
-                                  const SizedBox(height: 28),
-                                  Wrap(
-                                    spacing: 16,
-                                    runSpacing: 12,
-                                    children: [
-                                      _nav(
-                                        '阅读与听书',
-                                        'reading',
-                                        () => _select(TvLibraryFilter.reading),
-                                        selected: _filter == TvLibraryFilter.reading,
-                                      ),
-                                      if (widget.callbacks.onManageSources != null)
-                                        _nav('管理数据源', 'sources', widget.callbacks.onManageSources!),
-                                      if (widget.callbacks.onReadingHistory != null)
-                                        _nav('观看与阅读记录', 'history', widget.callbacks.onReadingHistory!),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
                           ],
                         ),
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      child: Text(
-                        '方向键 移动    OK 打开    长按 OK / 菜单键 更多    返回键 返回',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyLarge?.copyWith(color: tokens.mutedText),
+                      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12 - 7 * layout.compactness),
+                      child: ValueListenableBuilder<_ShelfInput?>(
+                        valueListenable: _input,
+                        builder: (_, input, _) => Text(
+                          _hint(input, hintWidth),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyLarge?.copyWith(color: tokens.mutedText),
+                        ),
                       ),
                     ),
                   ],
@@ -316,6 +390,13 @@ class _TvLibraryShellState extends State<TvLibraryShell> {
           ),
         ),
       ),
+    );
+    return Listener(
+      onPointerDown: _observePointer,
+      onPointerHover: _observePointer,
+      onPointerSignal: _observePointer,
+      onPointerPanZoomStart: _observePointer,
+      child: TvSearchShortcuts(onSearch: widget.callbacks.onSearch, onRefresh: () => _run(widget.onRefresh), child: page),
     );
   }
 

@@ -25,6 +25,8 @@ mixin _VideoPlayerViewDelegate on State<VideoPlayerView>
         widget.supportsSystemVolume ||
         _player._backend is OhosVideoPlaybackBackend,
     topRightAction: widget.topRightAction,
+    networkStats: widget.networkStats,
+    showNetworkStats: widget.showNetworkStats,
     tvAction: widget.tvAction,
     tvPlayFocus: _player._tvPlayFocus,
     focusNode: _player._focusNode,
@@ -148,11 +150,13 @@ mixin _VideoPlayerViewDelegate on State<VideoPlayerView>
       _player._actionRequestFullscreen(fullscreen);
 
   @override
-  Future<void> requestExit() => _player._actionRequestExit();
+  Future<void> requestExit() =>
+      _player._actionRequestExit(leaveFullscreenFirst: !widget.tvMode);
 
   @override
   Future<void> handleRemoteKey(VideoRemoteKey key) async {
-    if (!_player.widget.tvMode) return;
+    if (!_player.widget.tvMode || _player._exitRequested) return;
+    _player._pointerOverControls = false;
     if (ModalRoute.of(_player.context)?.isCurrent == false) {
       switch (key) {
         case VideoRemoteKey.back:

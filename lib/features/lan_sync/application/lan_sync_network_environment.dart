@@ -9,7 +9,6 @@ abstract interface class LanSyncNetworkEnvironment {
   Future<bool> isLocalNetworkAvailable();
 }
 
-/// Optional event side-channel for native network bridges.
 abstract interface class LanSyncNetworkEvents {
   Stream<bool> get availabilityChanges;
 }

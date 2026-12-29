@@ -15,7 +15,7 @@ import 'package:mg_read_video_player/mg_read_video_player.dart';
 import 'package:mg_read/platform/platform_capabilities.dart';
 
 import 'package:mg_read/app/app_startup.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/app/source_verification_video_probe_surface.dart';
 import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
 import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';

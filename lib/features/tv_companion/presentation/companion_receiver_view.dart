@@ -5,7 +5,7 @@ library;
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 
 import 'companion_widgets.dart';
@@ -97,23 +97,16 @@ class CompanionReceiverView extends StatelessWidget {
         );
         return SingleChildScrollView(
           padding: const EdgeInsets.all(AppSpacing.compactPagePadding),
-          child: wide
-              ? Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 3, child: reception),
-                    const SizedBox(width: AppSpacing.section),
-                    Expanded(flex: 2, child: actions),
-                  ],
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    reception,
-                    const SizedBox(height: AppSpacing.section),
-                    actions,
-                  ],
-                ),
+          // Keep the focused address or tool mounted when the panes stack.
+          child: Flex(
+            direction: wide ? Axis.horizontal : Axis.vertical,
+            crossAxisAlignment: wide ? CrossAxisAlignment.start : CrossAxisAlignment.stretch,
+            children: [
+              Flexible(flex: wide ? 3 : 0, fit: wide ? FlexFit.tight : FlexFit.loose, child: reception),
+              const SizedBox(width: AppSpacing.section, height: AppSpacing.section),
+              Flexible(flex: wide ? 2 : 0, fit: wide ? FlexFit.tight : FlexFit.loose, child: actions),
+            ],
+          ),
         );
       },
     );

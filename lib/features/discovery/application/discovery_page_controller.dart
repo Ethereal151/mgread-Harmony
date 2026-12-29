@@ -25,7 +25,7 @@ import 'package:mg_read/core/diagnostics/diagnostics.dart';
 import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/features/discovery/application/discovery_page_state.dart';
 import 'package:mg_read/features/discovery/application/discovery_source_selection_store.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'tv_discovery_session.dart';
 import 'tv_discovery_navigation_snapshot.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
@@ -129,7 +129,6 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
       // before reading the refreshed catalog. Riverpod does not define sibling
       // listener ordering for one state change.
       await Future<void>.value();
-      ref.invalidate(availablePluginSourcesProvider);
       final sources = await ref.read(availablePluginSourcesProvider.future);
       if (!_isCurrent(generation) || catalogGeneration != _catalogGeneration) return;
       _gateway = ref.read(sourceContentGatewayProvider);
@@ -207,16 +206,39 @@ class DiscoveryPageController extends Notifier<DiscoveryPageState> {
     return _loadDocument(pluginId: pluginId, target: entry.target, replaceCurrent: true);
   }
 
-  Future<void> selectSource(String pluginId) async {
-    if (!state.sources.any((source) => source.id == pluginId)) return;
+  void _resetSourceNavigation() {
     _stopTvHome(clearSnapshot: true);
     _tvSession?.dispose();
     _tvSession = null;
     _mobileStack = null;
     _tvTabTargets.clear();
     _tvPrimaryTarget = null;
-    final generation = ++_latestGeneration;
+    ++_latestGeneration;
     _cancelActiveRequest();
+  }
+
+  /// Refresh normally retains the current document, even on failure. After
+  /// a login change neither it nor a cached child belongs to the new user.
+  Future<void> reloadAfterAccountChange(String pluginId) async {
+    _invalidateSourceCache(pluginId);
+    if (state.selectedSourceId != pluginId) return;
+    _resetSourceNavigation();
+    _endActiveLoad(DiagnosticOutcome.cancelled);
+    _stack.clear();
+    state = DiscoveryPageState.loadingContent(
+      sources: state.sources,
+      selectedSourceId: pluginId,
+      canNavigateBack: false,
+      navigationDepth: 0,
+      target: null,
+    );
+    await _loadSourceHome(pluginId, state.sources);
+  }
+
+  Future<void> selectSource(String pluginId) async {
+    if (!state.sources.any((source) => source.id == pluginId)) return;
+    _resetSourceNavigation();
+    final generation = _latestGeneration;
     await _saveSelectedSource(pluginId);
     if (!_isCurrent(generation)) return;
     _stack.clear();

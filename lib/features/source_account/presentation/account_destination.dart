@@ -7,13 +7,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
-import 'package:mg_read/app/app_source_launch_callbacks.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/discovery/application/active_source.dart';
 import 'package:mg_read/features/discovery/application/bookshelf_membership.dart';
 import 'package:mg_read/features/discovery/application/discovery_bookshelf_saver.dart';
 import 'package:mg_read/features/discovery/application/discovery_bookshelf_remover.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'package:mg_read/features/discovery/presentation/runtime_discovery_page.dart';
 import 'package:mg_read/features/discovery/presentation/source_content_detail_sheet.dart';
 import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
@@ -28,11 +27,23 @@ final _accountScrollProvider = Provider.family<PageStorageBucket, (String, Strin
 });
 
 class AccountDestination extends ConsumerWidget {
-  const AccountDestination({required this.sourceId, required this.itemId, required this.onNavigate, required this.callbacks, super.key});
+  const AccountDestination({
+    required this.sourceId,
+    required this.itemId,
+    required this.onNavigate,
+    required this.onTextChapterRequested,
+    required this.onComicChapterRequested,
+    required this.onVideoEpisodeRequested,
+    required this.onAudioChapterRequested,
+    super.key,
+  });
   final String sourceId;
   final String itemId;
   final ValueChanged<AppNavigationDestination> onNavigate;
-  final AppSourceLaunchCallbacks callbacks;
+  final SourceTextChapterRequested onTextChapterRequested;
+  final SourceComicChapterRequested onComicChapterRequested;
+  final SourceVideoEpisodeRequested onVideoEpisodeRequested;
+  final SourceAudioChapterRequested onAudioChapterRequested;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -42,12 +53,12 @@ class AccountDestination extends ConsumerWidget {
       final loading =
           ref.watch(availablePluginSourcesProvider).isLoading ||
           ref.watch(restoredSourceIdProvider).isLoading ||
-          (account?.source.id == sourceId && account!.busy);
+          (account?.source.id == sourceId && account!.checkingIdentity);
       if (!loading) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
           final latest = ref.read(sourceAccountProvider);
-          if (latest?.source.id == sourceId && latest!.resolve(itemId) != null) return;
+          if (latest?.source.id == sourceId && (latest!.checkingIdentity || latest.resolve(itemId) != null)) return;
           if (AccountShortcut.isChild(itemId) && Navigator.canPop(context)) {
             Navigator.pop(context);
             return;
@@ -55,15 +66,24 @@ class AccountDestination extends ConsumerWidget {
           onNavigate(ref.read(activeSourceProvider) == null ? AppNavigationDestination.home : AppNavigationDestination.discover);
         });
       }
-      return const SizedBox.shrink();
+      return loading
+          ? const MotionScaffold(
+              body: SafeArea(
+                child: Center(child: MotionCircularProgressIndicator(semanticsLabel: '正在确认账号')),
+              ),
+            )
+          : const SizedBox.shrink();
     }
-    if (!account.signedIn || account.busy) {
+    if (!account.signedIn) {
       return MotionScaffold(
         body: SafeArea(
           child: Center(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(AppSpacing.comfortable),
-              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 460), child: const SourceAccountHeader()),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: SourceAccountHeader(destinationLabel: item.label),
+              ),
             ),
           ),
         ),
@@ -92,10 +112,10 @@ class AccountDestination extends ConsumerWidget {
         id: content.id,
         initialContent: content,
         initialSourceName: source.displayName,
-        onTextChapterRequested: callbacks.textChapter,
-        onComicChapterRequested: callbacks.comicChapter,
-        onVideoEpisodeRequested: callbacks.videoEpisode,
-        onAudioChapterRequested: callbacks.audioChapter,
+        onTextChapterRequested: onTextChapterRequested,
+        onComicChapterRequested: onComicChapterRequested,
+        onVideoEpisodeRequested: onVideoEpisodeRequested,
+        onAudioChapterRequested: onAudioChapterRequested,
         shelfState: membership.contains(pluginId: sourceId, title: content.title)
             ? SourceDetailShelfState.alreadyAdded
             : SourceDetailShelfState.canAdd,
@@ -121,7 +141,9 @@ class AccountDestination extends ConsumerWidget {
         onLoadMore: (collection) => unawaited(controller.load(collection)),
         isInBookshelf: (content) => membership.contains(pluginId: sourceId, title: content.title),
         loadingCollectionId: page.loadingId,
-        isContentLoading: page.busy && page.loadingId == null,
+        // The page provider schedules its first request after build. Keep the
+        // destination and its loading state visible until that request starts.
+        isContentLoading: (document == null && page.error == null) || (page.busy && page.loadingId == null),
         contentFailureMessage: page.error,
         contentIsEmpty: document != null && document.document.components.isEmpty,
         navigationDepth: item.profileOnly ? 1 : 0,

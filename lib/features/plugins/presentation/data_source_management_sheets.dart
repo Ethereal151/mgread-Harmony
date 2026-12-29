@@ -9,7 +9,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_focusable.dart';
 import 'source_management_tv.dart';
@@ -18,16 +18,12 @@ enum DataSourceManagementAction { checkUpdates, verify, diagnostics, help, unins
 
 enum DataSourceImportChoice { node, native, collection, onlineRepository }
 
-bool get _isNativeOnlyRuntimeBuild => const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME') && Platform.operatingSystem != 'ohos';
-
-bool get _isOhosHybridRuntimeBuild => Platform.operatingSystem == 'ohos' && const bool.fromEnvironment('MGREAD_OHOS_NATIVE_RUNTIME');
-
 bool get supportsNativeSourceImport =>
-    !_isNativeOnlyRuntimeBuild &&
+    !const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME') &&
     !const bool.fromEnvironment('MGREAD_NODE_ONLY') &&
-    (Platform.isWindows || Platform.isAndroid || _isOhosHybridRuntimeBuild);
+    (Platform.isWindows || Platform.isAndroid);
 
-bool get supportsSourceCollectionImport => !_isNativeOnlyRuntimeBuild;
+bool get supportsSourceCollectionImport => !const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME');
 
 Future<DataSourceImportChoice?> showDataSourceImportSheet(BuildContext context) => showSourceManagementSheet<DataSourceImportChoice>(
   context: context,
@@ -46,20 +42,19 @@ Future<DataSourceImportChoice?> showDataSourceImportSheet(BuildContext context) 
         ),
       ],
       const _ActionGroupLabel('本地导入'),
-      if (!_isNativeOnlyRuntimeBuild)
-        _ActionTile(
-          actionKey: const Key('data-source-add-node'),
-          icon: Icons.insert_drive_file_outlined,
-          title: '本地安装包（Node）',
-          subtitle: '.mgplugin.js 或 .mgplugin',
-          onTap: () => Navigator.pop(context, DataSourceImportChoice.node),
-        ),
-      if (supportsNativeSourceImport || _isNativeOnlyRuntimeBuild)
+      _ActionTile(
+        actionKey: const Key('data-source-add-node'),
+        icon: Icons.insert_drive_file_outlined,
+        title: const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME') ? '本地安装包（原生）' : '本地安装包（Node）',
+        subtitle: const bool.fromEnvironment('MGREAD_NATIVE_RUNTIME') ? '选择 .mgplugin 文件' : '.mgplugin.js 或 .mgplugin',
+        onTap: () => Navigator.pop(context, DataSourceImportChoice.node),
+      ),
+      if (supportsNativeSourceImport)
         _ActionTile(
           actionKey: const Key('data-source-add-native'),
           icon: Icons.developer_board_outlined,
-          title: _isOhosHybridRuntimeBuild ? 'Rust 原生数据源' : '本地安装包（原生）',
-          subtitle: _isOhosHybridRuntimeBuild ? '选择 Rust 原生 .so 或 .mgplugin 安装包' : '.mgplugin 文件',
+          title: '本地安装包（原生）',
+          subtitle: '.mgplugin 文件',
           onTap: () => Navigator.pop(context, DataSourceImportChoice.native),
         ),
       if (supportsSourceCollectionImport)
@@ -77,7 +72,6 @@ Future<DataSourceImportChoice?> showDataSourceImportSheet(BuildContext context) 
 class DataSourceManagementSheet extends StatelessWidget {
   const DataSourceManagementSheet({
     required this.canVerify,
-    required this.verificationSupported,
     required this.canDiagnose,
     this.canCheckUpdates = false,
     required this.canUninstall,
@@ -86,7 +80,6 @@ class DataSourceManagementSheet extends StatelessWidget {
   });
 
   final bool canVerify;
-  final bool verificationSupported;
   final bool canDiagnose;
   final bool canCheckUpdates;
   final bool canUninstall;
@@ -112,8 +105,8 @@ class DataSourceManagementSheet extends StatelessWidget {
           actionKey: const Key('data-source-verify-all'),
           icon: Icons.playlist_add_check_rounded,
           title: '检测数据源',
-          subtitle: verificationSupported ? '检查已启用的数据源' : '全链路检测需在电脑运行',
-          onTap: busy || !verificationSupported ? null : () => Navigator.pop(context, DataSourceManagementAction.verify),
+          subtitle: Platform.isWindows || Platform.isMacOS ? '检查已启用的数据源' : '全链路检测需在电脑运行',
+          onTap: busy || !(Platform.isWindows || Platform.isMacOS) ? null : () => Navigator.pop(context, DataSourceManagementAction.verify),
         ),
       const _ActionGroupLabel('帮助与排查'),
       if (canDiagnose)
@@ -255,7 +248,7 @@ class _ActionTile extends StatelessWidget {
           key: actionKey,
           autofocus:
               actionKey == const Key('data-source-add-online-repository') ||
-              (!supportsSourceCollectionImport && actionKey == const Key('data-source-add-native')) ||
+              (!supportsSourceCollectionImport && actionKey == const Key('data-source-add-node')) ||
               actionKey == const Key('data-source-check-updates'),
           onPressed: onTap,
           child: Row(

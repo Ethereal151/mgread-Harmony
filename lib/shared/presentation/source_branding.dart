@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/widgets/async_book_cover_loader.dart';
 
 /// Stable app-owned presentation metadata for well-known bundled sources.
@@ -44,6 +44,24 @@ abstract final class SourceBranding {
     return normalized == null || normalized.isEmpty
         ? fallbackDescription(sourceId, displayName: displayName) ?? '提供小说内容发现与阅读。'
         : normalized;
+  }
+}
+
+/// 在手机来源列表中独立展示分级，不随长名称或简介被省略。
+class SourceRatingBadge extends StatelessWidget {
+  const SourceRatingBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppThemeTokens.of(context).notification;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      decoration: BoxDecoration(color: color.withValues(alpha: .14), borderRadius: BorderRadius.circular(5)),
+      child: Text(
+        'R18',
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color, fontWeight: FontWeight.w700, height: 1.1),
+      ),
+    );
   }
 }
 

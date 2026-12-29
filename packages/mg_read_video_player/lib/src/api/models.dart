@@ -405,6 +405,7 @@ final class VideoPlaybackBackendState {
     this.volume = 100,
     this.enhancementMode = VideoEnhancementMode.off,
     this.firstFrameReady = false,
+    this.downloadBytesPerSecond,
     this.errorMessage,
     this.errorKind,
   });
@@ -442,6 +443,9 @@ final class VideoPlaybackBackendState {
   /// Latest stable backend error message.
   final String? errorMessage;
 
+  /// Direct HTTP(S) cache reads in bytes/s, unavailable for local sources.
+  final int? downloadBytesPerSecond;
+
   /// Safe category of [errorMessage], when the backend can identify one.
   final VideoPlaybackBackendErrorKind? errorKind;
 
@@ -457,6 +461,7 @@ final class VideoPlaybackBackendState {
     double? volume,
     VideoEnhancementMode? enhancementMode,
     bool? firstFrameReady,
+    int? downloadBytesPerSecond,
     String? errorMessage,
     VideoPlaybackBackendErrorKind? errorKind,
     bool clearError = false,
@@ -471,6 +476,8 @@ final class VideoPlaybackBackendState {
     volume: volume ?? this.volume,
     enhancementMode: enhancementMode ?? this.enhancementMode,
     firstFrameReady: firstFrameReady ?? this.firstFrameReady,
+    downloadBytesPerSecond:
+        downloadBytesPerSecond ?? this.downloadBytesPerSecond,
     errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
     errorKind: clearError ? null : errorKind ?? this.errorKind,
   );

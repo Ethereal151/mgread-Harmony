@@ -6,19 +6,58 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_composite_components.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_semantic_icons.dart';
 import 'package:mg_read/features/discovery/presentation/discovery_view_data.dart';
 import 'package:mg_read/features/discovery/presentation/runtime_discovery_page.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_book_cover.dart';
+import 'package:mg_read/features/discovery/presentation/widgets/discovery_form_dialog.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_content_list_item.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_landscape_content_list_item.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_landscape_cover_collection.dart';
 import 'package:mg_read/features/discovery/presentation/widgets/discovery_portrait_content_list_item.dart';
 import 'package:mg_read/shared/presentation/widgets/async_book_cover_loader.dart';
+import 'package:mg_read/shared/presentation/widgets/app_navigation_extras.dart';
+import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 
 void main() {
+  testWidgets('a narrow movie wall keeps both scores, heat and genres and opens the correct film', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const facts = [
+      PluginContentAttribute(key: 'videoFacts', label: '影片信息', value: '2026 / 美国 / 剧情 / 喜剧 / 爱情'),
+      PluginContentAttribute(key: 'doubanRating', label: '豆瓣', value: '6.6'),
+      PluginContentAttribute(key: 'imdbRating', label: 'IMDb', value: '6.3'),
+      PluginContentAttribute(key: 'heat', label: '热度', value: '1.6万'),
+      PluginContentAttribute(key: 'magnetCount', label: '磁力', value: '7'),
+    ];
+    for (final landscape in [false, true]) {
+      final items = [
+        _videoItem(orientation: landscape ? PluginCoverOrientation.landscape : PluginCoverOrientation.portrait, attributes: facts),
+      ];
+      PluginContentSummary? selected;
+      void open(PluginContentSummary item) => selected = item;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: landscape
+                ? DiscoveryLandscapeCoverGrid(items: items, onPressed: open, isInBookshelf: (_) => false)
+                : DiscoveryCoverGrid(items: items, onPressed: open, isInBookshelf: (_) => false),
+          ),
+        ),
+      );
+      await tester.pump();
+      for (final value in ['6.6', '6.3', '1.6万', '2026 / 美国 / 剧情 / 喜剧 / 爱情', '磁力 7']) {
+        expect(find.text(value), findsOneWidget);
+      }
+      await tester.tap(find.text('6.3'));
+      expect(selected, same(items.single.content));
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   test('maps the public video semantic icon to the host movie glyph', () {
     expect(discoverySemanticIcon(PluginDiscoveryIcon.video), Icons.movie_rounded);
   });
@@ -28,6 +67,91 @@ void main() {
       ..addFont(rootBundle.load('packages/novel_reader_ui/assets/fonts/MiSansVF.ttf'));
     final materialIcons = FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
     await Future.wait(<Future<void>>[miSans.load(), materialIcons.load()]);
+  });
+
+  testWidgets('会员页余额操作只提交一次，底栏不遮挡操作，窄屏放大后仍能确认退出', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.binding.setSurfaceSize(const Size(400, 704));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final sent = <String>[];
+    var refreshes = 0;
+    Widget membership({bool large = false}) => ProviderScope(
+      overrides: [
+        sourceDialogInvokeProvider.overrideWithValue((request, _) async {
+          if (request.action == PluginDialogAction.submit) sent.add(request.id);
+          return const PluginDialogReply(PluginDialogState.done, '操作完成', 0);
+        }),
+      ],
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: large ? AppTheme.dark() : AppTheme.light(color: AppThemeColor.purple),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(large ? 1.6 : 1)),
+          child: child!,
+        ),
+        home: AppNavigationExtras(
+          items: [
+            AppNavigationExtra(
+              id: 'membership',
+              label: '会员中心',
+              icon: Icons.star_outline_rounded,
+              before: AppNavigationDestination.profile,
+              selected: true,
+              onTap: () {},
+            ),
+          ],
+          child: RuntimeDiscoveryPage(
+            accountTitle: '会员中心',
+            result: _membership,
+            onDestinationRequested: (_) {},
+            onSourcePressed: () {},
+            onTabSelected: (_) {},
+            onCategorySelected: (_) {},
+            onContentPressed: (_) {},
+            onRefreshRequested: () => refreshes++,
+            onLoadMore: (_) {},
+            canNavigateBack: false,
+            onBackRequested: () {},
+            loadingCollectionId: null,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(membership());
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('查询余额')).dy, closeTo(tester.getCenter(find.text('5 分钟')).dy, 18));
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/runtime_account_membership_compact_light.png'));
+    await tester.tap(find.text('查询余额'));
+    await tester.pumpAndSettle();
+    expect(sent, ['query']);
+    expect(refreshes, 1);
+    expect(find.textContaining('不会自动购买'), findsNothing);
+    await tester.tap(find.text('查看说明'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('不会自动购买'), findsOneWidget);
+    await tester.tap(find.text('收起说明'));
+    await tester.pumpAndSettle();
+    expect(find.text('退出当前账号'), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    await tester.pumpWidget(membership(large: true));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('账号管理'), 180, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(find.text('账号管理').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('账号管理'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('退出当前账号'), 220, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(find.text('退出当前账号')).dy, lessThan(tester.getTopLeft(find.byKey(const Key('app-bottom-navigation'))).dy));
+    await tester.tap(find.text('退出当前账号'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认退出'), findsOneWidget);
+    expect(sent, ['query']);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('renders a reusable account profile on the discovery home', (tester) async {
@@ -833,33 +957,35 @@ PluginDiscoveryContentItem _item(String id, String title, int rank) => PluginDis
   recommendation: null,
 );
 
-PluginDiscoveryContentItem _videoItem({PluginCoverOrientation orientation = PluginCoverOrientation.landscape}) =>
-    PluginDiscoveryContentItem(
-      content: PluginContentSummary(
-        id: 'video:101',
-        title: '麻豆横版电影',
-        contentKind: PluginContentKind.video,
-        coverOrientation: orientation,
-        author: null,
-        url: null,
-        coverUrl: Uri.parse('https://hsck.la/upload/fixture-cover.jpg'),
-        description: null,
-        language: 'zh-CN',
-        status: PluginContentStatus.ongoing,
-        access: PluginAccessKind.unknown,
-        wordCount: null,
-        chapterCount: null,
-        publishedAt: null,
-        updatedAt: null,
-        latestChapter: null,
-        categories: const <String>[],
-        tags: const <String>[],
-        attributes: const <PluginContentAttribute>[],
-      ),
-      rank: null,
-      metric: null,
-      recommendation: null,
-    );
+PluginDiscoveryContentItem _videoItem({
+  PluginCoverOrientation orientation = PluginCoverOrientation.landscape,
+  List<PluginContentAttribute> attributes = const [],
+}) => PluginDiscoveryContentItem(
+  content: PluginContentSummary(
+    id: 'video:101',
+    title: '麻豆横版电影',
+    contentKind: PluginContentKind.video,
+    coverOrientation: orientation,
+    author: null,
+    url: null,
+    coverUrl: Uri.parse('https://hsck.la/upload/fixture-cover.jpg'),
+    description: null,
+    language: 'zh-CN',
+    status: PluginContentStatus.ongoing,
+    access: PluginAccessKind.unknown,
+    wordCount: null,
+    chapterCount: null,
+    publishedAt: null,
+    updatedAt: null,
+    latestChapter: null,
+    categories: const <String>[],
+    tags: const <String>[],
+    attributes: attributes,
+  ),
+  rank: null,
+  metric: null,
+  recommendation: null,
+);
 
 final PluginDiscoveryDocumentResult _mixedMediaResult = PluginDiscoveryDocumentResult(
   pluginId: 'mixed.source',
@@ -925,6 +1051,65 @@ final PluginDiscoveryDocumentResult _carouselResult = PluginDiscoveryDocumentRes
             ],
             continuation: null,
           ),
+        ],
+      ),
+    ],
+  ),
+);
+
+PluginDiscoveryFormDialogComponent _action(
+  String id,
+  String label, {
+  bool direct = false,
+  bool? value,
+  String? description,
+  PluginDialogFieldKind? field,
+}) => PluginDiscoveryFormDialogComponent(
+  id: id,
+  label: label,
+  title: label,
+  description: description,
+  fields: [if (field != null) PluginDialogField(id: 'input', label: '登录', kind: field, maxLength: 48)],
+  requestLabel: null,
+  submitLabel: id == 'logout' ? '确认退出' : '确认',
+  toggleValue: value,
+  direct: direct,
+);
+
+final _membership = PluginDiscoveryDocumentResult(
+  pluginId: 'example.audio',
+  sourceName: '喜马拉雅',
+  document: PluginDiscoveryDocument(
+    components: [
+      PluginDiscoveryProfileCardComponent(
+        id: 'profile',
+        name: '山谷里的风',
+        subtitle: '账号尾号 2018',
+        badge: '已登录',
+        avatarUrl: null,
+        details: const [PluginDiscoveryMetric(label: '听时余额', value: '5 分钟')],
+      ),
+      _action('query', '查询余额', direct: true),
+      PluginDiscoverySectionComponent(
+        id: 'listening',
+        title: '听时管理',
+        icon: PluginDiscoveryIcon.audio,
+        subtitle: '领取已暂停，请先在官方 App 核对余额',
+        children: [
+          _action('resume', '核对后恢复领取'),
+          _action('automatic', '自动领取听时', value: true, direct: true, description: '每 5 分钟检查，低于 2 小时尝试补至 4 小时'),
+          const PluginDiscoveryTextComponent(id: 'rights', text: '会员和已购内容按单集授权。使用听时前会请你确认，按实际收听时间和倍速结算，暂停和缓冲不计时。不会自动购买。'),
+        ],
+      ),
+      PluginDiscoverySectionComponent(
+        id: 'management',
+        title: '账号管理',
+        icon: PluginDiscoveryIcon.system,
+        subtitle: '添加账号或退出登录',
+        children: [
+          _action('phone', '用短信添加账号', field: PluginDialogFieldKind.phone),
+          _action('cookie', '用 Cookie 添加账号', field: PluginDialogFieldKind.password),
+          _action('logout', '退出当前账号'),
         ],
       ),
     ],

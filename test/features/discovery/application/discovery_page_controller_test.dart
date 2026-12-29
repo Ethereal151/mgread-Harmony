@@ -19,7 +19,7 @@ import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/features/discovery/application/discovery_page_controller.dart';
 import 'package:mg_read/features/discovery/application/discovery_page_state.dart';
 import 'package:mg_read/features/discovery/application/discovery_source_selection_store.dart';
-import 'package:mg_read/features/discovery/application/source_content_gateway.dart';
+import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
@@ -289,6 +289,33 @@ void main() {
     expect(gateway.documentRequestCount, 3);
     gateway.categoryGate!.complete();
     await refreshing;
+  });
+
+  test('换号后清掉当前页面和历史缓存，迟到的旧请求不会重新显示', () async {
+    final gateway = _TreeGateway();
+    final container = _container(gateway);
+    addTearDown(container.dispose);
+    final listener = container.listen(discoveryPageControllerProvider, (_, _) {}, fireImmediately: true);
+    addTearDown(listener.close);
+    await _waitUntil(() => _isLoaded(container));
+    final controller = container.read(discoveryPageControllerProvider.notifier);
+    await controller.openCategory('category:fantasy');
+    gateway.categoryGate = Completer<void>();
+    final old = controller.refresh();
+    final reset = controller.reloadAfterAccountChange(_TreeGateway._pluginId);
+    final waiting = container.read(discoveryPageControllerProvider);
+    expect(waiting.result, isNull);
+    expect(waiting.previousResult, isNull);
+    expect(waiting.retainedParents, isEmpty);
+    await reset;
+    gateway.categoryGate!.complete();
+    await old;
+    expect(_collection(container.read(discoveryPageControllerProvider).result!).id, 'home-books');
+    gateway.categoryGate = Completer<void>();
+    final reopen = controller.openCategory('category:fantasy');
+    expect(container.read(discoveryPageControllerProvider).result, isNull);
+    gateway.categoryGate!.complete();
+    await reopen;
   });
 
   test('supports two nested pages and returns one level at a time', () async {

@@ -2,12 +2,13 @@
 /// Native renderer preferences are stubbed; no restart or network is invoked.
 library;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mg_read/app/app_theme.dart';
-import 'package:mg_read/app/app_tv_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/profile/presentation/profile_page.dart';
 import 'package:mg_read/features/profile/presentation/profile_general_setting_page.dart';
@@ -48,31 +49,209 @@ void main() {
 
   Widget host({ValueChanged<String>? onSetting, ValueChanged<bool>? onModeChanged, double scale = 1, Widget? page}) => ProviderScope(
     overrides: [appSettingsProvider.overrideWithValue(settings)],
-    child: MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: appTvTheme(AppTheme.dark()),
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
-        child: TvModeScope(
-          enabled: true,
-          onChanged: onModeChanged ?? (_) {},
-          child: TvRemoteShortcuts(child: child!),
-        ),
-      ),
-      home:
-          page ??
-          ProfilePage(
-            appVersion: 'test',
-            onPendingSettingRequested: onSetting,
-            onVideoDownloadsRequested: () => onSetting?.call('downloads'),
-            onEditRequested: () => onSetting?.call('edit'),
+    child: Builder(
+      builder: (context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: appTvTheme(AppTheme.dark(), viewport: MediaQuery.sizeOf(context)),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+          child: TvModeScope(
+            enabled: true,
+            onChanged: onModeChanged ?? (_) {},
+            child: TvRemoteShortcuts(child: child!),
           ),
+        ),
+        home:
+            page ??
+            ProfilePage(
+              appVersion: 'test',
+              onPendingSettingRequested: onSetting,
+              onVideoDownloadsRequested: () => onSetting?.call('downloads'),
+              onEditRequested: () => onSetting?.call('edit'),
+            ),
+      ),
     ),
   );
 
+  for (final (size, dpr, scale, twoColumns) in const [
+    (Size(640, 360), 2.0, 1.0, false),
+    (Size(840, 390), 3.0, 1.0, true),
+    (Size(900, 420), 2.0, 1.0, true),
+    (Size(1024, 768), 2.0, 1.0, true),
+    (Size(1280, 720), 1.0, 1.0, true),
+    (Size(640, 360), 2.0, 1.6, false),
+    (Size(840, 390), 3.0, 2.0, false),
+    (Size(1024, 768), 2.0, 1.6, false),
+  ]) {
+    testWidgets('TV adaptive settings at $size DPR $dpr scale $scale keep controls reachable', (tester) async {
+      tester.view.devicePixelRatio = dpr;
+      tester.view.physicalSize = size * dpr;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(host(scale: scale));
+      await tester.pumpAndSettle();
+
+      final category = find.byKey(const Key('tv-settings-section-2'));
+      final reading = find.byKey(const Key('tv-setting-novel-settings'));
+      final audio = find.byKey(const Key('tv-setting-audio-settings'));
+      for (final target in [category, reading, audio]) {
+        expect(tester.getSize(target).height, greaterThanOrEqualTo(44));
+      }
+      expect(tester.getTopLeft(reading).dy == tester.getTopLeft(audio).dy, twoColumns);
+      if (scale == 1 && size.height <= 420) {
+        expect(tester.getSize(category).width, lessThanOrEqualTo(132));
+        expect(find.byKey(const Key('tv-settings-section-5')).hitTestable(), findsOneWidget);
+      }
+      if (size == const Size(1280, 720)) {
+        expect(tester.getSize(category).height, greaterThanOrEqualTo(52));
+        expect(tester.getSize(reading).width, greaterThanOrEqualTo(450));
+      }
+      await tester.tap(category, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      final source = find.byKey(const Key('tv-setting-source-management'));
+      final update = find.byKey(const Key('source-auto-update-check'));
+      expect(tester.getTopLeft(source).dy == tester.getTopLeft(update).dy, twoColumns);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(_focus(tester, 'tv-setting-source-management').hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      final next = twoColumns ? 'tv-setting-downloads-cache' : 'source-auto-update-check';
+      expect(_focus(tester, next).hasFocus, isTrue);
+      expect(find.byKey(Key(next)).hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('TV page and boundary keys keep focus in the active settings pane', (tester) async {
+    tester.view.physicalSize = const Size(640, 360) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+    final opened = <String>[];
+    await tester.pumpWidget(host(onSetting: opened.add, onModeChanged: (_) => opened.add('mode')));
+    await tester.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    final first = _focus(tester, 'tv-settings-section-0');
+    first.requestFocus();
+    await tester.pumpAndSettle();
+    await press(LogicalKeyboardKey.pageDown);
+    expect(first.hasFocus, isFalse);
+    await press(LogicalKeyboardKey.end);
+    expect(_focus(tester, 'tv-settings-exit-mode').hasFocus, isTrue);
+    expect(find.byKey(const Key('tv-settings-exit-mode')).hitTestable(), findsOneWidget);
+    await press(LogicalKeyboardKey.home);
+    expect(first.hasFocus, isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
+    final novel = _focus(tester, 'tv-setting-novel-settings');
+    expect(novel.hasFocus, isTrue);
+    await press(LogicalKeyboardKey.end);
+    expect(novel.hasFocus, isFalse);
+    await press(LogicalKeyboardKey.home);
+    expect(novel.hasFocus, isTrue);
+    expect(opened, isEmpty);
+  });
+
+  testWidgets('TV appearance opens Display first and restores both panel and rail focus at 640x360 DPR 2', (tester) async {
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      host(
+        onSetting: (id) {
+          final navigator = Navigator.of(tester.element(find.byType(TvProfilePage)));
+          navigator.push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => ProfileGeneralSettingPage(settingId: id, onBackRequested: navigator.pop),
+            ),
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    _focus(tester, 'tv-settings-section-0').requestFocus();
+    await tester.pumpAndSettle();
+    await press(LogicalKeyboardKey.arrowDown);
+    final appearance = _focus(tester, 'tv-settings-section-1');
+    expect(appearance.hasFocus, isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
+    final display = _focus(tester, 'tv-setting-display-settings');
+    expect(display.hasFocus, isTrue);
+    expect(find.byKey(const Key('tv-setting-display-settings')).hitTestable(), findsOneWidget);
+    await press(LogicalKeyboardKey.select);
+    expect(find.byKey(const Key('profile-general-setting-display-settings')), findsOneWidget);
+    expect(find.byKey(const Key('profile-tv-mode')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, same(display));
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(appearance.hasFocus, isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(display.hasFocus, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV remote confirms the same setting after a mouse click and tablet rotation', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+    final opened = <String>[];
+    await tester.pumpWidget(host(onSetting: opened.add));
+    await tester.pumpAndSettle();
+    final audio = find.byKey(const Key('tv-setting-audio-settings'));
+    final novel = find.byKey(const Key('tv-setting-novel-settings'));
+    expect(tester.getTopLeft(audio).dy, tester.getTopLeft(novel).dy);
+    await tester.tap(audio, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(opened, ['audio-settings']);
+    tester.view.physicalSize = const Size(720, 1280) * tester.view.devicePixelRatio;
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(audio).dy, greaterThan(tester.getTopLeft(novel).dy));
+    expect(_focus(tester, 'tv-setting-audio-settings').hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(opened, ['audio-settings', 'audio-settings']);
+  });
+
+  testWidgets('wide TV settings accept mouse clicks and keep vertical focus in the same column', (tester) async {
+    tester.view.physicalSize = const Size(1920, 1080) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+    final opened = <String>[];
+    await tester.pumpWidget(host(onSetting: opened.add));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('tv-settings-section-2')), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    final source = find.byKey(const Key('tv-setting-source-management'));
+    final update = find.byKey(const Key('source-auto-update-check'));
+    expect(tester.getTopLeft(source).dy, tester.getTopLeft(update).dy);
+    expect(tester.getTopRight(source).dx, lessThan(tester.getTopLeft(update).dx));
+    final before = settings.get(AppSettingKeys.sourceAutoUpdateCheckEnabled);
+    _focus(tester, 'source-auto-update-check').requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(_focus(tester, 'tv-setting-import-export').hasFocus, isTrue);
+    expect(settings.get(AppSettingKeys.sourceAutoUpdateCheckEnabled), before);
+    await tester.tap(source, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(opened, ['source-management']);
+    tester.view.physicalSize = const Size(2560, 1440) * tester.view.devicePixelRatio;
+    await tester.pumpAndSettle();
+    expect(_focus(tester, 'tv-setting-source-management').hasFocus, isTrue);
+    expect(tester.getTopLeft(find.byKey(const Key('tv-setting-downloads-cache'))).dy, tester.getTopLeft(source).dy);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('returning from a child page restores the exact setting action', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(1280, 720) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(
       host(
         onSetting: (_) {
@@ -98,8 +277,8 @@ void main() {
   });
 
   testWidgets('TV video choices save by remote and keep focus through the save', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(1280, 720) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(host());
     await tester.pumpAndSettle();
     expect(find.byType(TvProfilePage), findsOneWidget);
@@ -116,8 +295,8 @@ void main() {
   });
 
   testWidgets('category rail keeps focus and outgoing panels cannot capture right', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(1280, 720) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     String? opened;
     await tester.pumpWidget(host(onSetting: (id) => opened = id));
     await tester.pumpAndSettle();
@@ -139,8 +318,8 @@ void main() {
   });
 
   testWidgets('every TV category exposes a direct remote mode exit', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(1280, 720) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     var exitCount = 0;
     await tester.pumpWidget(
       host(
@@ -165,8 +344,8 @@ void main() {
   });
 
   testWidgets('TV exposes the same settings and platform tools without intermediate category routes', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(1280, 720) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     final opened = <String>[];
     await tester.pumpWidget(host(onSetting: opened.add));
     await tester.pumpAndSettle();
@@ -199,8 +378,8 @@ void main() {
   });
 
   testWidgets('direction keys reach both reading shortcuts and the video choices from the top tab', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(1280, 720) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(host());
     await tester.pumpAndSettle();
     _focus(tester, 'app-nav-profile').requestFocus();
@@ -224,8 +403,8 @@ void main() {
 
   for (final scale in [1.0, 1.6]) {
     testWidgets('short screen scrolls through categories to reach the mode switch at $scale', (tester) async {
-      await tester.binding.setSurfaceSize(const Size(640, 360));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.physicalSize = const Size(640, 360) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
       bool? nextMode;
       await tester.pumpWidget(host(scale: scale, onModeChanged: (enabled) => nextMode = enabled));
       await tester.pumpAndSettle();
@@ -275,8 +454,8 @@ void main() {
   }
 
   testWidgets('large-text remote changes reading, audio, appearance and shelf preferences in place', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(640, 360));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(640, 360) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
 
     Future<void> open(String id) async {
       await tester.pumpWidget(
@@ -331,8 +510,8 @@ void main() {
   });
 
   testWidgets('remote can change proxy fields and open support actions at 640 by 360', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(640, 360));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(640, 360) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(host(scale: 1.6, page: NetworkProxySettingsPage(onBackRequested: () {})));
     await tester.pumpAndSettle();
     for (final key in ['network-proxy-protocol-socks5', 'network-proxy-audio']) {
@@ -385,6 +564,12 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pumpAndSettle();
     expect(body.position.pixels, lessThan(body.position.viewportDimension));
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.pumpAndSettle();
+    expect(body.position.pixels, body.position.maxScrollExtent);
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    await tester.pumpAndSettle();
+    expect(body.position.pixels, body.position.minScrollExtent);
     await tester.pumpWidget(
       host(
         scale: 1.6,
@@ -397,8 +582,8 @@ void main() {
   });
 
   testWidgets('every TV settings category fits a short display with large text', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(640, 360));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(640, 360) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(host(scale: 1.6));
     await tester.pumpAndSettle();
     for (var i = 0; i < 6; i++) {

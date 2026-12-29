@@ -2,6 +2,7 @@
 /// In-memory stores isolate host IO; optional captures render production pages.
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -11,7 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:mg_read/app/app_theme.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/lan_sync/application/device_identity_store.dart';
 import 'package:mg_read/features/lan_sync/application/device_sync_controller.dart';
 import 'package:mg_read/features/lan_sync/application/paired_device_repository.dart';
@@ -24,6 +25,8 @@ import 'package:mg_read/features/tv_companion/presentation/companion_remote_shor
 import 'package:mg_read/features/profile/presentation/profile_page.dart';
 import 'package:mg_read/features/tv_companion/presentation/companion_receiver_view.dart';
 import 'package:mg_read/features/tv_companion/presentation/companion_widgets.dart';
+import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/tv_focus_region.dart';
 
 import '../../../support/visual_evidence.dart';
 import '../application/companion_controller_testkit.dart';
@@ -280,6 +283,79 @@ void main() {
     await tester.pumpWidget(view(busy: false, error: '需要本地网络权限。'));
     expect(find.text('需要本地网络权限。'), findsOneWidget);
     expect(tester.widget<IconButton>(find.byKey(const Key('companion-refresh'))).onPressed, isNotNull);
+  });
+
+  testWidgets('TV sync keeps focus across the child action and ignores repeated OK while it is open', (tester) async {
+    final done = Completer<void>();
+    var calls = 0;
+    await _mount(
+      tester,
+      size: const Size(960, 540),
+      home: TvModeScope(enabled: true, onChanged: (_) {}, child: const CompanionPage()),
+      onSync: () {
+        calls++;
+        return done.future;
+      },
+    );
+    final sync = find.byKey(const Key('companion-sync'));
+    await tester.ensureVisible(sync);
+    await tester.pumpAndSettle();
+    await tester.tap(sync);
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    final focus = Focus.of(tester.element(find.text('设备同步与来源传输')));
+    expect(focus.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    expect(calls, 1);
+    done.complete();
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV receiver tools keep the remote target from a short screen to a wide window', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(640, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final actions = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: TvModeScope(
+          enabled: true,
+          onChanged: (_) {},
+          child: TvFocusRegion(
+            child: Scaffold(
+              body: CompanionReceiverView(
+                enabled: true,
+                label: '客厅电视',
+                addresses: const ['192.168.1.20:43521'],
+                controllers: const [],
+                tools: CompanionTools(onHistory: () => actions.add('history'), onSync: () => actions.add('sync')),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Focus.of(tester.element(find.text('192.168.1.20:43521'))).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(find.text('观看记录').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(find.text('设备同步与来源传输').hitTestable(), findsOneWidget);
+    final syncFocus = FocusManager.instance.primaryFocus;
+    await tester.binding.setSurfaceSize(const Size(1024, 768));
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, same(syncFocus));
+    expect(find.text('设备同步与来源传输').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(actions, ['history', 'sync']);
   });
 
   testWidgets('receiver exposes its transient LAN address for manual connection', (tester) async {

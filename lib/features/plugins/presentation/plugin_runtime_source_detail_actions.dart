@@ -52,7 +52,6 @@ class _DetailActions extends StatelessWidget {
     required this.busy,
     required this.enabledControl,
     required this.isDesktop,
-    required this.verificationSupported,
     required this.isDevelopment,
     required this.isWindows,
     required this.opensArchive,
@@ -69,7 +68,6 @@ class _DetailActions extends StatelessWidget {
   final bool busy;
   final Widget enabledControl;
   final bool isDesktop;
-  final bool verificationSupported;
   final bool isDevelopment;
   final bool isWindows;
   final bool opensArchive;
@@ -91,7 +89,7 @@ class _DetailActions extends StatelessWidget {
           enabledControl,
           const SizedBox(height: 12),
           _tvAction('verify', Icons.fact_check_outlined, '检测数据源', canVerify ? onVerify : null),
-          if (!verificationSupported) const Padding(padding: EdgeInsets.all(12), child: Text('全链路检测需在电脑运行')),
+          if (!isDesktop) const Padding(padding: EdgeInsets.all(12), child: Text('全链路检测需在电脑运行')),
           if (isDevelopment && isWindows)
             _tvAction('package', Icons.inventory_2_outlined, packaging ? '正在打包…' : '打包数据源', busy ? null : onPackage),
           if (isDesktop)
@@ -124,7 +122,7 @@ class _DetailActions extends StatelessWidget {
             Text('数据源操作', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: AppSpacing.regular),
             _VerifySourceButton(onPressed: canVerify ? onVerify : null),
-            if (!verificationSupported)
+            if (!isDesktop)
               const Padding(
                 padding: EdgeInsets.only(top: AppSpacing.unit),
                 child: Text('全链路检测需在电脑运行。请返回数据源工具使用运行诊断，或通过搜索验证该源。'),
