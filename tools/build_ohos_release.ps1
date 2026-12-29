@@ -10,10 +10,15 @@ param(
   [string]$BuildMode = 'release',
   [ValidateSet('arm64', 'x64')]
   [string]$Architecture = 'arm64',
+  [ValidateSet('hap', 'app')]
+  [string]$PackageType = 'hap',
   [switch]$NoCodesign
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PackageType -eq 'app' -and $NoCodesign) {
+  throw 'App Pack output requires signing. Use HAP output for --no-codesign.'
+}
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'ohos-build-contract.ps1')
 $variant = Get-MgReadOhosVariant -BuildMode $BuildMode -Architecture $Architecture
@@ -91,6 +96,7 @@ if (Test-Path -LiteralPath $packagesRoot -PathType Container) {
   $packageBuildProfileFiles = @(
     Get-ChildItem -LiteralPath $packagesRoot -Recurse -File -Filter 'build-profile.json5' |
       Where-Object {
+  $packageMetadataFiles = @(Get-MgReadOhosMutableFiles -ProjectRoot $projectRoot -Files $packageMetadataFiles)
         (Get-Content -LiteralPath $_.FullName -Raw) -match '"abiFilters"'
       }
   )
@@ -619,6 +625,7 @@ try {
       throw "OHOS Node Runtime staging failed with exit code $LASTEXITCODE"
     }
   } finally {
+$frozenLockSnapshots = @(Get-MgReadOhosFrozenLockSnapshots -ProjectRoot $projectRoot)
     Pop-Location
     $env:Path = $runtimeStagePath
   }
@@ -838,3 +845,31 @@ try {
   }
   Write-Host "OHOS build contract retained for variant $($variant.Id); locks and manifests remain selected."
 }
+  if ($PackageType -eq 'app') {
+    $devEcoRootForApp = Split-Path -Parent (Split-Path -Parent $toolchain.Harmony.SdkRoot)
+    $hvigor = Join-Path $devEcoRootForApp 'tools/hvigor/bin/hvigorw.bat'
+    if (-not (Test-Path -LiteralPath $hvigor -PathType Leaf)) { throw "Pinned Hvigor is missing: $hvigor" }
+    $dartDefines = @(
+      "MGREAD_OHOS_ARCH=$Architecture"
+      'MGREAD_OHOS_NATIVE_RUNTIME=true'
+    ) | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_)) }
+    $definesArgument = 'DART_DEFINES=' + ($dartDefines -join ',')
+    $generatedApp = Join-Path $projectRoot 'ohos/build/outputs/default/ohos-default-signed.app'
+    if (Test-Path -LiteralPath $generatedApp) {
+      Remove-Item -LiteralPath $generatedApp -Force
+    }
+    Push-Location (Join-Path $projectRoot 'ohos')
+    try {
+      & $hvigor assembleApp -p product=default -p "buildMode=$BuildMode" --no-daemon `
+        -p 'FLUTTER_TARGET=lib\main.dart' -p "TARGET_PLATFORM=$targetPlatform" -p $definesArgument
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $generatedApp -PathType Leaf)) {
+        throw "OHOS $($variant.Id) signed App Pack build failed."
+      }
+    } finally {
+      Pop-Location
+    }
+    $variantApp = Join-Path $variantOutputRoot 'ohos-default-signed.app'
+    Copy-Item -LiteralPath $generatedApp -Destination $variantApp -Force
+    Write-Host "OHOS $($variant.Id) App Pack: $variantApp"
+  }
+  Restore-MgReadOhosFrozenLockSnapshots -Snapshots $frozenLockSnapshots

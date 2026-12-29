@@ -86,9 +86,8 @@ function Get-MgReadOhosDirectHvigorSelection {
     [string]$Architecture
   )
 
-  # DevEco's configuration loader can see an entry native-library *exclude*
-  # filter instead of the native module's ABI. The module ABI is authoritative
-  # for CMake, including when an IDE process inherited a previous variant.
+  # Prefer the current invocation's explicit target over inherited IDE state.
+  # The module ABI is the fallback when Hvigor does not pass a target.
   $profilePath = Join-Path $ProjectRoot 'packages\mgread_plugin_runtime\ohos\build-profile.json5'
   $profile = Get-Content -LiteralPath $profilePath -Raw
   $filters = [regex]::Match($profile, '"abiFilters"\s*:\s*\[(?<values>[^\]]*)\]')
@@ -114,6 +113,11 @@ function Get-MgReadOhosDirectHvigorSelection {
     if (-not $process) { break }
     if ($process.CommandLine -match '(?i)\bbuildMode\s*=\s*(debug|release)\b') {
       $BuildMode = $Matches[1].ToLowerInvariant()
+    } elseif ($depth -gt 0 -and $process.CommandLine -match '(?i)--buildMode\s+(debug|release)\b') {
+      $BuildMode = $Matches[1].ToLowerInvariant()
+    }
+    if ($process.CommandLine -match '(?i)\bTARGET_PLATFORM\s*=\s*ohos-(arm64|x64)\b') {
+      $Architecture = $Matches[1].ToLowerInvariant()
       break
     }
     $processId = $process.ParentProcessId
@@ -328,6 +332,148 @@ function Assert-MgReadExactNpm {
   }
 }
 
+function Get-MgReadOhosMutableFiles {
+  param(
+    [Parameter(Mandatory = $true)][string]$ProjectRoot,
+    [Parameter(Mandatory = $true)][AllowEmptyCollection()][System.IO.FileInfo[]]$Files
+  )
+  $freezePath = Join-Path $ProjectRoot 'docs/development/reading-mainline-freeze.json'
+  $frozen = @{}
+  if (Test-Path -LiteralPath $freezePath) {
+    $baseline = Get-Content -LiteralPath $freezePath -Raw | ConvertFrom-Json
+    foreach ($property in $baseline.files.PSObject.Properties) {
+      $frozen[$property.Name] = $true
+    }
+  }
+  foreach ($file in $Files) {
+    $relative = $file.FullName.Substring($ProjectRoot.Length + 1).Replace('\', '/')
+    if (-not $frozen.ContainsKey($relative)) { $file }
+  }
+}
+
+function Get-MgReadOhosFrozenLockSnapshots {
+  param([Parameter(Mandatory = $true)][string]$ProjectRoot)
+  $baselinePath = Join-Path $ProjectRoot 'docs/development/reading-mainline-freeze.json'
+  if (-not (Test-Path -LiteralPath $baselinePath)) { return }
+  $baseline = Get-Content -LiteralPath $baselinePath -Raw | ConvertFrom-Json
+  foreach ($property in $baseline.files.PSObject.Properties) {
+    if ($property.Name -notmatch '/oh-package-lock\.json5$') { continue }
+    $path = Join-Path $ProjectRoot $property.Name
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+      @{ Path = $path; Bytes = [IO.File]::ReadAllBytes($path) }
+    }
+  }
+}
+
+function Restore-MgReadOhosFrozenLockSnapshots {
+  param([AllowEmptyCollection()][object[]]$Snapshots)
+  foreach ($snapshot in $Snapshots) {
+    $current = [IO.File]::ReadAllBytes($snapshot.Path)
+    if ([Convert]::ToBase64String($current) -cne [Convert]::ToBase64String($snapshot.Bytes)) {
+      [IO.File]::WriteAllBytes($snapshot.Path, $snapshot.Bytes)
+    }
+  }
+}
+
+function Set-MgReadOhosDirectVariantLocks {
+  param(
+    [Parameter(Mandatory = $true)][string]$ProjectRoot,
+    [Parameter(Mandatory = $true)][hashtable]$Toolchain,
+    [Parameter(Mandatory = $true)][hashtable]$Variant
+  )
+
+  $engineDirectory = Join-Path $Toolchain.Flutter.Root "bin/cache/artifacts/engine/$($Variant.EngineDirectory)"
+  $embedding = Join-Path $engineDirectory $Variant.EmbeddingHar
+  $native = Join-Path $engineDirectory $Variant.NativeHar
+  $rootManifest = Join-Path $ProjectRoot 'ohos/oh-package.json5'
+  $entryManifest = Join-Path $ProjectRoot 'ohos/entry/oh-package.json5'
+  $entryProfile = Join-Path $ProjectRoot 'ohos/entry/build-profile.json5'
+  $changed = $false
+  function Write-VariantFile([string]$Path, [string]$Content) {
+    if ((Get-Content -LiteralPath $Path -Raw) -cne $Content) {
+      [IO.File]::WriteAllText($Path, $Content, [Text.UTF8Encoding]::new($false))
+      Set-Variable -Name changed -Value $true -Scope 1
+    }
+  }
+
+  $config = Get-Content -LiteralPath $rootManifest -Raw | ConvertFrom-Json
+  $overrides = $config.overrides
+  $nativeName = $Variant.NativePackage
+  $desiredEmbedding = "file:$embedding"
+  $desiredNative = "file:$native"
+  $otherNative = if ($Variant.Architecture -eq 'arm64') { 'flutter_native_x86_64' } else { 'flutter_native_arm64_v8a' }
+  if ($overrides.'@ohos/flutter_ohos' -ne $desiredEmbedding -or
+      $overrides.$nativeName -ne $desiredNative -or $null -ne $overrides.$otherNative) {
+    $overrides.PSObject.Properties.Remove($otherNative)
+    $overrides | Add-Member -NotePropertyName '@ohos/flutter_ohos' -NotePropertyValue $desiredEmbedding -Force
+    $overrides | Add-Member -NotePropertyName $nativeName -NotePropertyValue $desiredNative -Force
+    Write-VariantFile $rootManifest (($config | ConvertTo-Json -Depth 20) + "`n")
+  }
+  $entry = Get-Content -LiteralPath $entryManifest -Raw
+  $entry = $entry -replace 'flutter_native_(?:arm64_v8a|x86_64)', $nativeName
+  Write-VariantFile $entryManifest $entry
+  $profile = Get-Content -LiteralPath $entryProfile -Raw
+  $excludedAbi = if ($Variant.Architecture -eq 'arm64') { 'x86_64' } else { 'arm64-v8a' }
+  $profile = $profile -replace '\*\*/(?:x86_64|arm64-v8a)/\*\.so', "**/$excludedAbi/*.so"
+  Write-VariantFile $entryProfile $profile
+
+  $lockFiles = @(Get-MgReadOhosMutableFiles -ProjectRoot $ProjectRoot -Files @(
+    Get-Item -LiteralPath (Join-Path $ProjectRoot 'ohos/oh-package-lock.json5'),
+      (Join-Path $ProjectRoot 'ohos/entry/oh-package-lock.json5')
+    Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'packages') -Recurse -File -Filter 'oh-package-lock.json5'
+  ))
+  $flutterLeaf = Split-Path -Leaf $Toolchain.Flutter.Root
+  foreach ($file in $lockFiles) {
+    $source = Get-Content -LiteralPath $file.FullName -Raw
+    if ($source -notmatch 'flutter_embedding_(?:debug|profile|release)\.har|(?:arm64_v8a|x86_64)_(?:debug|profile|release)\.har') {
+      continue
+    }
+    $updated = $source -replace 'flutter_native_(?:arm64_v8a|x86_64)', $nativeName
+    $updated = $updated -replace 'f(?:-ohos-3449)?(?=/bin|/packages)', $flutterLeaf
+    $updated = $updated -replace 'ohos-(?:arm64|x64)(?:-profile|-release)?', $Variant.EngineDirectory
+    $updated = $updated -replace 'flutter_embedding_(?:debug|profile|release)\.har', $Variant.EmbeddingHar
+    $updated = $updated -replace '(?:arm64_v8a|x86_64)_(?:debug|profile|release)\.har', $Variant.NativeHar
+    Write-VariantFile $file.FullName $updated
+  }
+
+  $packages = Join-Path $ProjectRoot 'packages'
+  Set-MgReadOhosNativeBuildProfileArchitecture -ProfileFiles @(
+    Get-ChildItem -LiteralPath $packages -Recurse -File -Filter 'build-profile.json5' |
+      Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match '"abiFilters"' }
+  ) -Architecture $Variant.Architecture *> $null
+  Set-MgReadOhosBuildModeMetadata -PackagesRoot $packages -BuildMode $Variant.BuildMode *> $null
+  $variantRoot = Get-MgReadOhosVariantRoot $ProjectRoot $Variant
+  $installMarker = Join-Path $variantRoot 'direct-lock-install.sha256'
+  $entryLock = Join-Path $ProjectRoot 'ohos/entry/oh-package-lock.json5'
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  try {
+    $lockHash = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($entryLock))).Replace('-', '')
+  } finally {
+    $sha256.Dispose()
+  }
+  $previousHash = if (Test-Path -LiteralPath $installMarker) { (Get-Content -LiteralPath $installMarker -Raw).Trim() } else { '' }
+  $selectedModule = Join-Path $ProjectRoot "ohos/entry/oh_modules/$nativeName"
+  if ($changed -or $previousHash -ne $lockHash -or -not (Test-Path -LiteralPath $selectedModule)) {
+    $devEcoRoot = Split-Path -Parent (Split-Path -Parent $Toolchain.Harmony.SdkRoot)
+    $ohpm = Join-Path $devEcoRoot 'tools/ohpm/bin/ohpm.bat'
+    if (-not (Test-Path -LiteralPath $ohpm -PathType Leaf)) { throw "Pinned ohpm is missing: $ohpm" }
+    New-Item -ItemType Directory -Force -Path $variantRoot | Out-Null
+    if (Test-Path -LiteralPath $installMarker) { Remove-Item -LiteralPath $installMarker -Force }
+    $cache = Join-Path $variantRoot 'ohpm-cache'
+    $previousPath = $env:Path
+    $env:Path = "$($Toolchain.BuildNode.Root);$env:Path"
+    Push-Location (Join-Path $ProjectRoot 'ohos')
+    try {
+      $output = & $ohpm install --all --no-save --lockfile_stable_order --cache $cache --enable_cross_process_lock 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "OHOS $($Variant.Id) dependency installation failed: $output" }
+      [IO.File]::WriteAllText($installMarker, $lockHash)
+    } finally {
+      Pop-Location
+      $env:Path = $previousPath
+    }
+  }
+}
+
 function Assert-MgReadOhosToolchain {
   param(
     [Parameter(Mandatory = $true)][hashtable]$Toolchain,
@@ -373,6 +519,9 @@ Pinned Flutter toolchain mismatch.
     }
   }
   Assert-MgReadOhosNodeInputs -Toolchain $Toolchain -Variant $Variant -ProjectRoot $ProjectRoot | Out-Null
+  if ($MyInvocation.ScriptName -and (Split-Path -Leaf $MyInvocation.ScriptName) -eq 'prepare_ohos_hvigor_environment.ps1') {
+    Set-MgReadOhosDirectVariantLocks -ProjectRoot $ProjectRoot -Toolchain $Toolchain -Variant $Variant
+  }
 }
 
 function Set-MgReadOhosBuildEnvironment {
@@ -441,9 +590,9 @@ function Set-MgReadOhosBuildModeMetadata {
     [Parameter(Mandatory = $true)][ValidateSet('debug', 'release')][string]$BuildMode
   )
 
-  $buildModeFiles = @(
+  $buildModeFiles = @(Get-MgReadOhosMutableFiles -ProjectRoot (Split-Path -Parent $PackagesRoot) -Files @(
     Get-ChildItem -LiteralPath $PackagesRoot -Recurse -File -Filter 'BuildProfile.ets' -ErrorAction SilentlyContinue
-  )
+  ))
   $debugLiteral = if ($BuildMode -eq 'debug') { 'true' } else { 'false' }
   foreach ($modeFile in $buildModeFiles) {
     $source = Get-Content -LiteralPath $modeFile.FullName -Raw
