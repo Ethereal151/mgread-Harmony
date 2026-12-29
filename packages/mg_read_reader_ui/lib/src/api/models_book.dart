@@ -211,16 +211,67 @@ class ChapterCatalogPage {
 }
 
 @immutable
-/// A stable plain-text paragraph used as a semantic position anchor.
+/// An optional illustration supplied by the host for a paragraph position.
+@immutable
+class TextReaderIllustration {
+  const TextReaderIllustration({
+    required this.image,
+    required this.aspectRatio,
+    this.widthFraction = 1,
+    this.description,
+  });
+
+  final ImageProvider image;
+  final double aspectRatio;
+  final double widthFraction;
+  final String? description;
+
+  /// Fits the image within the available area without cropping.
+  double heightFor(double width, double maxHeight) =>
+      (width * widthFraction / aspectRatio).clamp(0.0, maxHeight).toDouble();
+}
+
+/// A stable paragraph used as a semantic position anchor.
 class TextParagraph {
   /// Creates one stable plain-text paragraph.
-  const TextParagraph({required this.id, required this.text});
+  const TextParagraph({
+    required this.id,
+    required this.text,
+    this.illustration,
+    this.links = const [],
+  });
 
   /// Stable paragraph identifier within its chapter.
   final String id;
 
   /// Plain text measured and displayed by the reader.
   final String text;
+
+  /// When present, this position displays an illustration.
+  final TextReaderIllustration? illustration;
+  final List<TextReaderLink> links;
+}
+
+/// A UTF-16 range in a paragraph, with a host-owned link target.
+@immutable
+class TextReaderLink {
+  const TextReaderLink(this.start, this.end, this.href);
+  final int start, end;
+  final String href;
+
+  static List<TextReaderLink> slice(
+    List<TextReaderLink> links,
+    int start,
+    int end,
+  ) => [
+    for (final link in links)
+      if (link.start < end && link.end > start)
+        TextReaderLink(
+          (link.start - start).clamp(0, end - start),
+          (link.end - start).clamp(0, end - start),
+          link.href,
+        ),
+  ];
 }
 
 @immutable

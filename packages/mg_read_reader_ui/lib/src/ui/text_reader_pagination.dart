@@ -159,6 +159,12 @@ extension _TextReaderPagination on _TextReaderViewState {
             ? TextParagraph(
                 id: paragraph.id,
                 text: paragraph.text.substring(anchorOffset),
+                illustration: paragraph.illustration,
+                links: TextReaderLink.slice(
+                  paragraph.links,
+                  anchorOffset,
+                  paragraph.text.length,
+                ),
               )
             : paragraph,
       );

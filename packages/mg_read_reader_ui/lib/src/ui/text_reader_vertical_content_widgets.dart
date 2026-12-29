@@ -1,7 +1,48 @@
 part of 'text_reader_view.dart';
 
+Widget _readerIllustration(
+  TextReaderIllustration illustration,
+  double height,
+) => SizedBox(
+  height: height,
+  child: Image(
+    image: illustration.image,
+    fit: BoxFit.contain,
+    semanticLabel: illustration.description,
+    errorBuilder: (context, error, stack) =>
+        const Center(child: Icon(Icons.broken_image_outlined)),
+  ),
+);
+
 /// 组合纵向滚动正文、评论占位和下一章入口。
 extension _TextReaderVerticalContentWidgets on _TextReaderViewState {
+  Future<void> _openTextLink(String chapterId, String href) async {
+    final source = widget.dataSource;
+    if (source is! TextReaderLinkDataSource) return;
+    try {
+      final target = await (source as TextReaderLinkDataSource).openTextLink(
+        widget.bookId,
+        chapterId,
+        href,
+      );
+      if (!mounted || target == null) return;
+      await _chapterInfoAtIndex(target.chapterIndex);
+      if (!mounted) return;
+      await _openChapter(
+        target.chapterId,
+        restoreProgress: target,
+        dismissControls: true,
+        showLoadingOverlay: true,
+      );
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text(ReaderStrings.chapterUrlOpenFailed)),
+        );
+      }
+    }
+  }
+
   Widget _buildVerticalReader() {
     final List<TextParagraph> paragraphs = _content!.paragraphs;
     final bool showChapterComments =
@@ -75,6 +116,21 @@ extension _TextReaderVerticalContentWidgets on _TextReaderViewState {
                   }
                   if (index <= paragraphs.length) {
                     final TextParagraph paragraph = paragraphs[index - 1];
+                    if (paragraph.illustration case final illustration?) {
+                      return Padding(
+                        key: _paragraphKey(paragraph.id),
+                        padding: EdgeInsets.only(
+                          bottom: _preferences.paragraphSpacing,
+                        ),
+                        child: _readerIllustration(
+                          illustration,
+                          illustration.heightFor(
+                            contentWidth,
+                            contentWidth * 2,
+                          ),
+                        ),
+                      );
+                    }
                     final ReaderCommentTarget target =
                         ReaderCommentTarget.paragraph(
                           widget.bookId,
@@ -91,6 +147,10 @@ extension _TextReaderVerticalContentWidgets on _TextReaderViewState {
                           ),
                           child: ReaderBodyText(
                             text: paragraph.text,
+                            links: paragraph.links,
+                            onLink: (href) => unawaited(
+                              _openTextLink(_content!.chapterId, href),
+                            ),
                             style: _bodyTextStyle,
                             firstLineIndent: _preferences.firstLineIndent,
                             textScaler: _textScaler,

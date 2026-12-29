@@ -39,6 +39,16 @@ abstract interface class TextReaderDataSource {
   );
 }
 
+/// Optional host capability for opening links in chapter text.
+abstract interface class TextReaderLinkDataSource {
+  /// Opens an external link or resolves an internal link to a reading position.
+  Future<ReaderProgress?> openTextLink(
+    String bookId,
+    String chapterId,
+    String href,
+  );
+}
+
 /// Ordered from most urgent to least urgent.
 enum ReaderChapterPriority { foreground, adjacent, prefetch }
 

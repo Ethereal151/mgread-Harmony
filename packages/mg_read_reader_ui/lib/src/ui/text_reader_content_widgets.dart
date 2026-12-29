@@ -596,6 +596,9 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
   }
 
   Widget _buildPageBlock(ReaderPageBlock block, String chapterId) {
+    if (block.illustration case final illustration?) {
+      return _readerIllustration(illustration, block.illustrationHeight);
+    }
     final bool showComment =
         block.hasParagraphTrailing && _preferences.showParagraphComments;
     final ReaderCommentTarget? target = showComment
@@ -607,6 +610,8 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
         : null;
     return ReaderBodyText(
       text: block.text,
+      links: block.links,
+      onLink: (href) => unawaited(_openTextLink(chapterId, href)),
       style: _bodyTextStyle,
       firstLineIndent: block.isParagraphStart
           ? _preferences.firstLineIndent

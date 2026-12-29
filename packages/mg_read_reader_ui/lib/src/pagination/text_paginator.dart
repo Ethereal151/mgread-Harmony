@@ -14,6 +14,9 @@ class ReaderPageBlock {
     this.endsWithSoftBreak = false,
     this.paragraphTrailingWidth = 0,
     this.paragraphTrailingHeight = 0,
+    this.illustration,
+    this.illustrationHeight = 0,
+    this.links = const [],
   });
 
   final String paragraphId;
@@ -31,6 +34,9 @@ class ReaderPageBlock {
 
   /// Fixed inline height reserved after the paragraph's last character.
   final double paragraphTrailingHeight;
+  final TextReaderIllustration? illustration;
+  final double illustrationHeight;
+  final List<TextReaderLink> links;
 
   bool get hasParagraphTrailing =>
       paragraphTrailingWidth > 0 && paragraphTrailingHeight > 0;
@@ -315,6 +321,36 @@ class TextPaginator {
           .clamp(0, height)
           .toDouble();
       final bool hasTrailing = trailingWidth > 0 && trailingHeight > 0;
+      final illustration = paragraph.illustration;
+      if (illustration != null) {
+        final imageHeight = illustration.heightFor(width, height);
+        if (usedHeight + imageHeight > height &&
+            (blocks.isNotEmpty || titleRange != null)) {
+          commitPage();
+          if (reachedPageLimit) {
+            nextParagraphIndex = paragraphIndex;
+            break;
+          }
+        }
+        blocks.add(
+          ReaderPageBlock(
+            paragraphId: paragraph.id,
+            text: source,
+            startOffset: baseOffset,
+            isParagraphStart: true,
+            isParagraphEnd: true,
+            illustration: illustration,
+            illustrationHeight: imageHeight,
+          ),
+        );
+        usedHeight += imageHeight + paragraphSpacing;
+        if (containsAnchor(blocks.last)) {
+          commitPage();
+          reachedAnchor = true;
+          break;
+        }
+        continue;
+      }
       if (source.isEmpty) {
         if (!hasTrailing) continue;
         final double requiredHeight =
@@ -412,6 +448,7 @@ class TextPaginator {
             ReaderPageBlock(
               paragraphId: paragraph.id,
               text: source.substring(offset, forcedEnd),
+              links: TextReaderLink.slice(paragraph.links, offset, forcedEnd),
               startOffset: offset + baseOffset,
               isParagraphStart: paragraphStart,
               isParagraphEnd: paragraphEnd,
@@ -441,6 +478,7 @@ class TextPaginator {
           ReaderPageBlock(
             paragraphId: paragraph.id,
             text: chunk,
+            links: TextReaderLink.slice(paragraph.links, offset, end),
             startOffset: offset + baseOffset,
             isParagraphStart: paragraphStart,
             isParagraphEnd: paragraphEnd,

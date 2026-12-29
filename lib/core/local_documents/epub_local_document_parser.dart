@@ -272,17 +272,14 @@ final class EpubLocalDocumentParser implements LocalDocumentParser {
       final contentPages = pages.where((page) => !page.isAuxiliaryBackmatter).toList(growable: false);
       final coverOnly = <_EpubSpinePage>{
         for (final page in contentPages)
-          if (_epubIsCoverOnly(page.blocks, coverResourceIds)) page,
+          if (identical(page, contentPages.first) && _epubIsCoverOnly(page.blocks, coverResourceIds)) page,
       };
       final hasBodyText = contentPages.any((page) => _epubHasBodyText(page.blocks));
       final hasText = contentPages.any((page) => _epubHasText(page.blocks));
       final hasNonCoverImages = contentPages.any(
         (page) => (_epubImages(page.blocks).isNotEmpty || page.containsImageMarkup) && !coverOnly.contains(page),
       );
-      if (hasBodyText && hasNonCoverImages) {
-        throw const LocalDocumentException('epub_mixed_content_unsupported');
-      }
-      final readingKind = hasBodyText
+      final readingKind = (hasBodyText || (hasText && hasNonCoverImages))
           ? 'text'
           : hasNonCoverImages
           ? 'comic'
@@ -290,10 +287,20 @@ final class EpubLocalDocumentParser implements LocalDocumentParser {
           ? 'text'
           : throw const LocalDocumentException('epub_no_readable_content');
       if (hasFixedLayout && readingKind != 'comic') throw const LocalDocumentException('epub_fixed_layout');
+      if (readingKind == 'text' && hasNonCoverImages) {
+        final referenced = {
+          for (final page in contentPages)
+            if (!coverOnly.contains(page))
+              for (final image in _epubImages(page.blocks)) image['resourceId'],
+        };
+        for (final resource in resources.where((resource) => referenced.contains(resource.id))) {
+          await _checkIllustrationHeader(output, resource);
+        }
+      }
       final retainedPages = <_EpubSpinePage>[];
       for (final page in contentPages) {
         if (coverOnly.contains(page)) continue;
-        final blocks = readingKind == 'text' ? _epubTextBlocks(page.blocks) : _epubComicBlocks(page.blocks);
+        final blocks = readingKind == 'text' ? _epubTextBlocks(page.blocks, keepImages: hasNonCoverImages) : _epubComicBlocks(page.blocks);
         if (blocks.isEmpty) continue;
         retainedPages.add(
           _EpubSpinePage(

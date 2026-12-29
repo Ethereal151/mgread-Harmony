@@ -22,6 +22,39 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test(
+    'real EPUB imports into the library and opens distant illustrated chapters',
+    () async {
+      final file = File(Platform.environment['MGREAD_EPUB_SAMPLE']!);
+      final staged = await library.prepareLocalImport(
+        LocalImportInput(fileName: 'sample.epub', bytes: await file.length(), openRead: file.openRead),
+      );
+      expect(staged.status, LocalImportStatus.awaitingConfirmation, reason: staged.errorCode);
+      final imported = await library.commitLocalImport(staged.id);
+      expect(imported.status, LocalImportStatus.succeeded, reason: imported.errorCode);
+      final novel = await ContentLibraryLocalReader(library).launch(imported.itemId!.value) as NovelReaderLaunchRequest;
+      addTearDown(() => (novel.dataSource as DisposableReaderDataSource).dispose());
+      final catalog = await novel.dataSource.loadChapterCatalog(novel.bookId, pageSize: 500);
+      final middle = await novel.dataSource.loadChapterAtIndex(novel.bookId, catalog.total ~/ 2);
+      TextChapterContent? illustrated;
+      for (final item in catalog.items.take(20)) {
+        final chapter = await novel.dataSource.loadChapterContent(novel.bookId, item.id);
+        if (chapter.paragraphs.any((p) => p.illustration != null)) {
+          illustrated = chapter;
+          break;
+        }
+      }
+      expect(illustrated, isNotNull);
+      for (final chapter in [illustrated!, await novel.dataSource.loadChapterContent(novel.bookId, middle.id)]) {
+        expect(chapter.paragraphs.any((p) => p.illustration != null), isTrue);
+        expect(chapter.paragraphs.any((p) => p.illustration == null && p.text.isNotEmpty), isTrue);
+        expect(chapter.paragraphs.firstWhere((p) => p.illustration != null).illustration!.widthFraction, .4);
+      }
+    },
+    skip: Platform.environment['MGREAD_EPUB_SAMPLE'] == null,
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
+
   test('TXT launches through stable parser block IDs and generation-fenced state', () async {
     final imported = await _importText(library, '第一章 起点\n\n真实段落内容。\n\n第二章 远方\n\n下一章内容。');
     final request = await ContentLibraryLocalReader(library).launch(imported.itemId!.value);
@@ -155,14 +188,35 @@ void main() {
     expect(restoredBookmark.imageFraction, .42);
   });
 
-  test('mixed EPUB is rejected without creating a shelf item', () async {
-    final bytes = _epubBytes(mixed: true);
-    final staged = await library.prepareLocalImport(
-      LocalImportInput(fileName: 'mixed.epub', bytes: bytes.length, openRead: () => Stream.value(bytes)),
+  test('mixed EPUB keeps illustrations in the novel and restores text progress', () async {
+    final imported = await _importEpub(library, _epubBytes(mixed: true));
+    final novel = await ContentLibraryLocalReader(library).launch(imported.itemId!.value) as NovelReaderLaunchRequest;
+    addTearDown(() => (novel.dataSource as DisposableReaderDataSource).dispose());
+    final paragraphs = novel.seed!.initialContent.paragraphs;
+    expect(paragraphs.map((p) => p.illustration != null), [false, true]);
+    expect(paragraphs.first.text, 'A bold paragraph.');
+    final link = paragraphs.first.links.single;
+    expect(paragraphs.first.text.substring(link.start, link.end), 'bold');
+    final target = await (novel.dataSource as TextReaderLinkDataSource).openTextLink(
+      novel.bookId,
+      novel.seed!.initialChapter.id,
+      link.href,
     );
-    expect(staged.status, LocalImportStatus.failed);
-    expect(staged.errorCode, 'epub_mixed_content_unsupported');
-    expect(await library.listLocalDocuments(), isEmpty);
+    expect(target?.paragraphId, paragraphs.first.id);
+    await novel.stateStore.saveProgress(
+      novel.bookId,
+      ReaderProgress(
+        chapterId: novel.seed!.initialChapter.id,
+        paragraphId: paragraphs.last.id,
+        characterOffset: 0,
+        chapterIndex: 0,
+        chapterFraction: .8,
+        bookFraction: .8,
+      ),
+    );
+    final reopened = await ContentLibraryLocalReader(library).launch(imported.itemId!.value) as NovelReaderLaunchRequest;
+    addTearDown(() => (reopened.dataSource as DisposableReaderDataSource).dispose());
+    expect((await reopened.stateStore.loadProgress(reopened.bookId))?.paragraphId, paragraphs.last.id);
   });
 
   test('TXT internal segments remain readable while only logical chapters enter the directory', () async {
@@ -203,13 +257,22 @@ List<int> _epubBytes({bool imageOnly = false, bool mixed = false}) {
   );
   add(
     'OPS/chapter.xhtml',
-    '''<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title></head><body>${imageOnly ? '<img id="one" src="page.png"/><img id="two" src="page.png"/>' : '<h1 id="target">Chapter</h1><p>A <strong>bold</strong> paragraph.</p>'}${mixed ? '<img src="cover.png"/>' : ''}</body></html>''',
+    '''<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title></head><body>${imageOnly
+        ? '<img id="one" src="page.png"/><img id="two" src="page.png"/>'
+        : mixed
+        ? '<h1 id="target">Chapter</h1><p>A <a href="#target"><strong>bold</strong></a> paragraph.</p>'
+        : '<h1 id="target">Chapter</h1><p>A <strong>bold</strong> paragraph.</p>'}${mixed ? '<img src="cover.png"/>' : ''}</body></html>''',
   );
   add(
     'OPS/nav.xhtml',
     '''<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="chapter.xhtml#target">Chapter</a><ol><li><a href="chapter.xhtml#target">Nested</a></li></ol></li></ol></nav></body></html>''',
   );
-  archive.addFile(ArchiveFile.bytes('OPS/cover.png', [1, 2, 3, 4]));
+  archive.addFile(
+    ArchiveFile.bytes(
+      'OPS/cover.png',
+      base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII='),
+    ),
+  );
   archive.addFile(ArchiveFile.bytes('OPS/page.png', [4, 3, 2, 1]));
   return ZipEncoder().encode(archive);
 }

@@ -22,6 +22,37 @@ void main() {
     if (await temp.exists()) await temp.delete(recursive: true);
   });
 
+  test(
+    'local EPUB sample preserves ordered text and repeated illustrations',
+    () async {
+      final source = File(Platform.environment['MGREAD_EPUB_SAMPLE']!);
+      final parsed = await parser.parse(source: source, output: output);
+      expect(parsed.readingKind, LocalDocumentReadingKind.text);
+      var images = 0;
+      var textBlocks = 0;
+      final resources = <String>{};
+      for (final chapter in parsed.chapters) {
+        final blocks = (await _chapter(chapter, output))['blocks'] as List;
+        for (final block in blocks.cast<Map>()) {
+          if (block['type'] == 'image') {
+            images++;
+            resources.add(block['resourceId'] as String);
+          } else if ((block['text'] as String? ?? '').trim().isNotEmpty) {
+            textBlocks++;
+          }
+        }
+      }
+      expect(images, greaterThan(1000));
+      expect(textBlocks, greaterThan(1000));
+      expect(resources.length, lessThan(images));
+      // Report aggregate counts without copying publication text.
+      // ignore: avoid_print
+      print('EPUB sample: chapters=${parsed.chapters.length}, images=$images, unique=${resources.length}, textBlocks=$textBlocks');
+    },
+    skip: Platform.environment['MGREAD_EPUB_SAMPLE'] == null,
+    timeout: const Timeout(Duration(minutes: 20)),
+  );
+
   test('EPUB comic resources accept 50 MiB and reject one extra byte before decoding', () async {
     final opf = _opf2.replaceFirst('<manifest>', '<manifest><item id="page" href="page.png" media-type="image/png"/>');
     final base = await _epub(temp, {'OPS/chapter.xhtml': _xhtml('<img src="page.png"/>')}, opf: opf);
@@ -162,17 +193,65 @@ void main() {
     expect(blocks.single['resourceId'], isNotNull);
   });
 
-  test('text with inline image is rejected as mixed content without a partial document', () async {
+  test('mixed chapters preserve repeated images and inline text order', () async {
     final opf = _opf3.replaceAll(
       '<itemref idref="first"/><itemref idref="last"/><itemref idref="main"/><itemref idref="notes"/>',
       '<itemref idref="main"/>',
     );
+    final file = await _epub(
+      temp,
+      {
+        'OPS/main.xhtml': _xhtml('<h1>Title</h1><p>Before <img src="images/cover.png"/> after</p><p>Next</p><img src="images/cover.png"/>'),
+        'OPS/images/cover.png': 'image bytes',
+      },
+      opf: opf,
+      binary: {'OPS/images/cover.png': base64Decode(_testPng)},
+    );
+    final parsed = await parser.parse(source: file, output: output);
+    expect(parsed.readingKind, LocalDocumentReadingKind.text);
+    final blocks = ((await _chapter(parsed.chapters.first, output))['blocks'] as List).cast<Map>();
+    expect(blocks.map((b) => b['type']), ['heading', 'paragraph', 'image', 'paragraph', 'paragraph', 'image']);
+    final images = blocks.where((b) => b['type'] == 'image').toList();
+    expect(images.map((b) => b['resourceId']).toSet(), {parsed.resources.single.id});
+    expect(images.map((b) => b['id']).toSet(), hasLength(2));
+  });
+
+  test('missing mixed image fails explicitly', () async {
+    final file = await _epub(temp, {'OPS/main.xhtml': _xhtml('<p>Text<img src="missing.png"/></p>')}, opf: _opf3);
+    await _expectCode(parser, file, output, 'epub_image_missing');
+  });
+
+  test('mixed and text-only spine sections keep their own ordered blocks', () async {
+    final opf = _opf3.replaceAll(
+      '<itemref idref="first"/><itemref idref="last"/><itemref idref="main"/><itemref idref="notes"/>',
+      '<itemref idref="first"/><itemref idref="main"/><itemref idref="last"/>',
+    );
+    final file = await _epub(
+      temp,
+      {
+        'OPS/a-first.xhtml': _xhtml('<p>First</p><img src="images/cover.png"/>'),
+        'OPS/main.xhtml': _xhtml('<p>Middle</p>'),
+        'OPS/z-last.xhtml': _xhtml('<img src="images/cover.png"/><p>Last</p>'),
+      },
+      opf: opf,
+      binary: {'OPS/images/cover.png': base64Decode(_testPng)},
+    );
+    final parsed = await parser.parse(source: file, output: output);
+    final blocks = [for (final chapter in parsed.chapters) ((await _chapter(chapter, output))['blocks'] as List).cast<Map>()];
+    expect(blocks.map((section) => section.map((block) => block['type']).toList()), [
+      ['paragraph', 'image'],
+      ['paragraph'],
+      ['image', 'paragraph'],
+    ]);
+    expect(parsed.resources, hasLength(1));
+  });
+
+  test('corrupt mixed image fails explicitly', () async {
     final file = await _epub(temp, {
-      'OPS/main.xhtml': _xhtml('<p>Body text <img src="images/cover.png"/></p>'),
-      'OPS/images/cover.png': 'image bytes',
-    }, opf: opf);
-    await _expectCode(parser, file, output, 'epub_mixed_content_unsupported');
-    expect(await Directory('${output.path}/chapters').exists(), isFalse);
+      'OPS/main.xhtml': _xhtml('<p>Text<img src="images/cover.png"/></p>'),
+      'OPS/images/cover.png': 'not an image',
+    }, opf: _opf3);
+    await _expectCode(parser, file, output, 'epub_image_invalid');
   });
 
   test('reading kind stays unknown for old EPUB manifests without the classifier field', () {
@@ -298,22 +377,43 @@ const _opf2 =
 String _xhtml(String body) =>
     '''<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Test</title></head><body>$body</body></html>''';
 
-Future<File> _epub(Directory temp, Map<String, String> files, {required String opf, Map<String, String> extra = const {}}) => _zip(temp, [
-  ('mimetype', 'application/epub+zip'),
-  (
-    'META-INF/container.xml',
-    '''<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>''',
-  ),
-  ...<String, String>{
-    'OPS/a-first.xhtml': _xhtml('<p>First</p>'),
-    'OPS/z-last.xhtml': _xhtml('<p>Last</p>'),
-    'OPS/main.xhtml': _xhtml('<p>Main</p>'),
-    'OPS/notes.xhtml': _xhtml('<p>Notes</p>'),
-    ...files,
-  }.entries.map((e) => (e.key, e.value)),
-  ('OPS/package.opf', opf),
-  ...extra.entries.map((e) => (e.key, e.value)),
-]);
+const _testPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII=';
+
+Future<File> _epub(
+  Directory temp,
+  Map<String, String> files, {
+  required String opf,
+  Map<String, String> extra = const {},
+  Map<String, List<int>> binary = const {},
+}) async {
+  final file = await _zip(temp, [
+    ('mimetype', 'application/epub+zip'),
+    (
+      'META-INF/container.xml',
+      '''<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>''',
+    ),
+    ...<String, String>{
+      'OPS/a-first.xhtml': _xhtml('<p>First</p>'),
+      'OPS/z-last.xhtml': _xhtml('<p>Last</p>'),
+      'OPS/main.xhtml': _xhtml('<p>Main</p>'),
+      'OPS/notes.xhtml': _xhtml('<p>Notes</p>'),
+      ...files,
+    }.entries.map((e) => (e.key, e.value)),
+    ('OPS/package.opf', opf),
+    ...extra.entries.map((e) => (e.key, e.value)),
+  ]);
+  if (binary.isEmpty) return file;
+  final original = ZipDecoder().decodeBytes(await file.readAsBytes());
+  final updated = Archive();
+  for (final entry in original.files) {
+    if (!binary.containsKey(entry.name)) updated.addFile(entry);
+  }
+  for (final entry in binary.entries) {
+    updated.addFile(ArchiveFile.bytes(entry.key, entry.value));
+  }
+  await file.writeAsBytes(ZipEncoder().encode(updated));
+  return file;
+}
 
 Future<File> _zip(Directory temp, List<(String, String)> entries) async {
   final archive = Archive();

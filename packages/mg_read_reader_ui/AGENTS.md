@@ -29,7 +29,7 @@ Android 验收规则。
   保留原文、段末锚点和其他段落的段评。
 - capability 未提供时隐藏对应 UI；Observer 只请求宿主动作。所有异步资源必须支持取消并成对释放。
 - EPUB 由宿主分类：纯文字复用 `TextReaderView`，纯图片复用 `ComicReaderView`，包括既有目录、设置、进度和
-  书签 UI；不得新增独立 EPUB 阅读 UI。独立封面不算正文图文混排，图文混排暂不支持且必须明确拒绝。
+  书签 UI；不得新增独立 EPUB 阅读 UI。可重排图文 EPUB 使用小说的可选插图模型显示。
   package 不读 ZIP、磁盘路径或执行书籍脚本；文本继续使用 UTF-16 字符锚点，漫画使用图片 ID 与图片内比例。
 - 图片 ID 跨会话稳定的源可声明 `ComicReaderPreciseProgressDataSource`，包括本地图片和书架在线漫画。
   每次图片尺寸变化在布局时校正阅读锚点，首次恢复的位置由用户滚动接管。未声明的源保存章首进度。

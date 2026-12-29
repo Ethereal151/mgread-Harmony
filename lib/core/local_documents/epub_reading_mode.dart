@@ -48,15 +48,18 @@ bool _epubIsCoverOnly(List<Map<String, Object?>> blocks, Set<String> coverResour
   final images = _epubImages(blocks);
   return coverResourceIds.isNotEmpty &&
       images.isNotEmpty &&
-      !_epubHasBodyText(blocks) &&
+      !_epubHasText(blocks) &&
       images.every((block) => coverResourceIds.contains(block['resourceId']));
 }
 
-List<Map<String, Object?>> _epubTextBlocks(List<Map<String, Object?>> blocks) {
+List<Map<String, Object?>> _epubTextBlocks(List<Map<String, Object?>> blocks, {bool keepImages = false}) {
   final result = <Map<String, Object?>>[];
   void visit(Map block) {
     final type = block['type'] as String? ?? 'paragraph';
-    if (type == 'image') return;
+    if (type == 'image') {
+      if (keepImages) result.add(Map<String, Object?>.from(block));
+      return;
+    }
     final children = (block['children'] as List? ?? const []).whereType<Map>().toList(growable: false);
     final text = _epubBlockText(block);
     if (type == 'heading') {

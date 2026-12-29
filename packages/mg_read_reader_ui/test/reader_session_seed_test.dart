@@ -1,10 +1,67 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 
 void main() {
+  for (final mode in ReaderNavigationMode.values) {
+    testWidgets('illustrations remain visible and addressable in $mode', (
+      tester,
+    ) async {
+      final source = _SeedDataSource()..releaseFirstPage();
+      final controller = TextReaderController();
+      final image = MemoryImage(
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII=',
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TextReaderView(
+            bookId: 'seed-book',
+            controller: controller,
+            dataSource: source,
+            stateStore: _SeedStateStore(
+              TextReaderPreferences.defaults.copyWith(navigationMode: mode),
+            ),
+            chapterPreloadCount: 0,
+            seed: ReaderSessionSeed(
+              book: const ReaderBookInfo(id: 'seed-book', title: 'Book'),
+              initialChapter: _chapter(0),
+              initialContent: TextChapterContent(
+                chapterId: 'chapter-0',
+                title: 'Chapter',
+                paragraphs: [
+                  const TextParagraph(id: 'before', text: 'Before'),
+                  TextParagraph(
+                    id: 'image',
+                    text: '\uFFFC',
+                    illustration: TextReaderIllustration(
+                      image: image,
+                      aspectRatio: .4,
+                    ),
+                  ),
+                  const TextParagraph(id: 'after', text: 'After'),
+                ],
+              ),
+              catalogTotal: 600,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Before'), findsWidgets);
+      if (mode == ReaderNavigationMode.horizontalPages) {
+        unawaited(controller.nextPage());
+        await tester.pumpAndSettle();
+      }
+      expect(find.byType(Image), findsWidgets);
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    });
+  }
   testWidgets(
     'seed renders before catalog I/O and defers 500-row completion until the catalog opens',
     (tester) async {
@@ -149,7 +206,8 @@ ReaderChapterInfo _chapter(int index) => ReaderChapterInfo(
 );
 
 final class _SeedStateStore implements TextReaderStateStore {
-  const _SeedStateStore();
+  const _SeedStateStore([this.preferences]);
+  final TextReaderPreferences? preferences;
 
   @override
   Future<void> addBookmark(ReaderBookmark bookmark) async {}
@@ -159,7 +217,7 @@ final class _SeedStateStore implements TextReaderStateStore {
       const <ReaderBookmark>[];
 
   @override
-  Future<TextReaderPreferences?> loadPreferences() async => null;
+  Future<TextReaderPreferences?> loadPreferences() async => preferences;
 
   @override
   Future<ReaderProgress?> loadProgress(String bookId) async => null;

@@ -1,5 +1,7 @@
 import 'package:flutter/widgets.dart';
+import 'package:flutter/gestures.dart';
 
+import '../api/models.dart';
 import '../pagination/reader_text_layout.dart';
 
 /// 小说正文和设置样张共用的对齐规则。分页和阅读锚点始终使用原文。
@@ -12,6 +14,8 @@ class ReaderBodyText extends StatelessWidget {
     this.textScaler,
     this.endsWithSoftBreak = false,
     this.trailing,
+    this.links = const [],
+    this.onLink,
   }) : assert(!endsWithSoftBreak || trailing == null);
 
   final String text;
@@ -20,6 +24,8 @@ class ReaderBodyText extends StatelessWidget {
   final TextScaler? textScaler;
   final bool endsWithSoftBreak;
   final Widget? trailing;
+  final List<TextReaderLink> links;
+  final ValueChanged<String>? onLink;
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +53,18 @@ class ReaderBodyText extends StatelessWidget {
             child: SizedBox(width: indent * fontSize / em, height: 0),
           )
         : null;
+
+    if (links.isNotEmpty && onLink != null) {
+      return _LinkedReaderText(
+        text: text,
+        links: links,
+        onLink: onLink!,
+        style: layoutStyle,
+        scaler: scaler,
+        prefix: prefix,
+        trailing: trailing,
+      );
+    }
 
     Widget paragraph(String display, {int? visibleLines}) => Text.rich(
       TextSpan(
@@ -132,4 +150,82 @@ class ReaderBodyText extends StatelessWidget {
   }
 
   static final _longRun = RegExp(r'[!-~]{4,}');
+}
+
+class _LinkedReaderText extends StatefulWidget {
+  const _LinkedReaderText({
+    required this.text,
+    required this.links,
+    required this.onLink,
+    required this.style,
+    required this.scaler,
+    this.prefix,
+    this.trailing,
+  });
+  final String text;
+  final List<TextReaderLink> links;
+  final ValueChanged<String> onLink;
+  final TextStyle style;
+  final TextScaler scaler;
+  final WidgetSpan? prefix;
+  final Widget? trailing;
+
+  @override
+  State<_LinkedReaderText> createState() => _LinkedReaderTextState();
+}
+
+class _LinkedReaderTextState extends State<_LinkedReaderText> {
+  final _recognizers = <String, TapGestureRecognizer>{};
+
+  @override
+  void dispose() {
+    for (final recognizer in _recognizers.values) {
+      recognizer.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final spans = <InlineSpan>[?widget.prefix];
+    var cursor = 0;
+    for (final link in widget.links) {
+      final start = link.start.clamp(cursor, widget.text.length);
+      final end = link.end.clamp(start, widget.text.length);
+      if (start > cursor) {
+        spans.add(TextSpan(text: widget.text.substring(cursor, start)));
+      }
+      if (end > start) {
+        final recognizer = _recognizers.putIfAbsent(
+          link.href,
+          TapGestureRecognizer.new,
+        )..onTap = () => widget.onLink(link.href);
+        spans.add(
+          TextSpan(
+            text: widget.text.substring(start, end),
+            style: const TextStyle(decoration: TextDecoration.underline),
+            recognizer: recognizer,
+          ),
+        );
+      }
+      cursor = end;
+    }
+    if (cursor < widget.text.length) {
+      spans.add(TextSpan(text: widget.text.substring(cursor)));
+    }
+    if (widget.trailing != null) {
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: widget.trailing!,
+        ),
+      );
+    }
+    return Text.rich(
+      TextSpan(children: spans),
+      style: widget.style,
+      textAlign: TextAlign.justify,
+      textScaler: widget.scaler,
+    );
+  }
 }

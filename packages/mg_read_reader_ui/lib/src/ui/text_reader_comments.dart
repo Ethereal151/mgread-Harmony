@@ -203,6 +203,14 @@ extension _TextReaderComments on _TextReaderViewState {
     );
     if (index == 0) {
       extent = layout.height(content.title) + 28;
+    } else if (index <= content.paragraphs.length &&
+        content.paragraphs[index - 1].illustration != null) {
+      extent =
+          content.paragraphs[index - 1].illustration!.heightFor(
+            _verticalExtentWidth,
+            _verticalExtentWidth * 2,
+          ) +
+          _preferences.paragraphSpacing;
     } else if (index <= content.paragraphs.length) {
       final comment = _verticalExtentHasParagraphComments
           ? _paragraphCommentExtent
