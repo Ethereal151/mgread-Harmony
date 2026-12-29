@@ -21,10 +21,10 @@
   ],
   "files": {
     "lib/features/media/presentation/torrent_video_import.dart": "108cc9578a5f7a7b5219e6a19ebd4a7477b5eb955b981fbdcbec0659c6d282c0",
-    "lib/features/media/data/torrent_worker.dart": "101a9f084252d4799aa1baf02baacb86a81777691d86dfb39e55453944281733",
+    "lib/features/media/data/torrent_worker.dart": "d554f066442e29037f4b5d38df55fae9d8bdb52ad22d2c22f756893ade481a23",
     "lib/features/media/data/torrent_range_server.dart": "ee0ba8fc8f22eb38e23c8e0967bab84dfdfae3b6ccb44a0f39d4392203a330bc",
     "lib/features/media/data/torrent_metadata_cache.dart": "ce4bed1f504dd459b227499c0f3b3d86eb707fd814ea7d608a03b7caced5368d",
-    "lib/features/media/application/torrent_video_session.dart": "7756ef5247ace190ac3a45e7888383c105f22508c907f043ba667603c2ad45fd",
+    "lib/features/media/application/torrent_video_session.dart": "8ebfb92d4c1f01da4d5775df50c7298f2bc6459357d17353fcadefe6924972ef",
     "lib/features/media/application/torrent_video_playback.dart": "a38d58c56f355ffb879567a1a07685d57bc9426d9aafa184b18ce03fffe7a896",
     "lib/features/media/application/torrent_video_catalog.dart": "15fe1913283219db9f07350e263ecd05ad6de15cb77f309afe95f00217023a23",
     "lib/features/media/application/torrent_cache_budget.dart": "fb26ea6c80274c5a310d005e4dc2be6e1b0b0fd24ab500ae50e901db8a91bdfa",

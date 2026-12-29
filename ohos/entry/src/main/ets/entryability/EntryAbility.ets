@@ -6,6 +6,7 @@ import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import common from '@ohos.app.ability.common';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import { OhosLocalDocumentIngress } from './OhosLocalDocumentIngress';
+import { OhosTorrentLibraryPath } from './OhosTorrentLibraryPath';
 
 export default class EntryAbility extends FlutterAbility {
   private readonly documentIngress = new OhosLocalDocumentIngress();
@@ -42,5 +43,8 @@ export default class EntryAbility extends FlutterAbility {
     GeneratedPluginRegistrant.registerWith(flutterEngine)
     this.documentIngress.attach(new MethodChannel(
       flutterEngine.getDartExecutor().getBinaryMessenger(), 'mg_read/local_import'));
+    const torrentChannel = new MethodChannel(
+      flutterEngine.getDartExecutor().getBinaryMessenger(), 'mg_read/torrent_library');
+    torrentChannel.setMethodCallHandler(new OhosTorrentLibraryPath(this.context.applicationInfo.nativeLibraryPath, this.context.cacheDir));
   }
 }

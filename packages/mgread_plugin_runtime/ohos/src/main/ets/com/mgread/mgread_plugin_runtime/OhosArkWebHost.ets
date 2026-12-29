@@ -287,12 +287,12 @@ export default class OhosArkWebHost implements MethodCallHandler {
       const url = 'https://www.hgeme.com/'
       if (method === 'siteCookieInfo') {
         const cookies = await webview.WebCookieManager.fetchAllCookies(false)
-        const result = new Array<Map<string, Any>>()
+        const result: Array<Map<string, Any>> = new Array<Map<string, Any>>()
         for (const cookie of cookies) {
           const domain = cookie.domain.toLowerCase()
           if ((domain !== 'www.hgeme.com' && domain !== '.hgeme.com' && domain !== '.www.hgeme.com') ||
             cookie.path !== '/') continue
-          const item = new Map<string, Any>()
+          const item: Map<string, Any> = new Map<string, Any>()
           item.set('name', cookie.name)
           item.set('value', cookie.value)
           item.set('domain', domain)
@@ -310,11 +310,12 @@ export default class OhosArkWebHost implements MethodCallHandler {
         }
         return result
       }
-      const updates = args.get('updates') as Array<Map<string, Any>>
+      const updates: Array<Map<string, Any>> = args.get('updates') as Array<Map<string, Any>>
       if (!Array.isArray(updates) || updates.length > 256) throw new OhosArkWebError('unsupported')
       // Validate the complete batch before touching the normal cookie scope.
       const headers = new Array<string>()
-      for (const item of updates) {
+      for (let index: number = 0; index < updates.length; index++) {
+        const item: Map<string, Any> = updates[index]
         const name = item.get('name') as string
         const value = item.get('value') as string
         const domain = item.get('domain') as string
@@ -352,7 +353,7 @@ export default class OhosArkWebHost implements MethodCallHandler {
 
   async request(args: Map<string, Any> | null): Promise<Any> {
     const nested: Any = args?.get('raw')
-    const raw = nested instanceof Map ? nested as Map<string, Any> : args
+    const raw: Map<string, Any> | null = nested instanceof Map ? nested as Map<string, Any> : args
     const site = raw?.get('pluginId') === 'org.mgread.hgeme'
     if (site && this.cookieTransferActive) throw new OhosArkWebError('busy')
     if (site) this.siteRequests++

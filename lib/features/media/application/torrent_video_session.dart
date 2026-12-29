@@ -3,11 +3,13 @@
 library;
 
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -74,8 +76,10 @@ Future<void> _loopbackWorker(TorrentStart input) => serveTorrent(input, loopback
 final class _IdlePages with WidgetsBindingObserver {
   static final instance = _IdlePages();
   Timer? _expiry;
+  String? _libraryPath;
 
-  void schedule() {
+  void schedule(String? libraryPath) {
+    _libraryPath = libraryPath;
     if (_expiry == null) WidgetsBinding.instance.addObserver(this);
     _expiry?.cancel();
     _expiry = Timer(const Duration(minutes: 2), didHaveMemoryPressure);
@@ -86,7 +90,8 @@ final class _IdlePages with WidgetsBindingObserver {
     _expiry?.cancel();
     _expiry = null;
     WidgetsBinding.instance.removeObserver(this);
-    clearIdleTorrentPages();
+    clearIdleTorrentPages(_libraryPath);
+    _libraryPath = null;
   }
 }
 
@@ -141,15 +146,27 @@ final class _Session with WidgetsBindingObserver implements TorrentVideoSession 
   Future<void> _start(Object input) async {
     final events = ReceivePort();
     Directory? directory;
+    String? libraryPath;
     try {
-      final root = await getTemporaryDirectory();
+      Directory root;
+      if (Platform.operatingSystem == 'ohos') {
+        const channel = MethodChannel('mg_read/torrent_library');
+        libraryPath = await channel.invokeMethod<String>('libraryPath');
+        final cachePath = await channel.invokeMethod<String>('cacheDirectory');
+        if (libraryPath == null || !libraryPath.endsWith('/libmg_torrent.so') || cachePath == null || cachePath.isEmpty) {
+          throw const TorrentVideoException('无法取得鸿蒙 BT 引擎或缓存路径。');
+        }
+        root = Directory(cachePath);
+      } else {
+        root = await getTemporaryDirectory();
+      }
       if (_closed) return;
       directory = await root.createTemp('mg-bt-');
       final budget = _budget = await TorrentCacheBudget.detect(directory.path);
       if (_closed) return;
       await Isolate.spawn(
         _worker,
-        (events.sendPort, input, directory.path, budget.memoryBytes, budget.readAheadBytes, budget.freeDiskBytes),
+        (events.sendPort, input, directory.path, budget.memoryBytes, budget.readAheadBytes, budget.freeDiskBytes, libraryPath),
         onError: events.sendPort,
         onExit: events.sendPort,
         debugName: 'torrent-stream',
@@ -163,8 +180,16 @@ final class _Session with WidgetsBindingObserver implements TorrentVideoSession 
           } else if (_pressured) {
             event.send('pressure');
           }
+        } else if (event is List && event.length == 2) {
+          debugPrint('BT isolate failed: ${event[0]}\n${event[1]}');
+          _failure = kDebugMode ? TorrentVideoException('BT 工作线程启动失败：${event[0]}') : _failed;
         } else if (!_closed) {
           switch (event) {
+            case ('torrentDiagnostic', String error, String stack):
+              if (kDebugMode) {
+                debugPrint('BT worker failed: $error\n$stack');
+                _failure = TorrentVideoException('BT 引擎启动失败：$error');
+              }
             case (Uint8List hash, String name, List<TorrentEntry> entries):
               id = 'bt-${sha256.convert(hash)}';
               files = torrentVideoFiles(entries);
@@ -194,21 +219,27 @@ final class _Session with WidgetsBindingObserver implements TorrentVideoSession 
                 requestingPeers: requesting,
               );
             case String message:
-              final error = TorrentVideoException(message);
+              final error = _failure ?? TorrentVideoException(message);
               _failure = error;
               _finish(error);
           }
         }
       }
-    } on Object {
+    } on Object catch (error, stack) {
+      developer.log('BT session startup failed (${error.runtimeType}): $error', name: 'MgReadTorrent', stackTrace: stack);
+      _failure = error is TorrentVideoException
+          ? error
+          : kDebugMode
+          ? TorrentVideoException('BT 启动失败：$error')
+          : _failed;
       _commands?.send('close');
     } finally {
       events.close();
       if (_active != null && !_pressured && _budget.memoryBytes >= 64 * 1024 * 1024 && _worker != _loopbackWorker) {
-        _IdlePages.instance.schedule();
+        _IdlePages.instance.schedule(libraryPath);
       }
       _commands = null;
-      _finish(_closed ? _cancelled : _failed);
+      _finish(_closed ? _cancelled : _failure ?? _failed);
       if (directory != null) {
         try {
           await directory.delete(recursive: true);

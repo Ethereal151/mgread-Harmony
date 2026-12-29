@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -14,7 +15,7 @@ import 'torrent_metadata_cache.dart';
 import 'torrent_range_server.dart';
 
 typedef TorrentEntry = (int, String, int);
-typedef TorrentStart = (SendPort, Object, String, int, int, int?);
+typedef TorrentStart = (SendPort, Object, String, int, int, int?, String?);
 
 class _Native {
   _Native(this.lib);
@@ -57,12 +58,12 @@ String get _libraryPath => Platform.isWindows ? '${File(Platform.resolvedExecuta
 
 /// The playback isolate has already exited. This entry point only drops the
 /// dormant RAM pages, never touches a live torrent or waits on network IO.
-void clearIdleTorrentPages() {
-  DynamicLibrary.open(_libraryPath).lookupFunction<Void Function(), void Function()>('mg_bt_clear_idle')();
+void clearIdleTorrentPages([String? libraryPath]) {
+  DynamicLibrary.open(libraryPath ?? _libraryPath).lookupFunction<Void Function(), void Function()>('mg_bt_clear_idle')();
 }
 
 Future<void> serveTorrent(TorrentStart input, {String? libraryPath, bool loopbackOnly = false, bool publicTrackers = false}) async {
-  final (events, source, directory, memory, window, free) = input;
+  final (events, source, directory, memory, window, free, nativePath) = input;
   final commands = ReceivePort();
   events.send(commands.sendPort);
   TorrentRangeServer? server;
@@ -73,7 +74,7 @@ Future<void> serveTorrent(TorrentStart input, {String? libraryPath, bool loopbac
   late final _Native api;
   Pointer<Void> handle = nullptr;
   try {
-    api = _Native(DynamicLibrary.open(libraryPath ?? _libraryPath));
+    api = _Native(DynamicLibrary.open(libraryPath ?? nativePath ?? _libraryPath));
     final disk = free == null ? -1 : (free - 128 * 1024 * 1024).clamp(0, free);
     final mode = loopbackOnly
         ? 1
@@ -216,7 +217,9 @@ Future<void> serveTorrent(TorrentStart input, {String? libraryPath, bool loopbac
         prime();
       }
     }
-  } on Object {
+  } on Object catch (error, stack) {
+    developer.log('BT worker failed (${error.runtimeType}): $error', name: 'MgReadTorrent', stackTrace: stack);
+    events.send(('torrentDiagnostic', '${error.runtimeType}: $error', stack.toString()));
     events.send('BT 播放服务不可用，请检查设备空间和应用版本。');
   } finally {
     startup?.cancel();
