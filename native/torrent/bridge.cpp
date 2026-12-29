@@ -16,6 +16,11 @@
 #include <map>
 #include <stdexcept>
 #include <sstream>
+#if defined(__OHOS__)
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #ifdef _WIN32
 #define API extern "C" __declspec(dllexport)
@@ -24,6 +29,27 @@
 #endif
 
 namespace {
+#if defined(__OHOS__)
+// OHOS applications may be unable to enumerate interfaces through netlink.
+// Ask the routing table for the local IPv4 address without sending a packet.
+std::string ohos_listen_interfaces() {
+  int const fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) return "0.0.0.0:0,[::]:0";
+  sockaddr_in destination{};
+  destination.sin_family = AF_INET;
+  destination.sin_port = htons(53);
+  ::inet_pton(AF_INET, "1.1.1.1", &destination.sin_addr);
+  sockaddr_in source{};
+  socklen_t length = sizeof(source);
+  char address[INET_ADDRSTRLEN]{};
+  bool const found = ::connect(fd, reinterpret_cast<sockaddr*>(&destination), sizeof(destination)) == 0
+      && ::getsockname(fd, reinterpret_cast<sockaddr*>(&source), &length) == 0
+      && source.sin_addr.s_addr != htonl(INADDR_ANY)
+      && ::inet_ntop(AF_INET, &source.sin_addr, address, sizeof(address));
+  ::close(fd);
+  return found ? std::string(address) + ":0" : "0.0.0.0:0,[::]:0";
+}
+#endif
 constexpr int MiB = 1024 * 1024;
 using Opt = lt::settings_pack;
 using Piece = lt::piece_index_t;
@@ -171,7 +197,13 @@ struct Session {
     settings.set_int(Opt::max_piece_count, 524288);
     settings.set_int(Opt::max_queued_disk_bytes, MiB);
     settings.set_int(Opt::alert_mask, 0);
+#if defined(__OHOS__)
+    // Netlink IP notifications can be denied in the OHOS app sandbox.
+    settings.set_bool(Opt::enable_ip_notifier, false);
+    settings.set_str(Opt::listen_interfaces, local ? "127.0.0.1:0" : ohos_listen_interfaces());
+#else
     settings.set_str(Opt::listen_interfaces, local ? "127.0.0.1:0" : "0.0.0.0:0,[::]:0");
+#endif
     auto block = [&](char const* first, char const* last) {
       options.ip_filter.add_rule(lt::make_address(first), lt::make_address(last), lt::ip_filter::blocked);
     };
