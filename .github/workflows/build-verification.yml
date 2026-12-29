@@ -188,12 +188,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $outputRoot = Join-Path $env:GITHUB_WORKSPACE '.mgread-build/ohos/release-arm64/output'
-          $hap = Get-ChildItem -LiteralPath $outputRoot -Filter '*.hap' -File |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-          if ($null -eq $hap) {
-            throw "No arm64 HAP found in $outputRoot"
-          }
+          $hap = Get-Item -LiteralPath (Join-Path $outputRoot 'entry-default-signed.hap')
           $versionLine = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'pubspec.yaml') |
             Where-Object { $_ -match '^version:\s*\S+' } |
             Select-Object -First 1
@@ -205,31 +200,59 @@ jobs:
           New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
           $sdkTools = 'D:/DevEco Studio/sdk/default/openharmony/toolchains/lib'
           $java = 'D:/DevEco Studio/jbr/bin/java.exe'
-          $packer = Join-Path $sdkTools 'app_packing_tool.jar'
-          foreach ($tool in @($java, $packer)) {
+          $signTool = Join-Path $sdkTools 'hap-sign-tool.jar'
+          $hvigor = 'D:/DevEco Studio/tools/hvigor/bin/hvigorw.bat'
+          foreach ($tool in @($java, $signTool, $hvigor)) {
             if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
-              throw "Required OHOS App Pack tool is missing: $tool"
+              throw "Required OHOS signing tool is missing: $tool"
             }
           }
           $signingRoot = Join-Path $env:RUNNER_TEMP 'mgread-ohos-signing'
-          $packInfo = Join-Path $signingRoot 'pack.info'
-          $archive = [IO.Compression.ZipFile]::OpenRead($hap.FullName)
-          try {
-            $entry = $archive.GetEntry('pack.info')
-            if ($null -eq $entry) { throw 'Signed HAP does not contain pack.info' }
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $packInfo, $true)
-          } finally {
-            $archive.Dispose()
+          function Assert-PackageSignature([string] $PackagePath) {
+            $verification = & $java -jar $signTool verify-app -inFile $PackagePath `
+              -outCertChain (Join-Path $signingRoot 'verified-chain.cer') `
+              -outProfile (Join-Path $signingRoot 'verified-profile.p7b') 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0 -or $verification -notmatch 'verify-app success') {
+              throw "OHOS signature verification failed for $PackagePath"
+            }
+            $actualProfile = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $signingRoot 'verified-profile.p7b')
+            $expectedProfile = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $signingRoot 'release.p7b')
+            if ($actualProfile.Hash -ne $expectedProfile.Hash) {
+              throw "OHOS package was signed with an unexpected profile: $PackagePath"
+            }
           }
+          Assert-PackageSignature $hap.FullName
+
+          # Use Hvigor to sign the outer App Pack with the same material as the HAP.
+          . ./tools/ohos-build-contract.ps1
+          $toolchain = Get-MgReadOhosToolchain -ProjectRoot $env:GITHUB_WORKSPACE
+          $variant = Get-MgReadOhosVariant -BuildMode release -Architecture arm64
+          $env:DEVECO_SDK_HOME = 'D:/DevEco Studio/sdk'
+          $env:HOS_SDK_HOME = 'D:/DevEco Studio/sdk'
+          $env:OHOS_SDK_HOME = 'D:/DevEco Studio/sdk'
+          $env:MGREAD_NODE_ARTIFACT_ROOT = if ([string]::IsNullOrWhiteSpace($env:MGREAD_OHOS_NODE_ARTIFACT_ROOT)) { 'D:/mgread-artifacts' } else { $env:MGREAD_OHOS_NODE_ARTIFACT_ROOT }
+          $env:MGREAD_NODE_ARTIFACT_REQUIRED = 'true'
+          Set-MgReadOhosBuildEnvironment -Toolchain $toolchain -Variant $variant -ProjectRoot $env:GITHUB_WORKSPACE | Out-Null
+          $env:Path = "$(Join-Path $toolchain.Flutter.Root 'bin');$($toolchain.BuildNode.Root);D:/DevEco Studio/tools/hvigor/bin;D:/DevEco Studio/tools/ohpm/bin;$env:Path"
+          $generatedApp = Join-Path $env:GITHUB_WORKSPACE 'ohos/build/outputs/default/ohos-default-signed.app'
+          if (Test-Path -LiteralPath $generatedApp) {
+            Remove-Item -LiteralPath $generatedApp -Force
+          }
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'ohos')
+          try {
+            & $hvigor assembleApp -p product=default -p buildMode=release --no-daemon `
+              -p 'FLUTTER_TARGET=lib\main.dart' -p TARGET_PLATFORM=ohos-arm64 `
+              -p 'DART_DEFINES=TUdSRUFEX09IT1NfQVJDSD1hcm02NA==,TUdSRUFEX09IT1NfTkFUSVZFX1JVTlRJTUU9dHJ1ZQ=='
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $generatedApp -PathType Leaf)) {
+              throw 'Signed OHOS App Pack creation failed'
+            }
+          } finally {
+            Pop-Location
+          }
+          Assert-PackageSignature $generatedApp
           $assetName = "MgRead-$version-ohos-arm64-release.app"
           $assetPath = Join-Path $releaseRoot $assetName
-          # The HAP is already signed by Hvigor using the configured signing material.
-          # App Pack signing requires plaintext keystore credentials, which are not
-          # available to this job. Package the signed HAP without an outer signature.
-          & $java -jar $packer --mode app --hap-path $hap.FullName --pack-info-path $packInfo --out-path $assetPath --force true
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
-            throw 'OHOS App Pack creation failed'
-          }
+          Copy-Item -LiteralPath $generatedApp -Destination $assetPath -Force
           Copy-Item -LiteralPath $hap.FullName -Destination (Join-Path $releaseRoot "MgRead-$version-ohos-arm64.hap") -Force
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -250,6 +273,14 @@ jobs:
           if (Test-Path -LiteralPath $signingRoot) {
             Remove-Item -LiteralPath $signingRoot -Recurse -Force
           }
+          # The build profile contains keystore passwords after materialization.
+          $template = git show HEAD:ohos/build-profile.json5 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to restore signing template' }
+          [IO.File]::WriteAllText(
+            (Join-Path $env:GITHUB_WORKSPACE 'ohos/build-profile.json5'),
+            $template,
+            [Text.UTF8Encoding]::new($false)
+          )
 
       - name: Install signed HAP and check startup on a connected arm64 test device
         if: success() && (inputs.install_test == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[ohos-install-test]')))
@@ -287,7 +318,7 @@ jobs:
           set -euo pipefail
           tag="v${VERSION}"
           title="MgRead v${VERSION} OHOS arm64"
-          notes="OHOS arm64 release App Pack containing the signed HAP. The outer App Pack is unsigned. Extract the ZIP to obtain the .app file. Built from commit ${SOURCE_COMMIT}."
+          notes="Signed OHOS arm64 release App Pack. Extract the ZIP to obtain the .app file. Built from commit ${SOURCE_COMMIT}."
           apps=(release/*.app)
           if [ ! -f "${apps[0]}" ]; then
             echo 'No release assets were downloaded.' >&2
