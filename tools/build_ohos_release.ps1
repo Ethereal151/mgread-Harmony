@@ -90,13 +90,13 @@ if (Test-Path -LiteralPath $packagesRoot -PathType Container) {
         $_.Name -in @('BuildProfile.ets', 'oh-package-lock.json5')
       }
   )
+  $packageMetadataFiles = @(Get-MgReadOhosMutableFiles -ProjectRoot $projectRoot -Files $packageMetadataFiles)
 }
 $packageBuildProfileFiles = @()
 if (Test-Path -LiteralPath $packagesRoot -PathType Container) {
   $packageBuildProfileFiles = @(
     Get-ChildItem -LiteralPath $packagesRoot -Recurse -File -Filter 'build-profile.json5' |
       Where-Object {
-  $packageMetadataFiles = @(Get-MgReadOhosMutableFiles -ProjectRoot $projectRoot -Files $packageMetadataFiles)
         (Get-Content -LiteralPath $_.FullName -Raw) -match '"abiFilters"'
       }
   )
@@ -601,6 +601,7 @@ Copy-Item -LiteralPath (Join-Path $torrentBuild 'libmg_torrent.so') `
   -Destination (Join-Path $torrentDestination 'libmg_torrent.so') -Force
 
 New-Item -ItemType Directory -Force -Path $protectedNativeRoot | Out-Null
+$frozenLockSnapshots = @(Get-MgReadOhosFrozenLockSnapshots -ProjectRoot $projectRoot)
 
 try {
   # Hvigor's frozen Flutter adapter prunes the other ABI from entry/libs after
@@ -625,7 +626,6 @@ try {
       throw "OHOS Node Runtime staging failed with exit code $LASTEXITCODE"
     }
   } finally {
-$frozenLockSnapshots = @(Get-MgReadOhosFrozenLockSnapshots -ProjectRoot $projectRoot)
     Pop-Location
     $env:Path = $runtimeStagePath
   }
