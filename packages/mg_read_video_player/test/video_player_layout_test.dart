@@ -1,6 +1,8 @@
 /// Responsive layout tests for the package-owned video chrome and selector.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -8,9 +10,46 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read_video_player/mg_read_video_player.dart';
 
 part 'video_player_transport_test_cases.dart';
+part 'video_player_pointer_test_cases.dart';
+part 'video_player_touch_test_cases.dart';
+part 'video_player_key_hold_test_cases.dart';
+part 'video_player_interaction_test_cases.dart';
 
 void main() {
   _registerTransportTests();
+  _registerPointerTests();
+  _registerTouchTests();
+  _registerKeyHoldTests();
+  _registerInteractionTests();
+  testWidgets(
+    'input guide follows platform and returns to settings without interrupting playback',
+    (tester) async {
+      final backend = _Backend();
+      await tester.pumpWidget(_playerApp(backend: backend));
+      final desktop =
+          Theme.of(tester.element(find.byType(VideoPlayerView))).platform ==
+          TargetPlatform.windows;
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('video-player-settings')));
+      await tester.pumpAndSettle();
+      final guide = find.text(desktop ? '鼠标与快捷键' : '手势指南');
+      await tester.ensureVisible(guide);
+      await tester.tap(guide);
+      await tester.pumpAndSettle();
+      expect(find.text(desktop ? '双击画面' : '双击快进'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('video-player-guide-close')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('video-player-settings-sheet')),
+        findsOneWidget,
+      );
+      expect(backend.state.value.playing, isTrue);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    }),
+  );
   testWidgets(
     'touch chrome keeps progress above a visible control row and safe area',
     (tester) async {
@@ -31,7 +70,7 @@ void main() {
         Offset(logicalWidth, logicalHeight),
       );
       final slider = find.byKey(const Key('video-player-slider'));
-      expect(tester.getSize(slider).height, 28);
+      expect(tester.getSize(slider).height, greaterThanOrEqualTo(44));
       expect(
         tester.getBottomRight(bottom).dy - tester.getBottomRight(slider).dy,
         greaterThanOrEqualTo(18),
@@ -243,7 +282,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('double tap toggles playback and reports awake lifetime', (
+  testWidgets('center double tap toggles playback and reports awake lifetime', (
     tester,
   ) async {
     final backend = _Backend();
@@ -254,7 +293,7 @@ void main() {
 
     final target =
         tester.getTopLeft(find.byKey(const Key('video-player-gesture-layer'))) +
-        const Offset(650, 240);
+        const Offset(400, 240);
     await tester.tapAt(target);
     await tester.pump(const Duration(milliseconds: 40));
     await tester.tapAt(target);

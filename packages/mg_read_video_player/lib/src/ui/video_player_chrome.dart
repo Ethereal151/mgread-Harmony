@@ -21,9 +21,11 @@ import 'package:flutter/material.dart';
 import '../api/controller.dart';
 import '../api/models.dart';
 import 'video_player_details_sheet.dart';
+import 'video_player_input_guide.dart';
+import 'video_player_rate.dart';
 import 'video_player_settings_sheet.dart';
-import 'video_player_visuals.dart';
 import 'video_player_transport.dart';
+import 'video_player_visuals.dart' show videoPlayerUsesPointerControls;
 
 /// Package-private overlay for one video session.
 final class VideoPlayerChrome extends StatefulWidget {
@@ -60,7 +62,7 @@ final class VideoPlayerChrome extends StatefulWidget {
   final bool reduceMotion;
   final Duration? seekPreviewPosition;
   final VoidCallback onExit;
-  final ValueChanged<Duration> onSeekPreviewChanged;
+  final void Function(Duration, bool) onSeekPreviewChanged;
   final ValueChanged<Duration> onSeekPreviewEnded;
   final VoidCallback onSeekPreviewCanceled;
   final Future<void> Function(double) onRate;
@@ -83,21 +85,38 @@ final class VideoPlayerChrome extends StatefulWidget {
 }
 
 final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
+  final _pressed = <int>{};
+  bool _hovering = false;
+
+  void _hover(bool value) {
+    _hovering = value;
+    widget.onControlsHoverChanged(value || _pressed.isNotEmpty);
+  }
+
+  void _release(PointerEvent event) {
+    if (!mounted) return;
+    _pressed.remove(event.pointer);
+    _hover(_hovering);
+  }
+
   @override
   Widget build(BuildContext context) {
     final snapshot = widget.snapshot;
     final pointer = videoPlayerUsesPointerControls(context);
+    final canSeek = snapshot.duration.inMilliseconds > 0;
     return IgnorePointer(
       ignoring: !snapshot.controlsVisible,
       child: ExcludeFocus(
         excluding: !snapshot.controlsVisible,
         child: Listener(
-          onPointerDown: (_) => widget.onInteractionStart(),
-          onPointerUp: (_) => widget.onInteractionEnd(),
-          onPointerCancel: (_) {
-            widget.onSeekPreviewCanceled();
-            widget.onInteractionEnd();
+          // Moving a mouse above the track for fine scrubbing leaves the
+          // toolbar. Pin the controls until the original pointer is released.
+          onPointerDown: (event) {
+            _pressed.add(event.pointer);
+            widget.onControlsHoverChanged(true);
           },
+          onPointerUp: _release,
+          onPointerCancel: _release,
           child: AnimatedOpacity(
             key: const Key('video-player-controls'),
             opacity: snapshot.controlsVisible ? 1 : 0,
@@ -110,16 +129,26 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                 Align(
                   alignment: Alignment.topCenter,
                   child: MouseRegion(
-                    onEnter: (_) => widget.onControlsHoverChanged(true),
-                    onExit: (_) => widget.onControlsHoverChanged(false),
+                    onEnter: (_) => _hover(true),
+                    onExit: (_) => _hover(false),
                     child: Container(
                       key: const Key('video-player-top-band'),
-                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 32),
+                      padding: EdgeInsets.fromLTRB(
+                        pointer ? 16 : 6,
+                        pointer ? 12 : 6,
+                        pointer ? 16 : 6,
+                        24,
+                      ),
                       decoration: const BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: [Color(0xB3000000), Colors.transparent],
+                          colors: [
+                            Color(0xD9000000),
+                            Color(0x80000000),
+                            Colors.transparent,
+                          ],
+                          stops: [0, .5, 1],
                         ),
                       ),
                       child: SafeArea(
@@ -133,7 +162,7 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                               widget.onExit,
                               size: 24,
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 4),
                             Expanded(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
@@ -146,23 +175,56 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       color: Colors.white,
-                                      fontSize: pointer ? 18 : 15,
+                                      fontSize: pointer ? 19 : 16,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  Text(
-                                    _episodeLabel(snapshot),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: videoPlayerSecondary,
-                                      fontSize: 12,
-                                    ),
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        snapshot.playing
+                                            ? Icons.graphic_eq_rounded
+                                            : Icons.pause_rounded,
+                                        size: 15,
+                                        color: snapshot.playing
+                                            ? const Color(0xFFFF464D)
+                                            : Colors.white70,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          _episodeLabel(snapshot),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFFD0D0D0),
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
                             ),
                             ?widget.topRightAction,
+                            if (pointer &&
+                                MediaQuery.sizeOf(context).width >= 640)
+                              videoPlayerControl(
+                                'video-player-shortcuts',
+                                '鼠标与快捷键 (Shift + /)',
+                                Icons.keyboard_outlined,
+                                () {
+                                  widget.onInteractionStart();
+                                  unawaited(
+                                    showVideoPlayerInputGuide(
+                                      context,
+                                    ).whenComplete(widget.onInteractionEnd),
+                                  );
+                                },
+                                size: 24,
+                              ),
                             videoPlayerControl(
                               'video-player-details',
                               '视频详情',
@@ -195,14 +257,21 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                           'video-player-rewind',
                           '后退 10 秒',
                           Icons.replay_10_rounded,
-                          () => unawaited(
-                            widget.controller.skip(
-                              const Duration(seconds: -10),
-                            ),
-                          ),
-                          size: 32,
+                          canSeek
+                              ? () => unawaited(
+                                  widget.controller.skip(
+                                    const Duration(seconds: -10),
+                                  ),
+                                )
+                              : null,
+                          size: 30,
+                          circular: true,
                         ),
-                        const SizedBox(width: 28),
+                        SizedBox(
+                          width: MediaQuery.sizeOf(context).width < 400
+                              ? 20
+                              : 36,
+                        ),
                         MotionIconButtonSurface(
                           child: IconButton(
                             key: const Key('video-player-play-pause'),
@@ -211,7 +280,8 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                                 unawaited(widget.controller.playOrPause()),
                             style: IconButton.styleFrom(
                               foregroundColor: Colors.white,
-                              backgroundColor: const Color(0x66000000),
+                              backgroundColor: const Color(0x99000000),
+                              side: const BorderSide(color: Color(0x33FFFFFF)),
                               fixedSize: const Size.square(64),
                             ),
                             icon: Icon(
@@ -222,15 +292,24 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 28),
+                        SizedBox(
+                          width: MediaQuery.sizeOf(context).width < 400
+                              ? 20
+                              : 36,
+                        ),
                         videoPlayerControl(
                           'video-player-forward',
                           '前进 10 秒',
                           Icons.forward_10_rounded,
-                          () => unawaited(
-                            widget.controller.skip(const Duration(seconds: 10)),
-                          ),
-                          size: 32,
+                          canSeek
+                              ? () => unawaited(
+                                  widget.controller.skip(
+                                    const Duration(seconds: 10),
+                                  ),
+                                )
+                              : null,
+                          size: 30,
+                          circular: true,
                         ),
                       ],
                     ),
@@ -238,8 +317,8 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                 Align(
                   alignment: Alignment.bottomCenter,
                   child: MouseRegion(
-                    onEnter: (_) => widget.onControlsHoverChanged(true),
-                    onExit: (_) => widget.onControlsHoverChanged(false),
+                    onEnter: (_) => _hover(true),
+                    onExit: (_) => _hover(false),
                     child: VideoPlayerTransport(
                       supportsBufferedPosition: widget.supportsBufferedPosition,
                       controller: widget.controller,
@@ -247,9 +326,11 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                       position: widget.seekPreviewPosition ?? snapshot.position,
                       onPreview: widget.onSeekPreviewChanged,
                       onCommit: widget.onSeekPreviewEnded,
+                      onCancel: widget.onSeekPreviewCanceled,
                       onInteractionStart: widget.onInteractionStart,
                       onInteractionEnd: widget.onInteractionEnd,
                       onEpisodes: widget.onEpisodes,
+                      onRate: _showRatePicker,
                       onSettings: () => _showSettings(context),
                       onFullscreen: () =>
                           widget.onFullscreen(!snapshot.fullscreenRequested),
@@ -262,6 +343,21 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
         ),
       ),
     );
+  }
+
+  Future<void> _showRatePicker() async {
+    widget.onInteractionStart();
+    try {
+      final rate = await showVideoPlayerRatePicker(
+        context,
+        widget.snapshot.rate,
+      );
+      if (mounted && rate != null && widget.snapshot.rate != rate) {
+        await widget.onRate(rate);
+      }
+    } finally {
+      if (mounted) widget.onInteractionEnd();
+    }
   }
 
   void _showDetails(BuildContext context) {
@@ -278,7 +374,7 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
     widget.onInteractionStart();
     showVideoPlayerSettingsSheet(
       context: context,
-      snapshot: widget.snapshot,
+      controller: widget.controller,
       onRate: widget.onRate,
       onEnhancementMode: widget.onEnhancementMode,
       onFit: widget.onFit,
