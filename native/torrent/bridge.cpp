@@ -81,6 +81,7 @@ struct Session {
   bool local = false;
   bool public_trackers = false;
   int lookups = 0;
+  std::int64_t payload = 0;
   std::chrono::steady_clock::time_point last_lookup;
   lt::add_torrent_params params;
   std::unique_ptr<lt::session> network;
@@ -275,7 +276,7 @@ struct Session {
         // the header. Overlap that one piece with startup. A real tail
         // request supersedes this hint, and a seek drops it with the reader.
         if (!r.streaming && r.start == selected->offset && last >= end &&
-            !pressured && piece_size <= ahead) {
+            !pressured && piece_size <= ahead && piece_size <= MiB) {
           wanted.push_back({last, last + 1});
           boundaries.push_back(last);
           boundaries.push_back(last + 1);
@@ -434,6 +435,7 @@ API int mg_bt_poll(Session* s, std::int64_t* stats) noexcept try {
     stats[2] = state.total_done;
     stats[3] = s->cache->written;
     stats[4] = s->cache->resident;
+    s->payload = state.total_payload_download;
     s->buffer(state, stats);
     s->counters(stats);
     auto const now = std::chrono::steady_clock::now();
@@ -457,6 +459,8 @@ API char const* mg_bt_name(Session* s, int index) noexcept {
   if (index == -1) return s->title.c_str();
   return index >= 0 && index < int(s->files.size()) ? s->files[index].path.c_str() : "";
 }
+// Updated by poll. This includes bytes in pieces that are not yet verified.
+API std::int64_t mg_bt_payload(Session* s) noexcept { return s->payload; }
 API std::int64_t mg_bt_size(Session* s, int index) noexcept {
   return index >= 0 && index < int(s->files.size()) ? s->files[index].size : 0;
 }

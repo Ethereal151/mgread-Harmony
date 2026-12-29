@@ -27,6 +27,7 @@ class _Native {
   late final poll = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Int64>), int Function(Pointer<Void>, Pointer<Int64>)>(
     'mg_bt_poll',
   );
+  late final payload = lib.lookupFunction<Int64 Function(Pointer<Void>), int Function(Pointer<Void>)>('mg_bt_payload');
   late final name = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Void>, Int32), Pointer<Utf8> Function(Pointer<Void>, int)>(
     'mg_bt_name',
   );
@@ -180,7 +181,7 @@ Future<void> serveTorrent(TorrentStart input, {String? libraryPath, bool loopbac
         if (pending != null) events.send((pending, ''));
         pending = request;
         selected = index;
-        server ??= await TorrentRangeServer.bind();
+        server ??= await TorrentRangeServer.bind(payloadProgress: () => api.payload(handle));
         var priming = true;
         final url = server.select(
           name: name,
@@ -201,9 +202,10 @@ Future<void> serveTorrent(TorrentStart input, {String? libraryPath, bool loopbac
         // mpv can time out its initial HTTP connection before a large first
         // piece is verified. Wait here without blocking cancel or selection.
         final waiting = Stopwatch()..start();
+        final deadline = TorrentReadDeadline(initialProgress: api.payload(handle), idleTimeout: const Duration(seconds: 90));
         void prime() {
           final first = api.read(handle, 0, 0, scratch, 1);
-          if (first == 0 && waiting.elapsed < const Duration(seconds: 90)) return;
+          if (first == 0 && !deadline.expired(waiting.elapsed, api.payload(handle))) return;
           startup?.cancel();
           pending = null;
           if (first <= 0) api.cancel(handle, 0);

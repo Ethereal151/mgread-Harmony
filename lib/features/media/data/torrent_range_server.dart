@@ -14,22 +14,43 @@ import 'dart:typed_data';
 typedef _Read = int Function(int requestId, int position, Uint8List target);
 typedef _Selection = ({String path, String mime, int size, _Read read, void Function(int) cancel});
 
+/// Wait for a verified piece while bytes are arriving, with idle and total limits.
+final class TorrentReadDeadline {
+  TorrentReadDeadline({required int initialProgress, required this.idleTimeout, this.maxTimeout = const Duration(minutes: 20)})
+    : _progress = initialProgress;
+
+  final Duration idleTimeout;
+  final Duration maxTimeout;
+  int _progress;
+  Duration _lastProgress = Duration.zero;
+
+  bool expired(Duration elapsed, int progress) {
+    if (progress > _progress) {
+      _progress = progress;
+      _lastProgress = elapsed;
+    }
+    return elapsed >= maxTimeout || elapsed - _lastProgress >= idleTimeout;
+  }
+}
+
 final class TorrentRangeServer {
-  TorrentRangeServer._(this._server, this._readTimeout) {
+  TorrentRangeServer._(this._server, this._readTimeout, this._payloadProgress) {
     _server.listen(_serve, onError: (Object _) {});
   }
 
   // A whole piece must be verified before mpv can read even its first byte.
   // Cold peers can take tens of seconds to unchoke and finish a large piece.
-  static const defaultReadTimeout = Duration(seconds: 75);
+  static const defaultReadTimeout = Duration(minutes: 20);
+  static const idleReadTimeout = Duration(seconds: 75);
 
-  static Future<TorrentRangeServer> bind({Duration readTimeout = defaultReadTimeout}) async {
+  static Future<TorrentRangeServer> bind({Duration readTimeout = defaultReadTimeout, int Function()? payloadProgress}) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    return TorrentRangeServer._(server, readTimeout);
+    return TorrentRangeServer._(server, readTimeout, payloadProgress);
   }
 
   final HttpServer _server;
   final Duration _readTimeout;
+  final int Function()? _payloadProgress;
   final _active = <int, _Reader>{};
   _Selection? _selection;
   int _nextId = 1;
@@ -134,14 +155,23 @@ final class TorrentRangeServer {
       final length = end - start + 1;
       final buffer = Uint8List(min(128 * 1024, length));
       final waiting = Stopwatch();
+      TorrentReadDeadline? deadline;
       var position = start;
       while (_active.containsKey(id) && position <= end) {
         final target = Uint8List.sublistView(buffer, 0, min(buffer.length, end - position + 1));
         final count = file.read(id, position, target);
-        if (count == 0 && waiting.elapsed < _readTimeout) {
+        if (count == 0) {
+          final progress = _payloadProgress?.call() ?? 0;
+          deadline ??= TorrentReadDeadline(
+            initialProgress: progress,
+            idleTimeout: _readTimeout < idleReadTimeout ? _readTimeout : idleReadTimeout,
+            maxTimeout: _readTimeout,
+          );
           waiting.start();
-          await Future<void>.delayed(const Duration(milliseconds: 60));
-          continue;
+          if (!deadline.expired(waiting.elapsed, progress)) {
+            await Future<void>.delayed(const Duration(milliseconds: 60));
+            continue;
+          }
         }
         if (count <= 0 || count > target.length) {
           reader.release();
@@ -155,6 +185,7 @@ final class TorrentRangeServer {
         waiting
           ..stop()
           ..reset();
+        deadline = null;
         // The last bytes have been copied. Release the native priority window
         // immediately, even if the client takes time to drain the TCP buffer.
         if (position + count > end) reader.release();
