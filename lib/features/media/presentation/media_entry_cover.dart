@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 
 import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/media/application/source_media_system_ui_controller.dart';
+import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 import 'package:mg_read/shared/presentation/widgets/default_content_cover_artwork.dart';
 
 enum MediaEntryKind {
@@ -37,19 +38,6 @@ enum MediaEntryKind {
     video => '视频暂时无法打开',
   };
 }
-
-const SystemUiOverlayStyle _mediaEntrySystemUiStyle = SystemUiOverlayStyle(
-  // Media fullscreen is requested asynchronously. Use the same black
-  // fallback as the cover letterbox until Android has hidden the bars.
-  statusBarColor: Colors.black,
-  statusBarIconBrightness: Brightness.light,
-  statusBarBrightness: Brightness.dark,
-  systemNavigationBarColor: Colors.black,
-  systemNavigationBarDividerColor: Colors.black,
-  systemNavigationBarIconBrightness: Brightness.light,
-  systemStatusBarContrastEnforced: false,
-  systemNavigationBarContrastEnforced: false,
-);
 
 /// Keeps portrait immersive mode aligned with one mounted media presentation.
 final class SourceMediaImmersiveScope extends StatefulWidget {
@@ -203,7 +191,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
     final hasCoverArtwork = bytes != null && bytes.isNotEmpty;
     final hasFailure = failureMessage != null;
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: _mediaEntrySystemUiStyle,
+      value: AppSystemUiStyle.entryOverlay(context),
       child: MotionMaterial(
         color: Colors.black,
         child: Stack(

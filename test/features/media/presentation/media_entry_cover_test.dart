@@ -61,7 +61,7 @@ void main() {
   testWidgets('shows the local novel cover immediately while audio prepares', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.light(),
+        theme: AppTheme.light().copyWith(platform: TargetPlatform.ohos),
         home: MediaEntryCoverSurface(kind: MediaEntryKind.audio, title: '测试听书', coverBytes: _onePixelPng, onExit: () {}),
       ),
     );
@@ -154,7 +154,7 @@ void main() {
     testWidgets('fills the ${kind.name} viewport with artwork behind safe insets without stretching it', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
-          theme: AppTheme.light(),
+          theme: AppTheme.light().copyWith(platform: TargetPlatform.ohos),
           home: MediaQuery(
             data: const MediaQueryData(size: Size(800, 600), padding: EdgeInsets.fromLTRB(24, 48, 24, 32)),
             child: MediaEntryCoverSurface(kind: kind, title: '测试媒体', coverBytes: _onePixelPng, onExit: () {}),
@@ -162,6 +162,11 @@ void main() {
         ),
       );
 
+      final overlay = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(find.byType(AnnotatedRegion<SystemUiOverlayStyle>)).value;
+      expect(overlay.statusBarColor, Colors.transparent);
+      expect(overlay.systemNavigationBarColor, Colors.transparent);
+      expect(overlay.systemNavigationBarDividerColor, Colors.transparent);
+      expect(overlay.statusBarIconBrightness, Brightness.light);
       final image = tester.widget<Image>(find.byKey(const Key('media-entry-cover-image')));
       expect(image.fit, BoxFit.contain);
       expect(tester.getRect(find.byKey(const Key('media-entry-cover-image'))), const Rect.fromLTWH(0, 0, 800, 600));

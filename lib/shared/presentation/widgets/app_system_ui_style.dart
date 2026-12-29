@@ -25,12 +25,34 @@ final class AppSystemUiStyle extends StatefulWidget {
   final Color navigationBarColor;
   final Widget child;
 
+  // HarmonyOS draws its gesture indicator over the actual page. Keep the
+  // three-button area transparent too, including when restoring from media.
+  static Color pageNavigationBarColor(ThemeData theme) =>
+      theme.platform.name == 'ohos' ? Colors.transparent : theme.scaffoldBackgroundColor;
+
+  /// Let the cover or gradient extend into the OHOS insets. Android keeps
+  /// its black letterbox fallback while the immersive request is pending.
+  static SystemUiOverlayStyle entryOverlay(BuildContext context) {
+    final background = Theme.of(context).platform.name == 'ohos' ? Colors.transparent : Colors.black;
+    return SystemUiOverlayStyle(
+      statusBarColor: background,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: background,
+      systemNavigationBarDividerColor: background,
+      systemNavigationBarIconBrightness: Brightness.light,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarContrastEnforced: false,
+    );
+  }
+
   @override
   State<AppSystemUiStyle> createState() => _AppSystemUiStyleState();
 }
 
 final class _AppSystemUiStyleState extends State<AppSystemUiStyle> with WidgetsBindingObserver {
   bool _syncScheduled = false;
+  Brightness? _visibleBrightness;
 
   @override
   void initState() {
@@ -64,11 +86,15 @@ final class _AppSystemUiStyleState extends State<AppSystemUiStyle> with WidgetsB
     super.didChangeDependencies();
     // Subscribe to route and tab visibility as well as theme changes. A page
     // kept alive behind a reader/player must not change the foreground bars.
-    ModalRoute.of(context);
+    final current = ModalRoute.isCurrentOf(context) != false;
     // ignore: deprecated_member_use
-    TickerMode.of(context);
-    Theme.of(context);
-    _scheduleNativeSync();
+    final enabled = TickerMode.of(context);
+    final brightness = Theme.of(context).brightness;
+    // A theme transition can produce many intermediate surface colors. Only
+    // enqueue a window update when contrast changes or this route reappears.
+    final previous = _visibleBrightness;
+    _visibleBrightness = current && enabled ? brightness : null;
+    if (_visibleBrightness != null && previous != _visibleBrightness) _scheduleNativeSync();
   }
 
   void _scheduleNativeSync() {
@@ -87,7 +113,9 @@ final class _AppSystemUiStyleState extends State<AppSystemUiStyle> with WidgetsB
 
   Future<void> _syncNative() async {
     try {
-      final contentColor = Theme.of(context).colorScheme.onSurface;
+      // Match Flutter's OHOS embedding, which maps icon brightness to black
+      // or white. Restoring the cached window must yield the same foreground.
+      final contentColor = Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.black;
       await ReaderPlatform.instance.setApplicationSystemUiStyle(
         statusBarColor: _colorHex(widget.statusBarColor),
         navigationBarColor: _colorHex(widget.navigationBarColor),

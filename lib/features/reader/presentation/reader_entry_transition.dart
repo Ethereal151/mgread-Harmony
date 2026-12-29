@@ -25,21 +25,8 @@ import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/reader/application/reader_launch_request.dart';
 import 'package:mg_read/features/reader/presentation/reader_host_page.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 import 'package:mg_read/shared/presentation/widgets/default_content_cover_artwork.dart';
-
-const SystemUiOverlayStyle _readerEntrySystemUiStyle = SystemUiOverlayStyle(
-  // The immersive request is asynchronous. Keep the system-bar fallback
-  // aligned with the black letterbox around the entry artwork while Android
-  // is still showing the bars during that transition.
-  statusBarColor: Colors.black,
-  statusBarIconBrightness: Brightness.light,
-  statusBarBrightness: Brightness.dark,
-  systemNavigationBarColor: Colors.black,
-  systemNavigationBarDividerColor: Colors.black,
-  systemNavigationBarIconBrightness: Brightness.light,
-  systemStatusBarContrastEnforced: false,
-  systemNavigationBarContrastEnforced: false,
-);
 
 final class _ReaderEntryImmersiveLease {
   final Object _holder = Object();
@@ -144,7 +131,7 @@ class _ReaderEntryPreparationSurfaceState extends State<ReaderEntryPreparationSu
     return Theme(
       data: AppTheme.novelReader(),
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: _readerEntrySystemUiStyle,
+        value: AppSystemUiStyle.entryOverlay(context),
         child: PopScope<void>(
           canPop: false,
           onPopInvokedWithResult: (bool didPop, void result) {
@@ -414,7 +401,7 @@ class _ReaderEntryTransitionState extends State<ReaderEntryTransition> with Tick
               ),
               if (!_handoffComplete)
                 AnnotatedRegion<SystemUiOverlayStyle>(
-                  value: _readerEntrySystemUiStyle,
+                  value: AppSystemUiStyle.entryOverlay(context),
                   child: _ReaderEntryCover(
                     progress: entryProgress,
                     disappearance: handoff,

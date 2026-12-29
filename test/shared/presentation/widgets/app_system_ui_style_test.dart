@@ -2,7 +2,10 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/widgets/app_page_backdrop.dart';
 import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 
@@ -15,6 +18,35 @@ void main() {
     ReaderPlatform.instance = platform = _RecordingPlatform();
   });
   tearDown(() => ReaderPlatform.instance = previous);
+
+  testWidgets('OHOS restores transparent page insets and matching icons after a player route', (tester) async {
+    final navigator = GlobalKey<NavigatorState>();
+    Widget app(ThemeData theme) => MaterialApp(
+      navigatorKey: navigator,
+      theme: theme.copyWith(platform: TargetPlatform.ohos),
+      home: const AppPageBackdrop(style: AppPageBackdropStyle.home, child: SizedBox.expand()),
+    );
+    await tester.pumpWidget(app(AppTheme.light()));
+    expect(platform.lastStyle, ('#00000000', '#00000000', '#FF000000', '#FF000000'));
+    navigator.currentState!.push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const AnnotatedRegion<SystemUiOverlayStyle>(value: SystemUiOverlayStyle.light, child: SizedBox.expand()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    platform.colors.clear();
+    await tester.pumpWidget(app(AppTheme.dark()));
+    await tester.pumpAndSettle();
+    expect(platform.colors, isEmpty);
+
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    final region = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(find.byType(AnnotatedRegion<SystemUiOverlayStyle>));
+    expect(region.value.statusBarColor, Colors.transparent);
+    expect(region.value.systemNavigationBarColor, Colors.transparent);
+    expect(region.value.statusBarIconBrightness, Brightness.light);
+    expect(platform.lastStyle, ('#00000000', '#00000000', '#FFFFFFFF', '#FFFFFFFF'));
+  });
 
   testWidgets('inactive tabs cannot overwrite the visible tab on resume', (tester) async {
     final activeTab = ValueNotifier<int>(0);
@@ -66,6 +98,7 @@ Widget _page(Color color) => AppSystemUiStyle(statusBarColor: color, navigationB
 
 final class _RecordingPlatform extends ReaderPlatform {
   final List<String> colors = <String>[];
+  (String, String, String, String)? lastStyle;
 
   @override
   Future<void> setApplicationSystemUiStyle({
@@ -75,5 +108,6 @@ final class _RecordingPlatform extends ReaderPlatform {
     required String navigationBarContentColor,
   }) async {
     colors.add(statusBarColor);
+    lastStyle = (statusBarColor, navigationBarColor, statusBarContentColor, navigationBarContentColor);
   }
 }

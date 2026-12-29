@@ -2,8 +2,42 @@
 part of 'library_home_shell_test.dart';
 
 void _registerLibraryHomeShellBasics() {
+  testWidgets('keeps system bars aligned as the real shelf gains books and reading activity', (WidgetTester tester) async {
+    final preview = LibraryHomeFixtures.preview;
+    final states = <LibraryHomeViewData>[
+      LibraryHomeViewData.empty(),
+      LibraryHomeViewData(isPresentationFixture: false, continueReading: null, books: preview.books),
+      LibraryHomeViewData(isPresentationFixture: false, continueReading: preview.continueReading, books: preview.books),
+    ];
+
+    for (var index = 0; index < states.length; index++) {
+      await tester.pumpWidget(ProviderScope(child: _host(data: states[index], topInset: 24, bottomInset: 28)));
+      await settleWidgetImages(tester);
+
+      final top = find.byKey(const Key('library-home-top-backdrop'));
+      final page = find.byKey(const Key('app-page-backdrop-surface'));
+      final tokens = AppThemeTokens.of(tester.element(top));
+      final overlay = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+        find.ancestor(of: top, matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>)).first,
+      );
+      expect(overlay.value.statusBarColor, Colors.transparent);
+      expect(overlay.value.systemNavigationBarColor, Colors.transparent);
+      expect(tester.widget<ColoredBox>(page).color, tokens.pageBackground);
+      expect(Theme.of(tester.element(find.byType(AppBottomNavigation))).scaffoldBackgroundColor, tokens.pageBackground);
+      expect(tester.getRect(top).top, 0);
+      expect(tester.getRect(page).bottom, tester.getRect(find.byType(Scaffold)).bottom);
+      expect(tester.getRect(find.byType(AppBottomNavigation)).bottom, lessThanOrEqualTo(tester.getRect(page).bottom - 28));
+      if (index < 2) {
+        expect(tester.widget<ColoredBox>(top).color, index == 0 ? Colors.transparent : tokens.featureSurface);
+        expect(find.byKey(const Key('library-home-top-backdrop-cover')), findsNothing);
+      } else {
+        expect(find.byKey(const Key('library-home-top-backdrop-cover')), findsOneWidget);
+      }
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
+
   testWidgets('extends the home artwork behind the system inset while keeping the header below it', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(topInset: 24));
+    await tester.pumpWidget(ProviderScope(child: _host(topInset: 24)));
     await settleWidgetImages(tester);
 
     expect(tester.getRect(find.byKey(const Key('library-home-top-backdrop'))).top, 0);

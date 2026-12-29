@@ -250,6 +250,36 @@ void main() {
     expect(theme.colorScheme.primary, AppThemeColor.blue.accent);
   });
 
+  testWidgets('OHOS keeps both insets transparent throughout tab transitions', (tester) async {
+    final settings = await createTestAppSettings(themeMode: 'dark');
+    addTearDown(settings.close);
+    tester.view.padding = const FakeViewPadding(top: 36, bottom: 28);
+    addTearDown(tester.view.resetPadding);
+    await tester.pumpWidget(testMgReadApp(settings));
+    await tester.pumpAndSettle();
+
+    void checkInsets() {
+      final size = tester.view.physicalSize;
+      final root = tester.layers.first;
+      final upper = root.find<SystemUiOverlayStyle>(Offset(size.width / 2, 18));
+      final lower = root.find<SystemUiOverlayStyle>(Offset(size.width / 2, size.height - 14));
+      expect(upper?.statusBarColor, Colors.transparent);
+      expect(upper?.statusBarIconBrightness, Brightness.light);
+      expect(lower?.systemNavigationBarColor, Colors.transparent);
+    }
+
+    checkInsets();
+    for (final tab in ['discover', 'profile', 'home']) {
+      await tester.tap(find.byKey(Key('app-nav-$tab')));
+      await tester.pump();
+      checkInsets();
+      await tester.pump(const Duration(milliseconds: 80));
+      checkInsets();
+      await tester.pumpAndSettle();
+      checkInsets();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
+
   testWidgets('opens the profile route from the shared mobile navigation', (WidgetTester tester) async {
     final settings = await createTestAppSettings(themeMode: 'light');
     addTearDown(settings.close);

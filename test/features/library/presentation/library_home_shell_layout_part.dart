@@ -364,6 +364,7 @@ Widget _host({
   String? preparingBookId,
   bool disableAnimations = false,
   double topInset = 0,
+  double bottomInset = 0,
   TextScaler textScaler = TextScaler.noScaling,
   LibraryHomeLayoutMode initialLayoutMode = LibraryHomeLayoutMode.list,
   Future<void> Function(LibraryHomeLayoutMode mode)? onLayoutModeChanged,
@@ -375,8 +376,8 @@ Widget _host({
     data: MediaQueryData(
       disableAnimations: disableAnimations,
       textScaler: textScaler,
-      padding: EdgeInsets.only(top: topInset),
-      viewPadding: EdgeInsets.only(top: topInset),
+      padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
+      viewPadding: EdgeInsets.only(top: topInset, bottom: bottomInset),
     ),
     child: LibraryHomeShell(
       data: data ?? LibraryHomeFixtures.preview,

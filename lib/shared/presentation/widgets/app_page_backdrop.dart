@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 
 /// Theme-colored surface behind a primary navigation page.
 ///
@@ -19,6 +20,12 @@ class AppPageBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return ColoredBox(key: const Key('app-page-backdrop-surface'), color: tokens.pageBackground, child: child);
+    // Keep the native restore style inside the visible route. The home header
+    // can change from a solid surface to scrolling artwork without a route change.
+    return AppSystemUiStyle(
+      statusBarColor: Colors.transparent,
+      navigationBarColor: AppSystemUiStyle.pageNavigationBarColor(Theme.of(context)),
+      child: ColoredBox(key: const Key('app-page-backdrop-surface'), color: tokens.pageBackground, child: child),
+    );
   }
 }

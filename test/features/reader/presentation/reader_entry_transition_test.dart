@@ -56,16 +56,27 @@ void main() {
     expect(systemUi.last['immersiveMode'], isFalse);
   });
 
+  final ohosTheme = AppTheme.light().copyWith(platform: TargetPlatform.ohos);
+  void expectOhosCoverBars(WidgetTester tester) {
+    final cover = find.byKey(const Key('reader-entry-back'));
+    final region = find.ancestor(of: cover, matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>)).first;
+    final style = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(region).value;
+    expect(style.statusBarColor, Colors.transparent);
+    expect(style.systemNavigationBarColor, Colors.transparent);
+    expect(style.systemNavigationBarDividerColor, Colors.transparent);
+    expect(style.statusBarIconBrightness, Brightness.light);
+  }
+
   testWidgets('text loading holds immersion until the first content handoff', (WidgetTester tester) async {
     final systemUi = _recordReaderSystemUi();
     final dataSource = _ControlledDataSource();
-    await tester.pumpWidget(_readerApp(_request(dataSource: dataSource)));
+    await tester.pumpWidget(_readerApp(_request(dataSource: dataSource), appTheme: ohosTheme));
     await tester.pump();
 
     expect(systemUi.first['keepScreenOn'], isFalse);
     expect(systemUi.first['immersiveMode'], isTrue);
     expect(systemUi.last['immersiveMode'], isTrue);
-    expect(find.byType(AnnotatedRegion<SystemUiOverlayStyle>), findsWidgets);
+    expectOhosCoverBars(tester);
     expect(find.byKey(const ValueKey<String>('default-cover-kind-novel')), findsOneWidget);
 
     dataSource.complete();
@@ -87,13 +98,13 @@ void main() {
   testWidgets('comic loading holds immersion until the first image handoff', (WidgetTester tester) async {
     final systemUi = _recordReaderSystemUi();
     final dataSource = _ControlledComicDataSource();
-    await tester.pumpWidget(_readerApp(_comicRequest(dataSource: dataSource)));
+    await tester.pumpWidget(_readerApp(_comicRequest(dataSource: dataSource), appTheme: ohosTheme));
     await tester.pump();
 
     expect(systemUi.first['keepScreenOn'], isFalse);
     expect(systemUi.first['immersiveMode'], isTrue);
     expect(systemUi.last['immersiveMode'], isTrue);
-    expect(find.byType(AnnotatedRegion<SystemUiOverlayStyle>), findsWidgets);
+    expectOhosCoverBars(tester);
     expect(find.byKey(const ValueKey<String>('default-cover-kind-manga')), findsOneWidget);
 
     dataSource.completeImage();

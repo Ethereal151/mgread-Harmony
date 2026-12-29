@@ -8,7 +8,6 @@ library;
 
 import 'package:mg_read/features/local_import/application/local_import_controller.dart';
 import 'dart:async';
-import 'dart:io';
 import 'package:mg_read/features/tv_companion/application/companion_controller.dart';
 
 import 'package:flutter/material.dart';
@@ -43,6 +42,7 @@ import 'package:mg_read/features/media/presentation/source_audio_playback_host.d
 import 'package:mg_read/features/media/application/source_media_system_ui_controller.dart';
 import 'package:mg_read/features/reader/presentation/chapter_cache_task_bar.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
+import 'package:mg_read/shared/presentation/widgets/app_system_ui_style.dart';
 import 'package:mg_read/shared/presentation/widgets/tv_destination_action.dart';
 import 'package:mg_read/features/tv_companion/presentation/companion_connection_notice.dart';
 
@@ -318,6 +318,7 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
       onNavigationNotification: _handleNavigationNotification,
       builder: (BuildContext context, Widget? child) {
         final pageBackground = AppThemeTokens.of(context).pageBackground;
+        final navigationBarColor = AppSystemUiStyle.pageNavigationBarColor(Theme.of(context));
         return AppMotionScope(
           disabled: noAnimations,
           child: AnnotatedRegion<SystemUiOverlayStyle>(
@@ -326,12 +327,16 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
               // contrast here so a platform default color cannot flash above a
               // loading destination before that page supplies its own chrome.
               statusBarColor: Colors.transparent,
-              systemNavigationBarColor: Platform.operatingSystem == 'ohos' ? Colors.transparent : pageBackground,
-              systemNavigationBarDividerColor: Platform.operatingSystem == 'ohos' ? Colors.transparent : pageBackground,
+              systemNavigationBarColor: navigationBarColor,
+              systemNavigationBarDividerColor: navigationBarColor,
+              systemStatusBarContrastEnforced: false,
+              systemNavigationBarContrastEnforced: false,
             ),
             child: Stack(
               fit: StackFit.expand,
               children: <Widget>[
+                // Keep both transparent insets on the page surface during route fades.
+                ColoredBox(color: pageBackground),
                 TvModeScope(
                   enabled: tvMode,
                   onChanged: (value) => unawaited(settings.set(AppSettingKeys.tvMode, value)),

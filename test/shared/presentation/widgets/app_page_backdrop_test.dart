@@ -25,7 +25,7 @@ void main() {
       );
       final overlay = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(find.byType(AnnotatedRegion<SystemUiOverlayStyle>));
       final tokens = AppThemeTokens.of(tester.element(find.byKey(const Key('page-content'))));
-      expect(overlay.value.statusBarColor, style == AppPageBackdropStyle.home ? tokens.featureSurface : tokens.pageBackground);
+      expect(overlay.value.statusBarColor, Colors.transparent);
       expect(overlay.value.systemNavigationBarColor, tokens.pageBackground);
     }
   });
