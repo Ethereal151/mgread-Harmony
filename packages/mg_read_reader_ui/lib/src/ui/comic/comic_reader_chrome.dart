@@ -127,7 +127,11 @@ extension _ComicReaderChrome on _ComicReaderViewState {
       itemBuilder: (BuildContext context, int index) {
         final _ComicListEntry entry = entries[index];
         return switch (entry) {
-          _ComicImageEntry() => _buildImageTile(entry, palette, pageMode: true),
+          _ComicImageEntry() => SafeArea(
+            left: false,
+            right: false,
+            child: _buildImageTile(entry, palette, pageMode: true),
+          ),
           _ComicBoundaryEntry() => SizedBox.expand(
             child: Center(child: _buildBoundary(entry, palette)),
           ),

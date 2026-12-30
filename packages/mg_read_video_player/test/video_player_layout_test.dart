@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read_video_player/mg_read_video_player.dart';
@@ -79,6 +80,49 @@ void main() {
       expect(find.byKey(const Key('video-player-play-pause')), findsOneWidget);
     },
   );
+
+  testWidgets('revealing controls keeps video visible behind both bars', (
+    tester,
+  ) async {
+    const frame = Key('player-frame');
+    final controller = VideoPlayerController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: frame,
+        child: _playerApp(
+          backend: _Backend(surfaceColor: const Color(0xFF80C0FF)),
+          controller: controller,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controller.toggleControls();
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.controlsVisible, isFalse);
+    await tester.tapAt(const Offset(120, 220));
+    await tester.pump(kDoubleTapTimeout);
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.controlsVisible, isTrue);
+
+    // Sample empty space beside the controls, away from text and icons.
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(frame),
+    );
+    final pixels = await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      try {
+        final bytes = (await image.toByteData())!;
+        return [
+          for (final y in [12, image.height - 12])
+            bytes.getUint32((y * image.width + 2) * 4),
+        ];
+      } finally {
+        image.dispose();
+      }
+    });
+    expect(pixels, [0x80C0FFFF, 0x80C0FFFF]);
+  });
 
   testWidgets('top controls consume the status-bar inset exactly once', (
     tester,
@@ -528,6 +572,10 @@ final class _Store implements VideoPlaybackStateStore {
 }
 
 final class _Backend implements VideoPlaybackBackend {
+  _Backend({this.surfaceColor = Colors.black});
+
+  final Color surfaceColor;
+
   @override
   final ValueNotifier<VideoPlaybackBackendState> state =
       ValueNotifier<VideoPlaybackBackendState>(
@@ -539,7 +587,7 @@ final class _Backend implements VideoPlaybackBackend {
 
   @override
   Widget buildSurface({required BoxFit fit, Key? key}) =>
-      ColoredBox(key: key, color: Colors.black);
+      ColoredBox(key: key, color: surfaceColor);
 
   @override
   Future<void> open(

@@ -341,6 +341,53 @@ void _registerComicWidgetTests() {
     expect(tester.widget<PageView>(find.byType(PageView)).reverse, isFalse);
   });
 
+  for (final mode in <ComicReadingMode>[
+    ComicReadingMode.horizontalLeftToRight,
+    ComicReadingMode.horizontalRightToLeft,
+  ]) {
+    testWidgets('paged comic centers images inside system insets in $mode', (
+      WidgetTester tester,
+    ) async {
+      tester.view
+        ..physicalSize = const Size(400, 700)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const insets = EdgeInsets.only(top: 32, bottom: 24);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(400, 700),
+              padding: insets,
+              viewPadding: insets,
+            ),
+            child: ComicReaderView(
+              bookId: 'book',
+              dataSource: _FakeComicSource(),
+              stateStore: _MemoryComicStateStore()
+                ..preferences = ComicReaderPreferences.defaults.copyWith(
+                  readingMode: mode,
+                ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final image = find.byKey(
+        const ValueKey<String>('comic-reader-image-chapter-1-image-1'),
+      );
+      expect(image, findsOneWidget);
+      final pageRect = tester.getRect(find.byType(PageView));
+      final imageRect = tester.getRect(image);
+      expect(imageRect.top, pageRect.top + insets.top);
+      expect(imageRect.bottom, pageRect.bottom - insets.bottom);
+      final imageWidget = tester.widget<Image>(image);
+      expect(imageWidget.fit, BoxFit.contain);
+      expect(imageWidget.alignment, Alignment.center);
+    });
+  }
+
   testWidgets('comic catalog completes pages and centers the current chapter', (
     WidgetTester tester,
   ) async {

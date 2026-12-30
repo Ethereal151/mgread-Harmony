@@ -380,6 +380,9 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
             }
           }
           final effectiveFit = widget.pageMode ? BoxFit.contain : fit;
+          final alignment = widget.pageMode
+              ? Alignment.center
+              : Alignment.topCenter;
           final Widget content = Semantics(
             image: true,
             label: ComicReaderStrings.imageSemantics(widget.image.index + 1),
@@ -399,7 +402,7 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
                         return RawImage(
                           image: preview,
                           fit: effectiveFit,
-                          alignment: Alignment.topCenter,
+                          alignment: alignment,
                         );
                       }
                       // Keep the existing frame while a new size decodes.
@@ -428,7 +431,7 @@ class _ComicProgressiveImageTileState extends State<ComicProgressiveImageTile> {
                   },
                   // Fill only a measured tile so decode rounding leaves no seam.
                   fit: effectiveFit,
-                  alignment: Alignment.topCenter,
+                  alignment: alignment,
                   filterQuality: FilterQuality.medium,
                   errorBuilder:
                       (BuildContext context, Object error, StackTrace? stack) {

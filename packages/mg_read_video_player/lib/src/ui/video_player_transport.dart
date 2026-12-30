@@ -15,6 +15,11 @@ import 'video_player_rate.dart';
 import 'video_player_visuals.dart';
 import 'video_player_timeline.dart';
 
+/// Keeps white controls legible over bright frames without covering the video.
+const videoPlayerChromeShadows = <Shadow>[
+  Shadow(color: Color(0xCC000000), blurRadius: 4, offset: Offset(0, 1)),
+];
+
 class VideoPlayerTransport extends StatelessWidget {
   const VideoPlayerTransport({
     required this.controller,
@@ -49,14 +54,7 @@ class VideoPlayerTransport extends StatelessWidget {
     return Container(
       key: const Key('video-player-bottom-band'),
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Colors.transparent, Color(0x85000000), Color(0xE6000000)],
-          stops: [0, .36, 1],
-        ),
-      ),
+      color: Colors.transparent,
       child: SafeArea(
         top: false,
         child: LayoutBuilder(
@@ -101,6 +99,7 @@ class VideoPlayerTransport extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
+                    shadows: videoPlayerChromeShadows,
                   ),
                 ),
               ),
@@ -208,6 +207,7 @@ class VideoPlayerTransport extends StatelessWidget {
                             style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 12,
+                              shadows: videoPlayerChromeShadows,
                               fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
@@ -241,12 +241,17 @@ class VideoPlayerTransport extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                         ),
                         onPressed: onEpisodes,
-                        icon: const Icon(Icons.playlist_play_rounded, size: 24),
+                        icon: const Icon(
+                          Icons.playlist_play_rounded,
+                          size: 24,
+                          shadows: videoPlayerChromeShadows,
+                        ),
                         label: const Text(
                           '选集',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
+                            shadows: videoPlayerChromeShadows,
                           ),
                         ),
                       )
@@ -309,7 +314,11 @@ Widget videoPlayerControl(
         hoverColor: Colors.white12,
         focusColor: Colors.white24,
       ),
-      icon: Icon(icon, size: size),
+      icon: Icon(
+        icon,
+        size: size,
+        shadows: circular ? null : videoPlayerChromeShadows,
+      ),
     ),
   ),
 );
@@ -351,6 +360,7 @@ class _TimeReadoutState extends State<_TimeReadout> {
             style: const TextStyle(
               color: Colors.white,
               fontSize: 14,
+              shadows: videoPlayerChromeShadows,
               fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),

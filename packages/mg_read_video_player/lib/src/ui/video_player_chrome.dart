@@ -139,18 +139,7 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                         pointer ? 16 : 6,
                         24,
                       ),
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Color(0xD9000000),
-                            Color(0x80000000),
-                            Colors.transparent,
-                          ],
-                          stops: [0, .5, 1],
-                        ),
-                      ),
+                      color: Colors.transparent,
                       child: SafeArea(
                         bottom: false,
                         child: Row(
@@ -177,6 +166,7 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                                       color: Colors.white,
                                       fontSize: pointer ? 19 : 16,
                                       fontWeight: FontWeight.w600,
+                                      shadows: videoPlayerChromeShadows,
                                     ),
                                   ),
                                   const SizedBox(height: 2),
@@ -187,6 +177,7 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                                             ? Icons.graphic_eq_rounded
                                             : Icons.pause_rounded,
                                         size: 15,
+                                        shadows: videoPlayerChromeShadows,
                                         color: snapshot.playing
                                             ? const Color(0xFFFF464D)
                                             : Colors.white70,
@@ -200,6 +191,7 @@ final class _VideoPlayerChromeState extends State<VideoPlayerChrome> {
                                           style: const TextStyle(
                                             color: Color(0xFFD0D0D0),
                                             fontSize: 13,
+                                            shadows: videoPlayerChromeShadows,
                                           ),
                                         ),
                                       ),
