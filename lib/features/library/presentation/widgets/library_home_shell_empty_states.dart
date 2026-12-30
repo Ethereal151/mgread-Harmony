@@ -1,7 +1,7 @@
-/// 书架首页的提示、无进度与首次使用空状态。
+/// 书架首页的提示与首次使用空状态。
 ///
 /// 职责：
-/// - 渲染书架壳内部的反馈横幅和空状态。
+/// - 渲染书架壳内部的反馈横幅和首次使用引导。
 /// - 保持首次使用引导的语义、操作回调与视觉组成集中。
 ///
 /// 注意：
@@ -47,42 +47,6 @@ class _ActionFeedbackBanner extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _NoReadingProgressCard extends StatelessWidget {
-  const _NoReadingProgressCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.featureSurface,
-        border: Border.all(color: tokens.divider),
-        borderRadius: AppRadii.card,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.section),
-        child: Row(
-          children: <Widget>[
-            Icon(Icons.menu_book_outlined, color: tokens.accent),
-            const SizedBox(width: AppSpacing.regular),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text('从书架开始阅读', style: theme.textTheme.titleMedium),
-                  const SizedBox(height: AppSpacing.compact),
-                  Text('阅读进度接入本地资料后会显示在这里。', style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
-                ],
-              ),
-            ),
-          ],
         ),
       ),
     );

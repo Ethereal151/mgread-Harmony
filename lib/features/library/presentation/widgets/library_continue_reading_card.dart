@@ -49,9 +49,9 @@ class LibraryContinueReadingCard extends StatelessWidget {
         builder: (BuildContext context, BoxConstraints constraints) {
           final bool compact = constraints.maxWidth < AppSpacing.compactCardStackBreakpoint;
           final double textScale = MediaQuery.textScalerOf(context).scale(AppTypography.sectionTitle) / AppTypography.sectionTitle;
-          final double baseHeight = showBackdrop ? (compact ? 172 : 196) : (compact ? 208 : 220);
+          final double coverHeight = showBackdrop ? (compact ? 108 : 132) : (compact ? 182 : 192);
+          final double baseHeight = coverHeight + (showBackdrop ? 64 : 14);
           final double cardHeight = baseHeight + (textScale.clamp(1, 1.5) - 1) * 140;
-          final double coverHeight = showBackdrop ? (compact ? 108 : 132) : (compact ? 194 : 206);
           final double coverWidth = coverHeight * 0.68;
           final Widget content = Stack(
             children: <Widget>[
@@ -107,7 +107,7 @@ class LibraryContinueReadingCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     borderRadius: AppRadii.bookCover,
                     boxShadow: <BoxShadow>[
-                      BoxShadow(color: tokens.shadow.withValues(alpha: 0.22), blurRadius: 14, offset: const Offset(0, 4)),
+                      BoxShadow(color: tokens.shadow.withValues(alpha: 0.14), blurRadius: 12, offset: const Offset(0, 4)),
                     ],
                   ),
                   child: LibraryBookCover(
@@ -191,39 +191,48 @@ class _ContinueReadingDetails extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            key: const Key('continue-reading-title'),
-            data.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, height: 1.18, letterSpacing: -0.2),
-          ),
-          if (author != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.compact / 2),
-            Text(
-              key: const Key('continue-reading-author'),
-              '作者 · $author',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface, fontWeight: FontWeight.w600, height: 1.25),
-            ),
-          ],
-          if (description != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.compact / 2),
-            Expanded(
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: Text(
-                  key: const Key('continue-reading-description'),
-                  description,
-                  maxLines: 1,
+          // Center the available metadata between the toolbar and the fixed action.
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  key: const Key('continue-reading-title'),
+                  data.title,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface, height: 1.35),
+                  style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, height: 1.18, letterSpacing: -0.2),
                 ),
-              ),
+                if (author != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.compact),
+                  Text(
+                    key: const Key('continue-reading-author'),
+                    '作者 · $author',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurface,
+                      fontWeight: FontWeight.w500,
+                      height: 1.25,
+                    ),
+                  ),
+                ],
+                if (description != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.compact / 2),
+                  Flexible(
+                    child: Text(
+                      key: const Key('continue-reading-description'),
+                      description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface, height: 1.35),
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ] else
-            const Spacer(),
+          ),
           Align(
             alignment: Alignment.center,
             child: _ContinueReadingAction(
@@ -310,7 +319,7 @@ class _ContinueReadingAction extends StatelessWidget {
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: AppRadii.continueReadingAction,
-              boxShadow: <BoxShadow>[BoxShadow(color: tokens.accent.withValues(alpha: 0.24), blurRadius: 10, offset: const Offset(0, 4))],
+              boxShadow: <BoxShadow>[BoxShadow(color: tokens.accent.withValues(alpha: 0.14), blurRadius: 8, offset: const Offset(0, 3))],
             ),
             child: ClipRRect(
               borderRadius: AppRadii.continueReadingAction,

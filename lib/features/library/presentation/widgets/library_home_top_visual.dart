@@ -40,8 +40,8 @@ enum _BackdropStyle { gentle, strong, frosted, softFocus, subtle, verySubtle, cl
 class _LibraryHomeTopVisualState extends State<LibraryHomeTopVisual> {
   bool get _showStylePreview => const bool.fromEnvironment('MGREAD_HOME_BACKDROP_PREVIEW');
 
-  // 正式版本默认使用微模糊；其他效果只用于调试预览。
-  _BackdropStyle _style = _BackdropStyle.subtle;
+  // 柔化放大的封面文字，保留背景主色。
+  _BackdropStyle _style = _BackdropStyle.gentle;
 
   @override
   Widget build(BuildContext context) {
@@ -92,7 +92,7 @@ class _LibraryHomeTopVisualState extends State<LibraryHomeTopVisual> {
                             coverBytes: data.coverBytes,
                             coverRequest: data.coverRequest,
                             assetPath: data.coverAssetPath,
-                            isBlurred: false,
+                            isBlurred: data.isCoverBlurred,
                             clipToBounds: false,
                             alignment: Alignment.center,
                             width: constraints.maxWidth,

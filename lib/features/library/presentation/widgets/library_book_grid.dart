@@ -181,7 +181,7 @@ class LibraryBookGridItem extends StatelessWidget {
                             top: AppSpacing.compact,
                             child: DecoratedBox(
                               decoration: BoxDecoration(
-                                color: data.unreadChapterCount > 0 ? theme.colorScheme.surfaceContainerHigh : tokens.accent,
+                                color: data.unreadChapterCount > 0 ? tokens.accentSoft : tokens.accent,
                                 borderRadius: AppRadii.pill,
                                 border: Border.all(color: theme.colorScheme.outlineVariant),
                                 boxShadow: <BoxShadow>[
@@ -196,7 +196,7 @@ class LibraryBookGridItem extends StatelessWidget {
                                         child: Text(
                                           data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
                                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                            color: theme.colorScheme.onSurface,
+                                            color: tokens.accent,
                                             fontSize: 11,
                                             height: 1,
                                             fontWeight: FontWeight.w600,
@@ -409,7 +409,7 @@ class _GridBookMenuState extends State<_GridBookMenu> {
         boxShadow: isEmphasized ? <BoxShadow>[BoxShadow(color: tokens.shadow.withValues(alpha: 0.1), blurRadius: 6)] : const <BoxShadow>[],
       ),
       child: SizedBox.square(
-        dimension: 32,
+        dimension: 28,
         child: Center(
           child: AnimatedOpacity(
             duration: AppMotion.effectiveDuration(context, AppMotion.micro),

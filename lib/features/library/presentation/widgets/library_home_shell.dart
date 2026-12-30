@@ -9,7 +9,7 @@
 /// - 不在 build() 中执行持久化；删除由显式回调在动画后提交。
 /// - 当前滚动控制器只由本壳持有并在销毁时释放。
 /// - 分区筛选局部更新；顶部封面背景覆盖状态栏，交互内容仍按安全区下沿布局。
-/// - 首次空书架用页面标题替代继续阅读背景，分区沿用相同的布局位置。
+/// - 没有阅读记录时直接显示页面标题和书架，首次空书架另有导入引导。
 /// - 桌面将封面、简介和书架约束在居中的可读宽度内，窄屏仍跟随可用宽度。
 ///
 library;
@@ -198,17 +198,17 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
   }
 
   Widget _buildTopSliver(BuildContext context, double pagePadding) {
-    final showWelcomeHeader = _isFirstRunEmpty && !widget.showLoading;
+    final current = widget.showLoading ? null : widget.data.continueReading;
     return SliverToBoxAdapter(
       child: LibraryHomeTopVisual(
-        continueReading: widget.data.continueReading,
-        emptyBackgroundColor: showWelcomeHeader ? Colors.transparent : null,
+        continueReading: current,
+        emptyBackgroundColor: Colors.transparent,
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             pagePadding,
             MediaQuery.paddingOf(context).top + AppSpacing.pageHeaderTopPaddingFor(context),
             pagePadding,
-            _isFirstRunEmpty ? 0 : AppSpacing.compact,
+            current == null ? 0 : AppSpacing.compact,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,15 +220,15 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                   children: <Widget>[
                     Stack(
                       children: <Widget>[
-                        if (!widget.showLoading && !_isFirstRunEmpty)
+                        if (current != null)
                           KeyedSubtree(
                             key: const Key('library-mobile-layout'),
-                            child: RepaintBoundary(key: const Key('library-stable-reading-surface'), child: _buildReadingSurface(context)),
+                            child: RepaintBoundary(key: const Key('library-stable-reading-surface'), child: _buildReadingSurface(current)),
                           ),
                         Transform.translate(
-                          offset: showWelcomeHeader ? Offset.zero : const Offset(0, -8),
+                          offset: current == null ? Offset.zero : const Offset(0, -8),
                           child: LibraryHomeTopBar(
-                            title: showWelcomeHeader ? '首页' : null,
+                            title: current == null ? '首页' : null,
                             onImportLocal: widget.callbacks.onImportLocal,
                             onRefresh: () {
                               unawaited(_handleRefresh());
@@ -255,7 +255,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                         },
                       ),
                     ],
-                    if (!_isFirstRunEmpty) const SizedBox(height: AppSpacing.regular),
+                    if (current != null) const SizedBox(height: AppSpacing.regular),
                   ],
                 ),
               ),
@@ -307,11 +307,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
 
   bool get _isFirstRunEmpty => !widget.data.isPresentationFixture && widget.data.continueReading == null && widget.data.books.isEmpty;
 
-  Widget _buildReadingSurface(BuildContext context) {
-    final LibraryContinueReadingViewData? continueReading = widget.data.continueReading;
-    if (continueReading == null) {
-      return const _NoReadingProgressCard();
-    }
+  Widget _buildReadingSurface(LibraryContinueReadingViewData continueReading) {
     return GestureDetector(
       key: const Key('continue-reading-surface-tap'),
       behavior: HitTestBehavior.opaque,

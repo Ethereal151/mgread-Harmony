@@ -71,9 +71,38 @@ void main() {
     expect(tester.getSize(badge).height, 20);
     expect(decoration.borderRadius, AppRadii.pill);
     expect(decoration.border!.top.width, 0.5);
+    final AppThemeTokens tokens = AppThemeTokens.of(tester.element(badge));
+    expect(decoration.color, tokens.accentSoft);
+    expect(tester.widget<Text>(find.text('99+')).style!.color, tokens.accent);
     expect(find.text('99+'), findsOneWidget);
     expect(find.byTooltip('未读128章'), findsOneWidget);
     expect(tester.getRect(badge).overlaps(tester.getRect(find.byType(IconButton))), isFalse);
+  });
+
+  testWidgets('reserves only the trailing space used by the book', (WidgetTester tester) async {
+    await _setViewport(tester, const Size(390, 300));
+    LibraryBookListItemViewData book({String? activity, int unread = 0}) => LibraryBookListItemViewData(
+      id: 'long-title',
+      title: '这是一本用于检查书架标题可用宽度的长篇小说',
+      coverVariant: LibraryCoverVariant.dusk,
+      status: LibraryBookStatus.local,
+      activityLabel: activity,
+      unreadChapterCount: unread,
+    );
+    Future<double> titleWidth(LibraryBookListItemViewData item, {bool showMenu = true}) async {
+      await tester.pumpWidget(_host(presentation: LibraryBookListPresentation.shelf, book: item, showMenu: showMenu));
+      await tester.pumpAndSettle();
+      final Finder title = find.descendant(of: find.byType(LibraryBookListItem), matching: find.text(item.title));
+      expect(tester.widget<Text>(title).maxLines, 1);
+      if (showMenu) expect(tester.getSize(find.byType(IconButton)).width, greaterThanOrEqualTo(48));
+      return tester.getSize(title).width;
+    }
+
+    final double withTime = await titleWidth(book(activity: '1小时前', unread: 3));
+    final double withMenu = await titleWidth(book(unread: 3));
+    final double withoutTrailing = await titleWidth(book(), showMenu: false);
+    expect(withMenu - withTime, closeTo(AppSpacing.bookListTrailingWidth - AppSpacing.minimumTouchTarget, 0.1));
+    expect(withoutTrailing - withMenu, closeTo(AppSpacing.minimumTouchTarget + AppSpacing.compact, 0.1));
   });
 
   testWidgets('labels every content type and uses manga units on a narrow shelf', (WidgetTester tester) async {
@@ -138,6 +167,7 @@ Widget _host({
   LibraryBookListItemViewData? book,
   ValueChanged<LibraryBookListItemViewData>? onOpenBook,
   ValueChanged<LibraryBookListItemViewData>? onBookMore,
+  bool showMenu = true,
 }) {
   return ProviderScope(
     child: MaterialApp(
@@ -149,7 +179,7 @@ Widget _host({
             books: <LibraryBookListItemViewData>[book ?? _book],
             presentation: presentation,
             onOpenBook: onOpenBook ?? (_) {},
-            onBookMore: onBookMore ?? (_) {},
+            onBookMore: showMenu ? onBookMore ?? (_) {} : null,
           ),
         ),
       ),

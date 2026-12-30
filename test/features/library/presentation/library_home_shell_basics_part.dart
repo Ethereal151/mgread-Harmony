@@ -28,7 +28,14 @@ void _registerLibraryHomeShellBasics() {
       expect(tester.getRect(page).bottom, tester.getRect(find.byType(Scaffold)).bottom);
       expect(tester.getRect(find.byType(AppBottomNavigation)).bottom, lessThanOrEqualTo(tester.getRect(page).bottom - 28));
       if (index < 2) {
-        expect(tester.widget<ColoredBox>(top).color, index == 0 ? Colors.transparent : tokens.featureSurface);
+        expect(tester.widget<ColoredBox>(top).color, Colors.transparent);
+        expect(find.descendant(of: top, matching: find.text('首页')), findsOneWidget);
+        expect(find.byKey(const Key('continue-reading-cta')), findsNothing);
+        if (index == 1) {
+          expect(find.byKey(const Key('library-first-run-welcome')), findsNothing);
+          expect(find.text(preview.books.first.title), findsOneWidget);
+          expect(tester.getRect(top).height, lessThanOrEqualTo(24 + AppSpacing.pageHeaderTopPadding + AppSpacing.minimumTouchTarget));
+        }
         expect(find.byKey(const Key('library-home-top-backdrop-cover')), findsNothing);
       } else {
         expect(find.byKey(const Key('library-home-top-backdrop-cover')), findsOneWidget);
@@ -93,6 +100,39 @@ void _registerLibraryHomeShellBasics() {
     expect(backdrop.contains(readingSurface.topLeft), isTrue);
     expect(backdrop.bottom, greaterThanOrEqualTo(readingSurface.bottom));
     expect(backdrop.right, greaterThanOrEqualTo(readingSurface.right));
+  });
+
+  testWidgets('keeps a local book without a synopsis clear of the toolbar and respects hidden covers', (tester) async {
+    await _setViewport(tester, const Size(390, 844));
+    final data = LibraryHomeViewData(
+      isPresentationFixture: false,
+      continueReading: const LibraryContinueReadingViewData(
+        bookId: 'local-book',
+        title: '灯塔来信',
+        author: '林舟',
+        chapter: '第1章',
+        progress: 0.25,
+        lastReadLabel: '上次阅读',
+        isCoverBlurred: true,
+        coverVariant: LibraryCoverVariant.ocean,
+        coverAssetPath: 'assets/fixtures/home_covers/deep_space.png',
+      ),
+      books: LibraryHomeFixtures.preview.books,
+    );
+    await tester.pumpWidget(_host(data: data, topInset: 40));
+    await settleWidgetImages(tester);
+
+    for (final key in ['library-home-top-backdrop-cover', 'continue-reading-flat-cover']) {
+      expect(tester.widget<LibraryBookCover>(find.byKey(Key(key))).isBlurred, isTrue);
+    }
+    expect(find.byKey(const Key('continue-reading-description')), findsNothing);
+    final title = tester.getRect(find.byKey(const Key('continue-reading-title')));
+    final author = tester.getRect(find.byKey(const Key('continue-reading-author')));
+    final toolbar = tester.getRect(find.byType(LibraryHomeTopBar));
+    final action = tester.getRect(find.byKey(const Key('continue-reading-cta')));
+    expect(title.top - toolbar.bottom, greaterThanOrEqualTo(AppSpacing.compact));
+    expect(action.top - author.bottom, greaterThanOrEqualTo(AppSpacing.compact));
+    expect(action.height, greaterThanOrEqualTo(AppSpacing.minimumTouchTarget));
   });
 
   testWidgets('shows preparation only on the selected shelf entry', (WidgetTester tester) async {

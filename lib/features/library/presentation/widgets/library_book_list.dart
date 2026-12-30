@@ -292,10 +292,13 @@ class LibraryBookListItem extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     final bool showAttentionIndicator = presentation.showAttentionIndicator && data.hasAttentionIndicator;
+    final activityLabel = presentation.showActivityLabel ? data.activityLabel : null;
+    final showMoreAction = presentation.showOverflowAction && (onMore != null || (actions.isNotEmpty && onAction != null));
+    final hasTrailing = isPreparing || activityLabel != null || showMoreAction || showAttentionIndicator || data.unreadChapterCount > 0;
     final String semanticLabel = _bookListItemLabel(
       title: '${data.title}，${data.contentKindLabel}',
       subtitle: data.subtitle,
-      activityLabel: presentation.showActivityLabel ? data.activityLabel : null,
+      activityLabel: activityLabel,
       hasAttentionIndicator: showAttentionIndicator,
     );
 
@@ -339,18 +342,21 @@ class LibraryBookListItem extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: AppSpacing.compact),
-                _BookListTrailing(
-                  data: data,
-                  onMore: onMore,
-                  actions: actions,
-                  onAction: onAction,
-                  presentation: presentation,
-                  showAttentionIndicator: showAttentionIndicator,
-                  theme: theme,
-                  tokens: tokens,
-                  isPreparing: isPreparing,
-                ),
+                if (hasTrailing) ...<Widget>[
+                  const SizedBox(width: AppSpacing.compact),
+                  _BookListTrailing(
+                    data: data,
+                    onMore: onMore,
+                    actions: actions,
+                    onAction: onAction,
+                    activityLabel: activityLabel,
+                    showMoreAction: showMoreAction,
+                    showAttentionIndicator: showAttentionIndicator,
+                    theme: theme,
+                    tokens: tokens,
+                    isPreparing: isPreparing,
+                  ),
+                ],
               ],
             ),
           ),
@@ -470,7 +476,8 @@ class _BookListTrailing extends StatelessWidget {
     required this.onMore,
     required this.actions,
     required this.onAction,
-    required this.presentation,
+    required this.activityLabel,
+    required this.showMoreAction,
     required this.showAttentionIndicator,
     required this.theme,
     required this.tokens,
@@ -481,7 +488,8 @@ class _BookListTrailing extends StatelessWidget {
   final VoidCallback? onMore;
   final List<LibraryBookListAction> actions;
   final ValueChanged<LibraryBookListAction>? onAction;
-  final LibraryBookListPresentation presentation;
+  final String? activityLabel;
+  final bool showMoreAction;
   final bool showAttentionIndicator;
   final ThemeData theme;
   final AppThemeTokens tokens;
@@ -489,11 +497,10 @@ class _BookListTrailing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool showMoreAction = presentation.showOverflowAction && (onMore != null || (actions.isNotEmpty && onAction != null));
-    final String? activityLabel = presentation.showActivityLabel ? data.activityLabel : null;
+    final activityLabel = this.activityLabel;
 
     return SizedBox(
-      width: AppSpacing.bookListTrailingWidth,
+      width: activityLabel == null ? AppSpacing.minimumTouchTarget : AppSpacing.bookListTrailingWidth,
       height: AppSpacing.listCoverHeight,
       child: Stack(
         children: <Widget>[
@@ -566,9 +573,12 @@ class _BookListTrailing extends StatelessWidget {
                   child: ExcludeSemantics(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: tokens.notification,
+                        color: data.unreadChapterCount > 0 ? tokens.accentSoft : tokens.notification,
                         borderRadius: AppRadii.pill,
-                        border: Border.all(color: tokens.surface, width: 0.5),
+                        border: Border.all(
+                          color: data.unreadChapterCount > 0 ? tokens.accent.withValues(alpha: 0.24) : tokens.surface,
+                          width: 0.5,
+                        ),
                       ),
                       child: data.unreadChapterCount > 0
                           ? Container(
@@ -581,7 +591,7 @@ class _BookListTrailing extends StatelessWidget {
                                 child: Text(
                                   data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
                                   style: theme.textTheme.labelSmall?.copyWith(
-                                    color: theme.colorScheme.onError,
+                                    color: tokens.accent,
                                     fontSize: 10,
                                     height: 1,
                                     fontWeight: FontWeight.w700,
