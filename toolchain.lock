@@ -3,17 +3,17 @@
 
 [source]
 upstream_url = "https://github.com/lingy-Mg/mg_read.git"
-upstream_commit = "d61464b6dbbd268eed0681ede1a776a51e9832b3"
+upstream_commit = "b7c8dd8d8cf8933f3a800a54af33cab6d91806b2"
 target_url = "https://github.com/Ethereal151/mgread-Harmony.git"
 target_main_commit = "d8c014d11007efe78982b8166dc4cd2aada2677f"
-working_branch = "oh-3.44.9-dev3.12.2"
+working_branch = "oh-3.47.9-release"
 
 [flutter]
-version = "3.44.9+ohos-0.0.1-canary1"
-framework_revision = "d7f5b90c59"
-engine_revision = "5a2a6a42cc"
-dart_version = "3.12.2"
-sdk_path = "D:\\f-ohos-3449"
+version = "3.47.9+ohos-1.0.0"
+framework_revision = "2f83867d12f973f7f6bdade417e494f957c0f2ae"
+engine_revision = "89c39edfdfae2949f6806e4a315c0c08522238b7"
+dart_version = "3.13.7"
+sdk_path = "E:\\f-ohos-3479"
 ohos_enabled = true
 
 [build]
@@ -44,18 +44,17 @@ ohos_x64_target = "x86_64-unknown-linux-ohos"
 
 [application]
 name = "mg_read"
-version = "0.9.199+317"
-dart_constraint = "^3.12.2"
+version = "0.20.4+616"
+dart_constraint = "^3.13.0"
 lockfile = "pubspec.lock"
 
 [baseline]
-pub_get = "pass"
-flutter_analyze = "fail: 3 pre-existing warnings"
-flutter_test = "incomplete: stopped after 669 passed and 28 failed"
-windows_debug_build = "blocked: Windows Developer Mode/symlink support is disabled"
-ohos_debug_hap = "blocked: no ohos entry module exists yet"
-connected_devices = "Windows desktop, Edge; no OHOS device or emulator"
+pub_get = "pass: enforce-lockfile"
+flutter_analyze = "pass: lib"
+flutter_test = "pass: app_motion_policy_test; audio host test did not complete"
+ohos_toolchain = "pass: debug-arm64 contract"
+ohos_debug_hap = "not run: existing OHOS workspace changes preserved"
 
 [known_issues]
 git_lfs = "Upstream commit references missing LFS objects for Darwin arm64 and Windows x64 runtime binaries; checkout used GIT_LFS_SKIP_SMUDGE=1."
-pub_get_lock_drift = "flutter pub get selected six older transitive versions under the current SDK; pubspec.lock was restored to the upstream commit and was not changed."
+ohos_dependency_compatibility = "Retain go_router 17.3.0, flutter_riverpod 3.4.2 and window_manager 0.5.2 for OHOS compatibility."
