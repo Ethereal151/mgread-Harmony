@@ -13,7 +13,11 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
             : const Duration(milliseconds: 180),
         child: Stack(
           children: <Widget>[
-            Align(alignment: Alignment.topCenter, child: _buildTopBar()),
+            Align(
+              alignment: Alignment.topCenter,
+              // Include the status inset in the toolbar's fade and palette.
+              child: ColoredBox(color: _palette.panel, child: _buildTopBar()),
+            ),
             Align(alignment: Alignment.bottomCenter, child: _buildBottomBar()),
           ],
         ),

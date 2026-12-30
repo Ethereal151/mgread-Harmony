@@ -8,7 +8,10 @@
 /// - 不启动真实播放器、Runtime、网络或平台媒体后端。
 library;
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -151,6 +154,39 @@ void main() {
   });
 
   for (final kind in MediaEntryKind.values) {
+    testWidgets('keeps the OHOS ${kind.name} loading gradient continuous across both insets', (tester) async {
+      final boundary = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light().copyWith(platform: TargetPlatform.ohos),
+          home: MediaQuery(
+            data: const MediaQueryData(padding: EdgeInsets.only(top: 48, bottom: 32), disableAnimations: true),
+            child: RepaintBoundary(
+              key: boundary,
+              child: MediaEntryCoverSurface(kind: kind, title: '测试', coverBytes: null, onExit: () {}),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final surface = tester.renderObject<RenderRepaintBoundary>(find.byKey(boundary));
+      await tester.runAsync(() async {
+        final image = await surface.toImage();
+        try {
+          final pixels = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+          for (final row in [48, image.height - 32]) {
+            final offset = (row * image.width + image.width ~/ 2) * 4;
+            for (var channel = 0; channel < 3; channel++) {
+              final before = pixels.getUint8(offset - image.width * 4 + channel);
+              expect(pixels.getUint8(offset + channel), closeTo(before, 2), reason: 'inset at row $row');
+            }
+          }
+        } finally {
+          image.dispose();
+        }
+      });
+    });
+
     testWidgets('fills the ${kind.name} viewport with artwork behind safe insets without stretching it', (tester) async {
       await tester.pumpWidget(
         MaterialApp(

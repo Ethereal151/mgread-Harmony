@@ -59,16 +59,24 @@ part 'comic_reader_precise_progress.dart';
 
 const Color _comicReaderChromeColor = Color(0xFF17191B);
 
-const _comicReaderImmersiveSystemUiStyle = SystemUiOverlayStyle(
-  statusBarColor: Colors.transparent,
-  statusBarIconBrightness: Brightness.light,
-  statusBarBrightness: Brightness.dark,
-  systemNavigationBarColor: Colors.transparent,
-  systemNavigationBarDividerColor: Colors.transparent,
-  systemNavigationBarIconBrightness: Brightness.light,
-  systemStatusBarContrastEnforced: false,
-  systemNavigationBarContrastEnforced: false,
-);
+SystemUiOverlayStyle _comicReaderImmersiveSystemUiStyle(double brightness) {
+  // The brightness mask dims the white page behind both transparent bars.
+  final surface = Color.lerp(Colors.black, Colors.white, brightness)!;
+  final background = ThemeData.estimateBrightnessForColor(surface);
+  final icons = background == Brightness.light
+      ? Brightness.dark
+      : Brightness.light;
+  return SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: icons,
+    statusBarBrightness: background,
+    systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarIconBrightness: icons,
+    systemStatusBarContrastEnforced: false,
+    systemNavigationBarContrastEnforced: false,
+  );
+}
 
 const _comicReaderControlsSystemUiStyle = SystemUiOverlayStyle(
   statusBarColor: _comicReaderChromeColor,
@@ -411,7 +419,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: _controlsVisible
           ? _comicReaderControlsSystemUiStyle
-          : _comicReaderImmersiveSystemUiStyle,
+          : _comicReaderImmersiveSystemUiStyle(_preferences.brightness),
       child: ReaderKeyboardInput(
         focusNode: _focusNode,
         controlsVisible: _controlsVisible,
@@ -502,6 +510,32 @@ class _ComicReaderViewState extends State<ComicReaderView>
                           ),
                         ),
                       ),
+                      // A dark page can scroll behind the clock. Fade the white
+                      // backing out inside the inset, before applying brightness.
+                      if (!_controlsVisible && _topPadding > 0)
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          height: _topPadding,
+                          child: const IgnorePointer(
+                            child: DecoratedBox(
+                              key: ValueKey('comic-status-bar-backdrop'),
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Color(0xCCFFFFFF),
+                                    Color(0xCCFFFFFF),
+                                    Color(0x00FFFFFF),
+                                  ],
+                                  stops: [0, .75, 1],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       IgnorePointer(
                         child: ColoredBox(
                           color: Colors.black.withValues(

@@ -27,6 +27,29 @@ class _AnimatedWarmComicSource extends _FakeComicSource {
 }
 
 void _registerComicCacheTests() {
+  testWidgets('uses light system icons on a dimmed comic surface', (
+    WidgetTester tester,
+  ) async {
+    final store = _MemoryComicStateStore()
+      ..preferences = const ComicReaderPreferences(brightness: .25);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComicReaderView(
+          bookId: 'book',
+          dataSource: _FakeComicSource(),
+          stateStore: store,
+        ),
+      ),
+    );
+    await _decodeFirstComicImage(tester);
+    final region = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+      find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+    );
+    expect(region.value.statusBarIconBrightness, Brightness.light);
+    expect(region.value.statusBarBrightness, Brightness.dark);
+    expect(region.value.systemNavigationBarIconBrightness, Brightness.light);
+  });
+
   testWidgets('owns transparent system bars while the comic chapter loads', (
     WidgetTester tester,
   ) async {
@@ -44,8 +67,9 @@ void _registerComicCacheTests() {
       find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
     );
     expect(region.value.statusBarColor, Colors.transparent);
-    expect(region.value.statusBarIconBrightness, Brightness.light);
+    expect(region.value.statusBarIconBrightness, Brightness.dark);
     expect(region.value.systemNavigationBarColor, Colors.transparent);
+    expect(region.value.systemNavigationBarIconBrightness, Brightness.dark);
     expect(region.value.systemStatusBarContrastEnforced, isFalse);
   });
 

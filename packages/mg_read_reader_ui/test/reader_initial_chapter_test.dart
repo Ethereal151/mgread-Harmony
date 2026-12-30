@@ -57,6 +57,46 @@ void main() {
     expect(region.value.systemStatusBarContrastEnforced, isFalse);
   });
 
+  testWidgets('paints the status inset with the visible text toolbar', (
+    WidgetTester tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 24);
+    addTearDown(tester.view.reset);
+    final controller = TextReaderController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TextReaderView(
+          bookId: 'toolbar-inset-book',
+          controller: controller,
+          dataSource: const _InitialChapterDataSource(),
+          stateStore: const _EmptyStateStore(),
+        ),
+      ),
+    );
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    });
+    await tester.pumpAndSettle();
+    await controller.showControls();
+    await tester.pumpAndSettle();
+    final bar = find.byKey(const ValueKey<String>('reader-primary-top-bar'));
+    final insetSurface = find.ancestor(
+      of: bar,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is ColoredBox && widget.color == const Color(0xFFFFFCF6),
+      ),
+    );
+    expect(insetSurface, findsOneWidget);
+    expect(tester.getTopLeft(insetSurface).dy, 0);
+    expect(tester.getTopLeft(bar).dy, 24);
+    await controller.hideControls();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('opens the first chapter when no reading progress exists', (
     WidgetTester tester,
   ) async {

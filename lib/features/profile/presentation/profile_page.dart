@@ -144,7 +144,10 @@ class _ProfilePageState extends State<ProfilePage> {
       body: AppPageBackdrop(
         style: AppPageBackdropStyle.profile,
         child: SafeArea(
+          // With extendBody, padding includes the floating navigation. Reserve
+          // only the physical gesture area outside the scrolling viewport.
           bottom: false,
+          minimum: EdgeInsets.only(bottom: MediaQuery.viewPaddingOf(context).bottom),
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final split = constraints.maxWidth >= 900 && MediaQuery.textScalerOf(context).scale(1) <= 1.3;
@@ -168,7 +171,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           pagePadding,
                           AppSpacing.pageHeaderTopPaddingFor(context),
                           pagePadding,
-                          AppSpacing.profileContentBottomSafeDistance + MediaQuery.viewPaddingOf(context).bottom,
+                          AppSpacing.profileContentBottomSafeDistance,
                         ),
                         children: <Widget>[
                           ProfileTopBar(

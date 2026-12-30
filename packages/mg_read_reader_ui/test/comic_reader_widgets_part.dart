@@ -681,6 +681,9 @@ void _registerComicWidgetTests() {
   testWidgets('tapping the comic reader middle area closes visible controls', (
     WidgetTester tester,
   ) async {
+    tester.view.padding = const FakeViewPadding(top: 96);
+    addTearDown(tester.view.resetPadding);
+    final backdrop = find.byKey(const ValueKey('comic-status-bar-backdrop'));
     final controller = ComicReaderController();
     addTearDown(controller.dispose);
     await tester.pumpWidget(
@@ -700,11 +703,17 @@ void _registerComicWidgetTests() {
     );
     await tester.pump();
     expect(controller.snapshot.controlsVisible, isTrue);
+    expect(backdrop, findsNothing);
     final regionWithControls = tester
         .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
           find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
         );
     expect(regionWithControls.value.statusBarColor, const Color(0xFF17191B));
+    expect(regionWithControls.value.statusBarIconBrightness, Brightness.light);
+    expect(
+      regionWithControls.value.systemNavigationBarIconBrightness,
+      Brightness.light,
+    );
     expect(
       regionWithControls.value.systemNavigationBarColor,
       const Color(0xFF17191B),
@@ -723,11 +732,21 @@ void _registerComicWidgetTests() {
     );
     await tester.pump();
     expect(controller.snapshot.controlsVisible, isFalse);
+    expect(tester.getRect(backdrop).top, 0);
+    expect(tester.getRect(backdrop).bottom, 96 / tester.view.devicePixelRatio);
     final regionWithoutControls = tester
         .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
           find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
         );
     expect(regionWithoutControls.value.statusBarColor, Colors.transparent);
+    expect(
+      regionWithoutControls.value.statusBarIconBrightness,
+      Brightness.dark,
+    );
+    expect(
+      regionWithoutControls.value.systemNavigationBarIconBrightness,
+      Brightness.dark,
+    );
     expect(
       regionWithoutControls.value.systemNavigationBarColor,
       Colors.transparent,

@@ -190,6 +190,9 @@ final class MediaEntryCoverSurface extends StatelessWidget {
     final bytes = coverBytes;
     final hasCoverArtwork = bytes != null && bytes.isNotEmpty;
     final hasFailure = failureMessage != null;
+    // The fallback fills the safe area. On OHOS paint just one gradient
+    // across the viewport so its shadow and corners cannot outline the insets.
+    final usePageGradient = !hasFailure && Theme.of(context).platform.name == 'ohos';
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: AppSystemUiStyle.entryOverlay(context),
       child: MotionMaterial(
@@ -211,6 +214,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                   ),
                 ),
               ),
+            if (hasFailure) const Positioned.fill(child: ColoredBox(color: Colors.black38)),
             SafeArea(
               child: LayoutBuilder(
                 builder: (BuildContext context, BoxConstraints constraints) {
@@ -225,9 +229,11 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(22),
-                              boxShadow: <BoxShadow>[
-                                BoxShadow(color: Colors.black.withValues(alpha: .28), blurRadius: 30, offset: const Offset(0, 16)),
-                              ],
+                              boxShadow: usePageGradient
+                                  ? null
+                                  : <BoxShadow>[
+                                      BoxShadow(color: Colors.black.withValues(alpha: .28), blurRadius: 30, offset: const Offset(0, 16)),
+                                    ],
                             ),
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(22),
@@ -236,8 +242,8 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                                 title: title,
                                 width: coverWidth,
                                 height: coverHeight,
-                                startColor: tokens.coverIndigoStart,
-                                endColor: tokens.coverOceanEnd,
+                                startColor: usePageGradient ? Colors.transparent : tokens.coverIndigoStart,
+                                endColor: usePageGradient ? Colors.transparent : tokens.coverOceanEnd,
                                 foregroundColor: Colors.white.withValues(alpha: .96),
                                 borderRadius: BorderRadius.circular(22),
                               ),
@@ -249,7 +255,6 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                     fit: StackFit.expand,
                     children: [
                       if (!hasFailure && placeholder != null) Align(alignment: const Alignment(0, -.08), child: placeholder),
-                      if (hasFailure) const Positioned.fill(child: ColoredBox(color: Colors.black38)),
                       Padding(
                         padding: hasFailure ? const EdgeInsets.only(top: 48) : EdgeInsets.zero,
                         child: Align(

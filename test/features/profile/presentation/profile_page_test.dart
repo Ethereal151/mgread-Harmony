@@ -14,6 +14,18 @@ import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 
 void main() {
+  testWidgets('keeps scrolling profile rows above the gesture inset', (tester) async {
+    await _setViewport(tester, const Size(390, 844));
+    await tester.pumpWidget(_host(bottomInset: 28));
+    await tester.pumpAndSettle();
+    final list = find.byKey(const Key('profile-page-content'));
+    expect(tester.getRect(list).bottom, 844 - 28);
+    await tester.drag(list, const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(list).bottom, 844 - 28);
+    expect(tester.getRect(find.byKey(const Key('app-page-backdrop-surface'))).bottom, 844);
+  });
+
   testWidgets('places the Android profile header directly below the system inset', (WidgetTester tester) async {
     await tester.pumpWidget(_host(topInset: 24));
     await tester.pumpAndSettle();
@@ -292,6 +304,7 @@ Widget _host({
   VoidCallback? onToggleTheme,
   ValueChanged<String>? onPendingSettingRequested,
   double topInset = 0,
+  double bottomInset = 0,
   TextScaler? textScaler,
 }) {
   return MaterialApp(
@@ -301,8 +314,8 @@ Widget _host({
       final MediaQueryData mediaQuery = MediaQuery.of(context);
       return MediaQuery(
         data: mediaQuery.copyWith(
-          padding: EdgeInsets.only(top: topInset),
-          viewPadding: EdgeInsets.only(top: topInset),
+          padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
+          viewPadding: EdgeInsets.only(top: topInset, bottom: bottomInset),
           textScaler: textScaler ?? mediaQuery.textScaler,
         ),
         child: child ?? const SizedBox.shrink(),

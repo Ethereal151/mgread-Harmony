@@ -33,3 +33,7 @@ SHA-256 基线。
 经用户授权，本次仅调整小说、漫画、音频、视频加载页及视频播放页的系统栏样式。鸿蒙端让页面背景延伸到
 透明系统栏，保留原有显隐、方向及会话行为。仅更新 `reader_entry_transition.dart`、`media_entry_cover.dart`
 和 `video_player_stage.dart` 的校验值。
+
+经用户授权，模拟器复验后的定向解冻仅涉及小说工具栏的状态栏底色、漫画系统栏图标明暗和音视频加载页
+在系统栏处的背景衔接。对应校验值仅更新 `text_reader_chrome_widgets.dart`、`comic_reader_view.dart`
+和 `media_entry_cover.dart`。阅读与播放逻辑保持冻结。
