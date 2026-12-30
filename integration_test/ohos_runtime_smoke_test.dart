@@ -40,7 +40,7 @@ void main() {
     expect(productCapabilities.supportsOhosSourceSystemProxy, isTrue);
     expect(productCapabilities.supportsOhosPlayerHttpProxy, isFalse);
     expect(productCapabilities.supportsOhosVideoBufferedPosition, isTrue);
-    expect(productCapabilities.supportsOhosVideoEnhancement, isFalse);
+    expect(productCapabilities.supportsOhosVideoEnhancement, isTrue);
     expect(productCapabilities.supportsOhosSystemVolume, isFalse);
     expect(productCapabilities.supportsOhosReaderVolumeKeys, isTrue);
 

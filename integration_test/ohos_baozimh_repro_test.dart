@@ -7,8 +7,8 @@ import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
 const _artifactBaseUrl = String.fromEnvironment('OHOS_BAOZIMH_ARTIFACT_BASE_URL', defaultValue: 'http://127.0.0.1:64524');
 const _pluginId = 'org.mgread.baozimh-com';
-const _version = '1.0.6';
-const _artifactFile = 'org.mgread.baozimh-com-1.0.6.mgplugin.js';
+const _version = '1.0.13';
+const _artifactFile = 'org.mgread.baozimh-com-1.0.13.mgplugin.js';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();

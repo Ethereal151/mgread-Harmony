@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
@@ -15,18 +16,19 @@ void main() {
   testWidgets('book detail reference surface renders in light mode', (WidgetTester tester) async {
     final gateway = _ReferenceDetailGateway();
     await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: _ReferenceDetailEntry(gateway: gateway),
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: _ReferenceDetailEntry(gateway: gateway),
+        ),
       ),
     );
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('source-content-detail-sheet')), findsOneWidget);
     expect(find.byKey(const Key('source-detail-cover')), findsOneWidget);
-    expect(find.byKey(const Key('source-detail-source-url')), findsOneWidget);
-    expect(find.byKey(const Key('source-detail-latest-chapter-url'), skipOffstage: false), findsOneWidget);
     expect(find.byKey(const Key('source-detail-catalog-url'), skipOffstage: false), findsOneWidget);
+    expect(find.text('当前来源：起点中文网', skipOffstage: false), findsOneWidget);
 
     await binding.convertFlutterSurfaceToImage();
     await tester.pump();

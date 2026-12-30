@@ -20,7 +20,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('feedback-page-content')), findsOneWidget);
-    expect(find.text('当前不提供应用内提交'), findsOneWidget);
+    expect(find.text('反馈内容会公开，请勿填写账号、密码等隐私信息。'), findsOneWidget);
     expect(find.text(ohosGithubFeedbackUrl), findsOneWidget);
     expect(find.byKey(const Key('feedback-open-github')), findsOneWidget);
     await tester.tap(find.byKey(const Key('feedback-open-github')));

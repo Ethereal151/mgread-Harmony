@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:mg_read_video_player/mg_read_video_player.dart';
 import 'package:mgread_ohos_media/mgread_ohos_media.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 
@@ -12,8 +13,8 @@ import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
 /// single-file artifact over HDC; no source code is copied into the HAP.
 const _artifactBaseUrl = String.fromEnvironment('OHOS_JUZI_ARTIFACT_BASE_URL', defaultValue: 'http://127.0.0.1:64524');
 const _pluginId = 'org.mgread.juzi-tv';
-const _version = '1.1.2';
-const _artifactFile = 'org.mgread.juzi-tv-1.1.2.mgplugin.js';
+const _version = '1.1.6';
+const _artifactFile = 'org.mgread.juzi-tv-1.1.6.mgplugin.js';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -178,17 +179,27 @@ Future<void> _playVideo(WidgetTester tester, Map<String, Object?> request, Plugi
   });
   addTearDown(subscription.cancel);
   addTearDown(() => OhosMediaClient.instance.command('dispose', sessionId));
-  final opened = await OhosMediaClient.instance.openVideo(
-    sessionId: sessionId,
-    uri: Uri.parse(url as String),
-    headers: headers,
-    resourceType: type == PluginMediaResourceType.hls ? 'hls' : 'video',
-    initialPosition: Duration.zero,
-    play: false,
+  final surface = createOhosVideoPlaybackBackend();
+  addTearDown(surface.dispose);
+  await tester.pumpWidget(
+    Directionality(
+      textDirection: TextDirection.ltr,
+      child: surface.buildSurface(fit: BoxFit.contain),
+    ),
   );
-  expect(opened.textureId, isNotNull);
-  await tester.pumpWidget(Texture(textureId: opened.textureId!));
-  await OhosMediaClient.instance.command('play', sessionId);
+  await tester.pump();
+  final opened = await OhosMediaClient.instance
+      .openVideo(
+        sessionId: sessionId,
+        uri: Uri.parse(url as String),
+        headers: headers,
+        resourceType: type == PluginMediaResourceType.hls ? 'hls' : 'video',
+        initialPosition: Duration.zero,
+        play: false,
+      )
+      .timeout(const Duration(seconds: 45));
+  expect(opened.sessionId, sessionId);
+  await OhosMediaClient.instance.command('play', sessionId).timeout(const Duration(seconds: 30));
   await firstFrame.future.timeout(const Duration(seconds: 45));
   await position.future.timeout(const Duration(seconds: 45));
   expect(events.any((event) => event.kind == 'playing' || event.kind == 'state' && event.value == 'playing'), isTrue);

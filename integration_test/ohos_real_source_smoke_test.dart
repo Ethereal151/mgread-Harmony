@@ -14,20 +14,20 @@ import 'package:mg_read/features/reader/data/content_library_source_text_reader.
 const String _artifactBaseUrl = String.fromEnvironment('OHOS_REAL_SOURCE_ARTIFACT_BASE_URL', defaultValue: 'http://127.0.0.1:64524');
 
 const List<_SourceSpec> _sources = <_SourceSpec>[
-  _SourceSpec(pluginId: 'org.mgread.35ge-info', version: '1.0.2', query: '斗破苍穹', artifactFile: 'org.mgread.35ge-info-1.0.2.mgplugin.js'),
-  _SourceSpec(pluginId: 'org.mgread.deqi-novel', version: '1.0.0', query: '斗破苍穹', artifactFile: 'org.mgread.deqi-novel-1.0.0.mgplugin.js'),
+  _SourceSpec(pluginId: 'org.mgread.35ge-info', version: '1.0.8', query: '斗破苍穹', artifactFile: 'org.mgread.35ge-info-1.0.8.mgplugin.js'),
+  _SourceSpec(pluginId: 'org.mgread.deqi-novel', version: '1.0.4', query: '斗破苍穹', artifactFile: 'org.mgread.deqi-novel-1.0.4.mgplugin.js'),
   _SourceSpec(
     pluginId: 'org.mgread.fanqie-novel',
-    version: '1.0.0',
+    version: '1.0.11',
     query: '旧版书',
-    artifactFile: 'org.mgread.fanqie-novel-1.0.0.mgplugin.js',
+    artifactFile: 'org.mgread.fanqie-novel-1.0.11.mgplugin.js',
   ),
-  _SourceSpec(pluginId: 'org.mgread.midu-novel', version: '1.0.0', query: '斗破苍穹', artifactFile: 'org.mgread.midu-novel-1.0.0.mgplugin.js'),
+  _SourceSpec(pluginId: 'org.mgread.midu-novel', version: '1.0.4', query: '斗破苍穹', artifactFile: 'org.mgread.midu-novel-1.0.4.mgplugin.js'),
   _SourceSpec(
     pluginId: 'org.mgread.shukuge-365',
-    version: '1.0.2',
+    version: '1.0.10',
     query: '斗破苍穹',
-    artifactFile: 'org.mgread.shukuge-365-1.0.2.mgplugin.js',
+    artifactFile: 'org.mgread.shukuge-365-1.0.10.mgplugin.js',
   ),
 ];
 
