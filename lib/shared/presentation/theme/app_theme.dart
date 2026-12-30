@@ -406,6 +406,10 @@ class AppThemeTokens extends ThemeExtension<AppThemeTokens> {
 
   /// Bounds contrast even when the artwork is pure black or pure white.
   Color get coverBackdropScrim => pageBackground.withValues(alpha: pageBackground.computeLuminance() < 0.1 ? 0.80 : 0.94);
+
+  /// Distinct from the page even when no artwork scrolls behind the bar.
+  Color get navigationBackdrop => mutedSurface.withValues(alpha: pageBackground.computeLuminance() < 0.1 ? 0.86 : 0.97);
+
   final Color coverDuskStart;
   final Color coverDuskEnd;
   final Color coverDawnStart;
@@ -542,7 +546,9 @@ abstract final class AppSpacing {
 
   /// Compact controls retain at least 40 logical pixels on both axes.
   static const double compactTouchTarget = unit * 10;
-  static const double sectionControlHeight = compactTouchTarget + unit;
+
+  /// Visible track height. The surrounding space remains tappable.
+  static const double sectionControlHeight = unit * 8;
   static const double statusFilterHeight = unit * 6;
   static const double mobileViewportWidth = 390;
   static const double mobileContentMaxWidth = mobileViewportWidth;

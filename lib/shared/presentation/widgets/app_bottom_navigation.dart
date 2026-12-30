@@ -85,7 +85,7 @@ class AppBottomNavigation extends StatelessWidget implements PreferredSizeWidget
             child: DecoratedBox(
               key: const Key('app-bottom-navigation-backdrop'),
               decoration: BoxDecoration(
-                color: tokens.coverBackdropScrim,
+                color: tokens.navigationBackdrop,
                 border: Border.all(color: tokens.divider.withValues(alpha: 0.86)),
                 borderRadius: AppRadii.card,
                 boxShadow: <BoxShadow>[

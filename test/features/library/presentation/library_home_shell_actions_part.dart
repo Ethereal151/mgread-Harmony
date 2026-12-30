@@ -179,6 +179,12 @@ void _registerLibraryHomeShellActions() {
     final Rect sections = tester.getRect(find.byKey(const Key('library-list-heading-row')));
     expect(title.center.dy, closeTo(more.center.dy, 0.1));
     expect(more.top, greaterThanOrEqualTo(24));
-    expect(sections.top - tester.getRect(topBar).bottom, AppSpacing.compact);
+    // The hit area extends into both gaps around the visible segment track.
+    final headerBottom = tester.getRect(topBar).bottom;
+    final welcomeTop = tester.getTopLeft(find.byKey(const Key('library-first-run-welcome'))).dy;
+    expect(sections.height, greaterThanOrEqualTo(AppSpacing.compactTouchTarget));
+    expect(sections.top, greaterThanOrEqualTo(headerBottom));
+    expect(sections.center.dy, (headerBottom + welcomeTop) / 2);
+    expect(welcomeTop - headerBottom, AppSpacing.sectionControlHeight + 2 * AppSpacing.compact);
   });
 }

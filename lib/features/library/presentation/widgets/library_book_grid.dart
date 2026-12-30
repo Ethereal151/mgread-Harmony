@@ -250,8 +250,8 @@ class LibraryBookGridItem extends StatelessWidget {
               // Keep the menu independently reachable by screen readers.
               if (!isPreparing && showMenu)
                 Positioned(
-                  right: 0,
-                  top: 0,
+                  right: AppSpacing.unit,
+                  top: AppSpacing.unit,
                   child: SizedBox.square(
                     dimension: AppSpacing.compactTouchTarget,
                     child: _GridBookMenu(book: data, actions: actions, onAction: onAction, onMore: onMore),
@@ -415,7 +415,7 @@ class _GridBookMenuState extends State<_GridBookMenu> {
             duration: AppMotion.effectiveDuration(context, AppMotion.micro),
             curve: AppMotion.navigationCurve,
             opacity: isEmphasized ? 1 : 0.68,
-            child: const Icon(Icons.more_vert_rounded, size: 17),
+            child: Icon(Icons.more_vert_rounded, size: 17, color: Theme.of(context).colorScheme.onSurface),
           ),
         ),
       ),

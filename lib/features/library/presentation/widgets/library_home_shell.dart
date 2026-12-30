@@ -158,7 +158,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                               SliverPadding(
                                 padding: EdgeInsets.fromLTRB(
                                   pagePadding,
-                                  AppSpacing.compact,
+                                  _sectionGap,
                                   pagePadding,
                                   AppSpacing.bottomNavigationContentBottomPadding + MediaQuery.viewPaddingOf(context).bottom,
                                 ),
@@ -365,6 +365,9 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
     if (widget.callbacks.onDeleteBook != null) _deleteBookAction,
   ];
 
+  // The transparent edges of the segment hit areas already provide part of the gap.
+  static const _sectionGap = AppSpacing.compact - (AppSpacing.compactTouchTarget - AppSpacing.sectionControlHeight) / 2;
+
   Widget _buildLibraryListHeader(({LibraryHomeSection section, LibraryStatusFilter filter}) selection) {
     return Column(
       children: <Widget>[
@@ -392,7 +395,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
             ],
           ],
         ),
-        const SizedBox(height: AppSpacing.compact),
+        const SizedBox(height: _sectionGap),
       ],
     );
   }

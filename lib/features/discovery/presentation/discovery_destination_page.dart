@@ -141,7 +141,7 @@ class DiscoveryDestinationPage extends ConsumerWidget {
       ),
       DiscoveryPageStatus.noSources => _DiscoveryStateContent(
         key: const Key('discovery-no-sources'),
-        icon: Icons.extension_off_rounded,
+        icon: Icons.explore_outlined,
         title: '没有可用数据源',
         message: '请安装或启用支持小说、漫画、音频或视频的数据源。',
         actionLabel: '管理数据源',
@@ -179,7 +179,10 @@ class DiscoveryDestinationPage extends ConsumerWidget {
                 )
               : MotionAppBarSurface(
                   child: AppBar(
-                    toolbarHeight: AppSpacing.pageHeaderHeight,
+                    // Match the title center on Home and Profile, including the safe-area gap.
+                    toolbarHeight: AppSpacing.minimumTouchTarget + 2 * AppSpacing.pageHeaderTopPaddingFor(context),
+                    titleSpacing: AppSpacing.compactPagePadding,
+                    actionsPadding: const EdgeInsetsDirectional.only(end: AppSpacing.compactPagePadding),
                     title: const AppPageTitle(title: '发现'),
                     actions: [
                       if (openSearch != null)
@@ -611,7 +614,16 @@ class _DiscoveryStateContent extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (loading) MotionCircularProgressIndicator(color: tokens.accent) else Icon(icon, size: 48, color: tokens.mutedText),
+          if (loading)
+            MotionCircularProgressIndicator(color: tokens.accent)
+          else
+            DecoratedBox(
+              decoration: BoxDecoration(shape: BoxShape.circle, color: tokens.accentSoft),
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.regular),
+                child: Icon(icon, size: 32, color: tokens.accent),
+              ),
+            ),
           const SizedBox(height: AppSpacing.comfortable),
           Text(title, style: theme.textTheme.titleMedium),
           const SizedBox(height: AppSpacing.compact),

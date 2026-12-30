@@ -91,6 +91,10 @@ void main() {
         expect(_contrast(colors.onSurface, backdrop), greaterThanOrEqualTo(4.5));
         expect(_contrast(tokens.mutedText, backdrop), greaterThanOrEqualTo(4.5));
         expect(_contrast(tokens.accent, backdrop), greaterThanOrEqualTo(4.5));
+        final navigation = Color.alphaBlend(tokens.navigationBackdrop, artwork);
+        final inactive = Color.alphaBlend(colors.onSurface.withValues(alpha: 0.82), navigation);
+        expect(_contrast(tokens.accent, navigation), greaterThanOrEqualTo(4.5));
+        expect(_contrast(inactive, navigation), greaterThanOrEqualTo(4.5));
       }
     }
   });

@@ -112,8 +112,8 @@ class _SearchHistoryRowState extends State<_SearchHistoryRow> {
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
     final textTheme = Theme.of(context).textTheme;
-    return SizedBox(
-      height: AppSpacing.searchHistoryChipHeight,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: AppSpacing.searchHistoryChipHeight),
       child: Row(
         children: <Widget>[
           Text('历史', style: textTheme.titleSmall),
@@ -467,14 +467,15 @@ class _SearchHistoryChip extends StatelessWidget {
       child: InkWell(
         onTap: onPressed,
         borderRadius: AppRadii.control,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: AppSpacing.minimumTouchTarget, minHeight: AppSpacing.searchHistoryChipHeight),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: (AppSpacing.searchHistoryChipHeight - AppSpacing.discoveryChipVisualHeight) / 2),
-            child: Ink(
-              decoration: BoxDecoration(color: tokens.mutedSurface, borderRadius: AppRadii.pill),
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.regular),
-              child: Center(widthFactor: 1, child: Text(label, maxLines: 1, style: Theme.of(context).textTheme.bodySmall)),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: (AppSpacing.searchHistoryChipHeight - AppSpacing.sectionControlHeight) / 2),
+          child: Ink(
+            decoration: BoxDecoration(color: tokens.mutedSurface, borderRadius: AppRadii.control),
+            child: Container(
+              constraints: const BoxConstraints(minWidth: AppSpacing.minimumTouchTarget, minHeight: AppSpacing.sectionControlHeight),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
+              alignment: Alignment.center,
+              child: Text(label, maxLines: 1, style: Theme.of(context).textTheme.bodySmall),
             ),
           ),
         ),
