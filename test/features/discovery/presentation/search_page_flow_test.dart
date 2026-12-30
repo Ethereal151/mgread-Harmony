@@ -200,7 +200,17 @@ void main() {
     expect(historyScroll.scrollDirection, Axis.horizontal);
     expect(find.descendant(of: find.byType(SearchSuggestionSections), matching: find.byType(Scrollbar)), findsNothing);
 
-    await tester.tap(find.text('诡秘之主').first);
+    final keyword = find.descendant(of: find.byKey(const Key('search-history-scroll')), matching: find.text('诡秘之主'));
+    final chip = find.ancestor(of: keyword, matching: find.byType(InkWell)).first;
+    for (final target in [
+      chip,
+      find.byKey(const Key('search-history-clear')),
+      find.byKey(const Key('search-hot-1')),
+      find.byKey(const Key('search-source-selector')),
+    ]) {
+      expect(tester.getSize(target).shortestSide, greaterThanOrEqualTo(40), reason: target.toString());
+    }
+    await tester.tapAt(tester.getTopLeft(chip) + const Offset(3, 3));
     await tester.pumpAndSettle();
 
     expect(gateway.queries, <String>['诡秘之主']);

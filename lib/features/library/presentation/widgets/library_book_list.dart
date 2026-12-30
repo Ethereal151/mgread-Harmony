@@ -328,8 +328,8 @@ class LibraryBookListItem extends StatelessWidget {
                 ),
                 const SizedBox(width: AppSpacing.compact + AppSpacing.unit),
                 Expanded(
-                  child: SizedBox(
-                    height: AppSpacing.listCoverHeight,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: AppSpacing.listCoverHeight),
                     child: Semantics(
                       button: true,
                       label: semanticLabel,
@@ -382,15 +382,17 @@ class LibraryMetadataTag extends StatelessWidget {
       child: ExcludeSemantics(
         child: DecoratedBox(
           decoration: BoxDecoration(color: background, borderRadius: AppRadii.pill),
-          child: SizedBox(
-            height: AppSpacing.metadataTagHeight,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: AppSpacing.metadataTagHeight),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
               child: Align(
                 widthFactor: 1,
+                heightFactor: 1,
                 alignment: Alignment.center,
                 child: Text(
                   data.label,
+                  maxLines: 1,
                   style: theme.textTheme.bodySmall?.copyWith(color: foreground, fontWeight: FontWeight.w400, height: 1),
                 ),
               ),
@@ -411,36 +413,36 @@ class _BookListDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return Stack(
-      fit: StackFit.expand,
+    // Keep tags aligned with the cover until scaled text needs a taller row.
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: <Widget>[
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: Text(
-            data.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600, height: 1.18),
-          ),
-        ),
-        if (data.subtitle != null)
-          Positioned(
-            top: AppSpacing.section,
-            left: 0,
-            right: 0,
-            child: Text(
-              data.subtitle!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w400, height: 1.2),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: AppSpacing.section),
+              child: Text(
+                data.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600, height: 1.18),
+              ),
             ),
-          ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
+            if (data.subtitle != null)
+              Text(
+                data.subtitle!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w400, height: 1.2),
+              ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: AppSpacing.unit),
           child: HorizontalEdgeFade(
             child: SingleChildScrollView(
               padding: const EdgeInsetsDirectional.only(end: HorizontalEdgeFade.inset),
@@ -579,7 +581,7 @@ class _BookListTrailing extends StatelessWidget {
                                 child: Text(
                                   data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
                                   style: theme.textTheme.labelSmall?.copyWith(
-                                    color: Colors.white,
+                                    color: theme.colorScheme.onError,
                                     fontSize: 10,
                                     height: 1,
                                     fontWeight: FontWeight.w700,

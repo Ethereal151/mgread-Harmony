@@ -42,6 +42,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('measures a wide trailing selector before positioning a scaled title', (tester) async {
+    await _setViewport(tester, const Size(320, 640));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.8)),
+          child: Scaffold(
+            body: AppSecondaryPageTopBar(
+              title: '选择数据源',
+              onBack: () {},
+              actions: const [SizedBox(width: 116, child: Text('全部数据源'))],
+            ),
+          ),
+        ),
+      ),
+    );
+    final title = tester.getRect(find.text('选择数据源'));
+    expect(title.width, greaterThan(0));
+    expect(title.right, lessThanOrEqualTo(tester.getRect(find.text('全部数据源')).left));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('uses compact and wide secondary-page content widths', (WidgetTester tester) async {
     await _setViewport(tester, const Size(390, 900));
     await tester.pumpWidget(_host());

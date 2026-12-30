@@ -326,6 +326,11 @@ class _SourceDetailScreen extends StatefulWidget {
 }
 
 class _SourceDetailScreenState extends State<_SourceDetailScreen> {
+  // 小说、漫画详情保留固定的阅读器主题，仅在宿主详情页使用暖色系的高对比度文字和操作色。
+  static final _readingDetailTheme = AppTheme.novelReader().copyWith(
+    extensions: AppTheme.light(color: AppThemeColor.warm).extensions.values,
+  );
+
   Future<_SourceDetailBundle>? _detailFuture;
   PluginContentDetail? _loadedDetail;
   PluginChaptersResult? _loadedChapters;
@@ -559,7 +564,7 @@ class _SourceDetailScreenState extends State<_SourceDetailScreen> {
       ),
     );
     if (tv) return FocusTraversalGroup(policy: TvPageTraversalPolicy(), child: detailScreen);
-    return readerOwnedTheme ? Theme(data: AppTheme.novelReader(), child: detailScreen) : detailScreen;
+    return readerOwnedTheme ? Theme(data: _readingDetailTheme, child: detailScreen) : detailScreen;
   }
 }
 

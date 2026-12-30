@@ -62,42 +62,30 @@ class AppSecondaryPageTopBar extends StatelessWidget {
     return SizedBox(
       key: headerKey,
       height: AppSpacing.minimumTouchTarget,
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          Positioned.fill(
-            left: AppDetailMetrics.backButtonExtent * (actions.isEmpty ? 1 : actions.length) + AppDetailMetrics.backButtonLeft,
-            right: AppDetailMetrics.backButtonExtent * (actions.isEmpty ? 1 : actions.length) + AppDetailMetrics.backButtonLeft,
-            child: Center(
-              child: Semantics(
-                header: true,
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    color: theme.colorScheme.onSurface,
-                    fontWeight: FontWeight.w600,
-                    height: 1.2,
-                    letterSpacing: 0,
-                  ),
-                ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppDetailMetrics.backButtonLeft),
+        // Some actions are wide source selectors. Measure the actual trailing
+        // slot before centering the title, especially with large system text.
+        child: NavigationToolbar(
+          middleSpacing: AppSpacing.unit,
+          leading: AppSecondaryPageIconButton(key: backButtonKey, label: '返回', icon: Icons.arrow_back_ios_new_rounded, onPressed: onBack),
+          middle: Semantics(
+            header: true,
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: theme.colorScheme.onSurface,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+                letterSpacing: 0,
               ),
             ),
           ),
-          Positioned(
-            left: AppDetailMetrics.backButtonLeft,
-            top: (AppSpacing.minimumTouchTarget - AppDetailMetrics.backButtonExtent) / 2,
-            child: AppSecondaryPageIconButton(key: backButtonKey, label: '返回', icon: Icons.arrow_back_ios_new_rounded, onPressed: onBack),
-          ),
-          if (actions.isNotEmpty)
-            Positioned(
-              right: AppDetailMetrics.backButtonLeft,
-              top: (AppSpacing.minimumTouchTarget - AppDetailMetrics.backButtonExtent) / 2,
-              child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-            ),
-        ],
+          trailing: actions.isEmpty ? null : Row(mainAxisSize: MainAxisSize.min, children: actions),
+        ),
       ),
     );
   }

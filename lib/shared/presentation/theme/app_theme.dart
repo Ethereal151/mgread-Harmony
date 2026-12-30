@@ -266,6 +266,7 @@ abstract final class AppTheme {
       secondaryContainer: tokens.accentSoft,
       onSecondaryContainer: scheme.onPrimaryContainer,
       error: tokens.notification,
+      onError: _foregroundOn(tokens.notification),
       surfaceDim: isDark ? tokens.pageBackground : tokens.mutedSurface,
       surfaceBright: isDark ? tokens.featureSurface : tokens.surface,
       surfaceContainerLowest: isDark ? tokens.pageBackground : tokens.surface,
@@ -538,7 +539,10 @@ abstract final class AppSpacing {
   /// Backwards-compatible alias for the shared primary-page title scale.
   static const double pageTitleSize = AppTypography.pageTitle;
   static const double minimumTouchTarget = 48;
-  static const double sectionControlHeight = unit * 8;
+
+  /// Compact controls retain at least 40 logical pixels on both axes.
+  static const double compactTouchTarget = unit * 10;
+  static const double sectionControlHeight = compactTouchTarget + unit;
   static const double statusFilterHeight = unit * 6;
   static const double mobileViewportWidth = 390;
   static const double mobileContentMaxWidth = mobileViewportWidth;
@@ -620,7 +624,7 @@ abstract final class AppSpacing {
   static const double discoveryListTagHeight = 18;
   static const double discoveryHeaderInset = unit;
   static const double discoveryHeaderHeight = pageHeaderHeight;
-  static const double discoveryTabsHeight = unit * 8;
+  static const double discoveryTabsHeight = minimumTouchTarget;
   static const double discoveryHeroHeight = unit * 46;
   static const double discoveryHeroCoverWidth = unit * 27;
   static const double discoveryHeroCoverHeight = unit * 41;
@@ -629,13 +633,13 @@ abstract final class AppSpacing {
   static const double discoveryPopularCoverWidth = unit * 15;
   static const double discoveryPopularCoverHeight = unit * 21;
   static const double discoveryPopularItemWidth = unit * 15;
-  static const double discoveryBoardHeight = unit * 54;
+  static const double discoveryBoardHeight = compactTouchTarget * 6 + section;
   static const double discoveryBoardGap = unit * 2;
   static const double discoveryCategoryTileGap = 5;
   static const double discoveryCategoryTileMinWidth = 120;
   static const double discoveryRankCoverWidth = unit * 5;
   static const double discoveryRankCoverHeight = unit * 7;
-  static const double discoveryCategoryTileHeight = 35;
+  static const double discoveryCategoryTileHeight = minimumTouchTarget - unit;
   static const double discoveryEditorCardHeight = 86;
   static const double discoveryEditorCoverWidth = unit * 21;
   static const double discoveryEditorCoverHeight = 86;
@@ -654,7 +658,7 @@ abstract final class AppSpacing {
   static const double searchPageHorizontalPadding = unit * 5;
   static const double searchTopBarHeight = unit * 10;
   static const double searchQueryHeight = unit * 10;
-  static const double searchHistoryChipHeight = unit * 9;
+  static const double searchHistoryChipHeight = minimumTouchTarget;
   static const double searchResultCoverWidth = unit * 21;
   static const double searchResultCoverHeight = unit * 30;
   static const double searchResultVerticalPadding = unit * 3;

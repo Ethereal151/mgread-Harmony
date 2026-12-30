@@ -206,7 +206,10 @@ void _registerLibraryHomeShellBasics() {
     expect(longPressedBook?.id, 'fixture-lord-of-mysteries');
 
     final Finder cardMenu = find.byKey(const Key('library-grid-book-overflow-menu-fixture-lord-of-mysteries'));
-    await tester.tap(cardMenu);
+    final menuBounds = tester.getRect(cardMenu);
+    expect(tester.getSemantics(cardMenu).getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    expect(menuBounds.shortestSide, greaterThanOrEqualTo(40));
+    await tester.tapAt(menuBounds.centerRight - const Offset(2, 0));
     await settleWidgetImages(tester);
     final Finder gridPrivacy = find.byKey(const Key('library-grid-book-action-fixture-lord-of-mysteries-set-private'));
     await tester.tap(gridPrivacy);

@@ -126,7 +126,7 @@ class _SearchHistoryRowState extends State<_SearchHistoryRow> {
                   key: const Key('search-history-scroll'),
                   controller: _scrollController,
                   scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsetsDirectional.only(bottom: AppSpacing.unit, end: HorizontalEdgeFade.inset),
+                  padding: const EdgeInsetsDirectional.only(end: HorizontalEdgeFade.inset),
                   child: Row(
                     children: widget.history.isEmpty
                         ? <Widget>[Text('暂无历史关键词', style: textTheme.bodySmall?.copyWith(color: tokens.mutedText))]
@@ -463,19 +463,18 @@ class _SearchHistoryChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
     return MotionMaterial(
-      color: tokens.mutedSurface,
-      borderRadius: AppRadii.control,
+      color: Colors.transparent,
       child: InkWell(
         onTap: onPressed,
         borderRadius: AppRadii.control,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: AppSpacing.searchHistoryChipHeight),
+          constraints: const BoxConstraints(minWidth: AppSpacing.minimumTouchTarget, minHeight: AppSpacing.searchHistoryChipHeight),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
-            child: Align(
-              widthFactor: 1,
-              alignment: Alignment.center,
-              child: Text(label, style: Theme.of(context).textTheme.bodySmall),
+            padding: const EdgeInsets.symmetric(vertical: (AppSpacing.searchHistoryChipHeight - AppSpacing.discoveryChipVisualHeight) / 2),
+            child: Ink(
+              decoration: BoxDecoration(color: tokens.mutedSurface, borderRadius: AppRadii.pill),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.regular),
+              child: Center(widthFactor: 1, child: Text(label, maxLines: 1, style: Theme.of(context).textTheme.bodySmall)),
             ),
           ),
         ),
@@ -498,8 +497,8 @@ class _HotSearchItem extends StatelessWidget {
       key: ValueKey<String>('search-hot-$rank'),
       onTap: onPressed,
       borderRadius: AppRadii.control,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
         child: Row(
           children: <Widget>[
             SizedBox(
@@ -512,7 +511,14 @@ class _HotSearchItem extends StatelessWidget {
             Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
             if (metric != null) ...<Widget>[
               const SizedBox(width: AppSpacing.compact),
-              Text(metric!, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
+              Flexible(
+                child: Text(
+                  metric!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+                ),
+              ),
             ],
             if (isTopRank) Icon(Icons.local_fire_department_rounded, size: 17, color: tokens.notification, semanticLabel: '热门'),
           ],

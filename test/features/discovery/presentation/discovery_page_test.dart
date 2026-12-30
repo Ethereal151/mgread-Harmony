@@ -34,6 +34,15 @@ void main() {
     final Rect categories = tester.getRect(find.byType(DiscoveryCategoryBoard));
     final Rect navigation = tester.getRect(find.byType(AppBottomNavigation));
 
+    for (final target in [
+      find.byKey(const Key('discovery-source-selector')),
+      find.byKey(const ValueKey<String>('discovery-tab-推荐')),
+      find.byType(DiscoveryCategoryTile).first,
+      find.byType(DiscoveryRankingRow).first,
+      find.ancestor(of: find.text('换一换'), matching: find.byType(InkResponse)).first,
+    ]) {
+      expect(tester.getSize(target).shortestSide, greaterThanOrEqualTo(40), reason: target.toString());
+    }
     expect(hero.left, closeTo(16, 0.1));
     expect(hero.top, closeTo(116, 0.1));
     expect(hero.width, closeTo(358, 0.1));
@@ -134,6 +143,46 @@ void main() {
     await tester.pumpWidget(_host(textScaler: const TextScaler.linear(1.3)));
     await tester.pumpAndSettle();
 
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('keeps featured text and action clear of the cover at large font sizes', (tester) async {
+    await _setViewport(tester, const Size(320, 900));
+    await tester.pumpWidget(_host(textScaler: const TextScaler.linear(1.8)));
+    await tester.pumpAndSettle();
+    final hero = find.byType(DiscoveryHeroCard);
+    final cover = tester.getRect(find.descendant(of: hero, matching: find.byType(DiscoveryBookCover)));
+    final action = tester.getRect(find.text('立即阅读'));
+    expect(action.right, lessThanOrEqualTo(cover.left));
+    expect(action.bottom, lessThanOrEqualTo(tester.getRect(hero).bottom));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('keeps a long nested heading clear of actions on narrow screens', (tester) async {
+    await _setViewport(tester, const Size(320, 640));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.8)),
+          child: Scaffold(
+            body: DiscoveryTopBar(
+              title: '很长很长的分类频道列表标题',
+              sourceName: '数据源',
+              showSourceSelector: false,
+              onBackPressed: () {},
+              onSourcePressed: () {},
+              onSearchPressed: () {},
+              onRefreshPressed: () {},
+              onToggleTheme: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    final title = tester.getRect(find.text('很长很长的分类频道列表标题'));
+    expect(title.left, greaterThanOrEqualTo(tester.getRect(find.byIcon(Icons.arrow_back_rounded)).right));
+    expect(title.right, lessThanOrEqualTo(tester.getRect(find.byKey(const Key('theme-mode-toggle'))).left));
     expect(tester.takeException(), isNull);
   });
 

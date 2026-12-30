@@ -69,8 +69,9 @@ class _RecommendationsSectionState extends State<_RecommendationsSection> {
                 key: const Key('source-detail-recommendations-refresh'),
                 borderRadius: AppRadii.pill,
                 onTap: () => setState(_reshuffle),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit, vertical: AppSpacing.unit),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
@@ -84,10 +85,10 @@ class _RecommendationsSectionState extends State<_RecommendationsSection> {
             ),
           ],
         ),
-        const SizedBox(height: 14),
-        SizedBox(
+        const SizedBox(height: AppSpacing.unit),
+        ConstrainedBox(
           key: const Key('source-detail-recommendations-scroll'),
-          height: 194,
+          constraints: const BoxConstraints(minHeight: 194),
           child: ScrollConfiguration(
             behavior: ScrollConfiguration.of(context).copyWith(
               dragDevices: const <PointerDeviceKind>{
@@ -142,6 +143,7 @@ class _RecommendationCard extends StatelessWidget {
           child: SizedBox(
             width: 96,
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 DiscoveryBookCover(

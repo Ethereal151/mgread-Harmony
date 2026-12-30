@@ -142,6 +142,7 @@ void main() {
 
     expect(find.text('当前不提供应用内提交'), findsOneWidget);
     expect(find.text(githubFeedbackUrl), findsOneWidget);
+    expect(tester.getSize(find.byKey(const Key('feedback-github-link'))).height, greaterThanOrEqualTo(40));
     expect(find.byKey(const Key('feedback-open-github')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

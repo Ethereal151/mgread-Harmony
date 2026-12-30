@@ -47,7 +47,10 @@ void _registerLibraryHomeShellLayout() {
 
     final Finder completedFilter = find.byKey(const Key('library-filter-completed'));
     await tester.ensureVisible(completedFilter);
-    await tester.tap(completedFilter);
+    final filterBounds = tester.getRect(completedFilter);
+    expect(filterBounds.shortestSide, greaterThanOrEqualTo(40));
+    expect(tester.getSize(find.byType(LibrarySectionNavigation)).height, greaterThanOrEqualTo(40));
+    await tester.tapAt(filterBounds.topLeft + const Offset(2, 2));
     await settleWidgetImages(tester);
 
     expect(find.text('大道朝天'), findsNothing);
@@ -270,6 +273,24 @@ void _registerLibraryHomeShellLayout() {
     expect(filters.center.dy, closeTo(heading.center.dy, 0.1));
     expect(cover.bottom, lessThanOrEqualTo(hero.bottom));
     expect(cover.left, closeTo(hero.left, 0.1));
+  });
+
+  testWidgets('large text leaves separate space for the book title, chapter and tags', (tester) async {
+    await _setViewport(tester, const Size(320, 844));
+    await tester.pumpWidget(_host(textScaler: const TextScaler.linear(2)));
+    await settleWidgetImages(tester);
+    final description = tester.getRect(find.byKey(const Key('continue-reading-description')));
+    final action = tester.getRect(find.byKey(const Key('continue-reading-cta')));
+    expect(description.height, greaterThan(0));
+    expect(description.bottom, lessThanOrEqualTo(action.top));
+    final row = find.byType(LibraryBookListItem).first;
+    final book = tester.widget<LibraryBookListItem>(row).data;
+    final title = tester.getRect(find.descendant(of: row, matching: find.text(book.title)));
+    final subtitle = tester.getRect(find.descendant(of: row, matching: find.text(book.subtitle!)));
+    final tags = tester.getRect(find.descendant(of: row, matching: find.byType(LibraryMetadataTag)).first);
+    expect(title.bottom, lessThanOrEqualTo(subtitle.top));
+    expect(subtitle.bottom, lessThanOrEqualTo(tags.top));
+    expect(tags.bottom, lessThanOrEqualTo(tester.getRect(row).bottom));
   });
 
   testWidgets('aligns compact row metadata with the cover and stacks the trailing controls', (WidgetTester tester) async {

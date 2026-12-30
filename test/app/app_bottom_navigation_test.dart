@@ -35,6 +35,15 @@ void main() {
     }
   });
 
+  testWidgets('large navigation labels stay below their icons', (tester) async {
+    await _mount(tester, textScaler: const TextScaler.linear(2));
+    for (final destination in AppNavigationDestination.values) {
+      final label = tester.getRect(_label(destination));
+      expect(label.top, greaterThanOrEqualTo(tester.getRect(_icon(destination)).bottom));
+      expect(label.bottom, lessThanOrEqualTo(tester.getRect(_item(destination)).bottom));
+    }
+  });
+
   testWidgets('rapid selection follows the latest destination and releases active feedback', (tester) async {
     await _mount(tester);
     await tester.tap(_item(AppNavigationDestination.profile));
@@ -60,13 +69,13 @@ void main() {
   });
 }
 
-Future<void> _mount(WidgetTester tester, {bool disableAnimations = false}) async {
+Future<void> _mount(WidgetTester tester, {bool disableAnimations = false, TextScaler textScaler = TextScaler.noScaling}) async {
   var selected = AppNavigationDestination.home;
   await tester.pumpWidget(
     MaterialApp(
       theme: AppTheme.light(),
       home: MediaQuery(
-        data: MediaQueryData(disableAnimations: disableAnimations),
+        data: MediaQueryData(disableAnimations: disableAnimations, textScaler: textScaler),
         child: StatefulBuilder(
           builder: (context, setState) => Scaffold(
             bottomNavigationBar: AppBottomNavigation(

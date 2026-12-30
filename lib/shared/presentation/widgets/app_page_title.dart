@@ -16,6 +16,8 @@ class AppPageTitle extends StatelessWidget {
       header: true,
       child: Text(
         title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: theme.textTheme.titleLarge?.copyWith(
           fontSize: AppTypography.pageTitle,
           fontWeight: FontWeight.w600,

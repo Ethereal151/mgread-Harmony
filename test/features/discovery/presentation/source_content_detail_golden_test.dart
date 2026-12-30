@@ -39,7 +39,8 @@ void main() {
     expect(find.text('克苏鲁'), findsWidgets);
     expect(find.text('西幻'), findsOneWidget);
     expect(find.byKey(const Key('source-detail-recommendations-scroll')), findsOneWidget);
-    expect(find.byKey(const Key('source-detail-recommendations-refresh')), findsOneWidget);
+    final refresh = find.byKey(const Key('source-detail-recommendations-refresh'));
+    expect(tester.getSize(refresh).shortestSide, greaterThanOrEqualTo(40));
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/source_content_detail_compact_light.png'));
   });
 
@@ -73,6 +74,12 @@ void main() {
     final BuildContext detailContext = tester.element(find.byKey(const Key('source-content-detail-sheet')));
     expect(Theme.of(detailContext).brightness, Brightness.light);
     expect(Theme.of(detailContext).colorScheme.primary, const Color(0xFFCC8836));
+    final tokens = AppThemeTokens.of(detailContext);
+    final action = tester.widget<FilledButton>(find.byKey(const Key('source-detail-start-reading')));
+    final fill = action.style!.backgroundColor!.resolve({})!;
+    final label = DefaultTextStyle.of(tester.element(find.text('开始阅读'))).style.color!;
+    expect((label.computeLuminance() + .05) / (fill.computeLuminance() + .05), greaterThanOrEqualTo(4.5));
+    expect((tokens.pageBackground.computeLuminance() + .05) / (tokens.mutedText.computeLuminance() + .05), greaterThanOrEqualTo(4.5));
   });
 
   testWidgets('uses the complete catalog length as the chapter count', (WidgetTester tester) async {

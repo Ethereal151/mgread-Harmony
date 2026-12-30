@@ -48,8 +48,9 @@ class LibraryContinueReadingCard extends StatelessWidget {
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
           final bool compact = constraints.maxWidth < AppSpacing.compactCardStackBreakpoint;
-          final double textScale = MediaQuery.textScalerOf(context).scale(1).clamp(1, 1.5);
-          final double cardHeight = (showBackdrop ? (compact ? 172 : 196) : (compact ? 208 : 220)) + (textScale - 1) * 140;
+          final double textScale = MediaQuery.textScalerOf(context).scale(AppTypography.sectionTitle) / AppTypography.sectionTitle;
+          final double baseHeight = showBackdrop ? (compact ? 172 : 196) : (compact ? 208 : 220);
+          final double cardHeight = baseHeight + (textScale.clamp(1, 1.5) - 1) * 140;
           final double coverHeight = showBackdrop ? (compact ? 108 : 132) : (compact ? 194 : 206);
           final double coverWidth = coverHeight * 0.68;
           final Widget content = Stack(
@@ -131,7 +132,8 @@ class LibraryContinueReadingCard extends StatelessWidget {
                     showBackdrop ? AppSpacing.comfortable : coverWidth + AppSpacing.comfortable,
                     showBackdrop ? AppSpacing.comfortable : AppSpacing.minimumTouchTarget - AppSpacing.regular,
                     showBackdrop ? coverWidth + AppSpacing.page : 0,
-                    showBackdrop ? AppSpacing.comfortable : cardHeight - coverHeight + AppSpacing.compact / 2,
+                    // 固定底部留白，让大字号增加的卡片高度真正留给标题和简介。
+                    showBackdrop ? AppSpacing.comfortable : baseHeight - coverHeight + AppSpacing.compact / 2,
                   ),
                   child: _ContinueReadingDetails(
                     data: data,

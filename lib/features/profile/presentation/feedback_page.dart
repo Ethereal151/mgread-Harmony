@@ -116,12 +116,7 @@ class _GithubFeedbackCard extends StatelessWidget {
             TextButton(
               key: const Key('feedback-github-link'),
               onPressed: () => _openGithubIssues(context, feedbackUrl),
-              style: TextButton.styleFrom(
-                padding: EdgeInsets.zero,
-                alignment: Alignment.centerLeft,
-                minimumSize: const Size(0, 32),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
               child: Text(feedbackUrl),
             ),
             const SizedBox(height: 16),

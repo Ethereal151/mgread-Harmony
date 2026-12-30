@@ -63,7 +63,6 @@ class _SectionButton extends StatelessWidget {
     return Semantics(
       button: true,
       selected: isSelected,
-      label: label,
       child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
@@ -71,8 +70,7 @@ class _SectionButton extends StatelessWidget {
           borderRadius: AppRadii.pill,
           child: AnimatedContainer(
             duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
-            height: AppSpacing.sectionControlHeight - AppSpacing.unit,
-            constraints: const BoxConstraints(minWidth: 48),
+            constraints: const BoxConstraints(minWidth: AppSpacing.minimumTouchTarget, minHeight: AppSpacing.compactTouchTarget),
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
             decoration: BoxDecoration(
               color: isSelected ? tokens.surface : Colors.transparent,
@@ -180,24 +178,27 @@ class _FilterChip extends StatelessWidget {
       key: ValueKey<String>('library-filter-${filter.name}'),
       child: MotionMaterial(
         color: Colors.transparent,
-        child: Ink(
-          height: AppSpacing.sectionControlHeight - AppSpacing.unit,
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
-          decoration: ShapeDecoration(
-            color: selected ? tokens.accentSoft : Colors.transparent,
-            shape: StadiumBorder(side: BorderSide(color: selected ? tokens.accent.withValues(alpha: 0.22) : Colors.transparent)),
-          ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: AppSpacing.compactTouchTarget),
           child: InkWell(
             onTap: () => onSelected(filter),
             borderRadius: AppRadii.pill,
-            child: Center(
-              child: ExcludeSemantics(
-                child: Text(
-                  label,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    height: 1,
-                    color: selected ? tokens.accent : tokens.mutedText,
+            child: Ink(
+              height: AppSpacing.compactTouchTarget,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
+              decoration: ShapeDecoration(
+                color: selected ? tokens.accentSoft : Colors.transparent,
+                shape: StadiumBorder(side: BorderSide(color: selected ? tokens.accent.withValues(alpha: 0.22) : Colors.transparent)),
+              ),
+              child: Center(
+                child: ExcludeSemantics(
+                  child: Text(
+                    label,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      height: 1,
+                      color: selected ? tokens.accent : tokens.mutedText,
+                    ),
                   ),
                 ),
               ),

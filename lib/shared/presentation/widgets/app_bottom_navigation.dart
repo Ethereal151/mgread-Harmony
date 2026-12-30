@@ -85,7 +85,7 @@ class AppBottomNavigation extends StatelessWidget implements PreferredSizeWidget
             child: DecoratedBox(
               key: const Key('app-bottom-navigation-backdrop'),
               decoration: BoxDecoration(
-                color: tokens.surface.withValues(alpha: 0.68),
+                color: tokens.coverBackdropScrim,
                 border: Border.all(color: tokens.divider.withValues(alpha: 0.86)),
                 borderRadius: AppRadii.card,
                 boxShadow: <BoxShadow>[
@@ -194,17 +194,15 @@ class _AppNavigationItem extends StatelessWidget {
             tween: ColorTween(end: foreground),
             duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
             curve: AppMotion.navigationCurve,
-            builder: (context, color, _) => Stack(
+            builder: (context, color, _) => Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Align(
-                  alignment: const Alignment(0, AppMotion.bottomNavigationIconAlignmentY),
-                  child: Transform.translate(
-                    offset: data.opticalOffset,
-                    child: Icon(iconOverride ?? data.icon, size: AppSpacing.bottomNavigationIconSize, color: color),
-                  ),
+                Transform.translate(
+                  offset: data.opticalOffset,
+                  child: Icon(iconOverride ?? data.icon, size: AppSpacing.bottomNavigationIconSize, color: color),
                 ),
-                Align(
-                  alignment: const Alignment(0, AppMotion.bottomNavigationLabelAlignmentY),
+                const SizedBox(height: 2),
+                Flexible(
                   child: ExcludeSemantics(
                     child: Text(
                       data.label,

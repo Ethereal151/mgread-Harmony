@@ -87,56 +87,58 @@ class DiscoveryCategoryTile extends StatelessWidget {
         child: InkWell(
           onTap: onPressed,
           borderRadius: AppRadii.discoveryTile,
-          child: Ink(
-            height: AppSpacing.discoveryCategoryTileHeight,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(color: tokens.surface.withValues(alpha: 0.82), borderRadius: AppRadii.discoveryTile),
-            child: Row(
-              children: <Widget>[
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: iconColor.withValues(alpha: theme.brightness == Brightness.dark ? 0.24 : 0.12),
-                    shape: BoxShape.circle,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: AppSpacing.discoveryCategoryTileHeight),
+            child: Ink(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(color: tokens.surface.withValues(alpha: 0.82), borderRadius: AppRadii.discoveryTile),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: iconColor.withValues(alpha: theme.brightness == Brightness.dark ? 0.24 : 0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(_categoryIcon(data.icon), size: 14, color: iconColor),
                   ),
-                  child: Icon(_categoryIcon(data.icon), size: 14, color: iconColor),
-                ),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        data.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurface,
-                          fontWeight: FontWeight.w500,
-                          height: 1.1,
-                          letterSpacing: 0,
-                        ),
-                      ),
-                      if (data.count != null) ...<Widget>[
-                        const SizedBox(height: 2),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
                         Text(
-                          data.count!,
+                          data.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: tokens.mutedText,
-                            fontWeight: FontWeight.w400,
-                            height: 1,
+                            color: theme.colorScheme.onSurface,
+                            fontWeight: FontWeight.w500,
+                            height: 1.1,
                             letterSpacing: 0,
                           ),
                         ),
+                        if (data.count != null) ...<Widget>[
+                          const SizedBox(height: 2),
+                          Text(
+                            data.count!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: tokens.mutedText,
+                              fontWeight: FontWeight.w400,
+                              height: 1,
+                              letterSpacing: 0,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -196,7 +198,7 @@ class DiscoveryBoardHeader extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     return SizedBox(
-      height: 22,
+      height: AppSpacing.compactTouchTarget,
       child: Row(
         children: <Widget>[
           Expanded(
@@ -204,6 +206,8 @@ class DiscoveryBoardHeader extends StatelessWidget {
               header: true,
               child: Text(
                 title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurface,
                   fontWeight: FontWeight.w600,
@@ -216,20 +220,24 @@ class DiscoveryBoardHeader extends StatelessWidget {
           InkResponse(
             onTap: onPressed,
             radius: AppSpacing.minimumTouchTarget / 2,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  '更多',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: tokens.mutedText,
-                    fontWeight: FontWeight.w400,
-                    height: 1.1,
-                    letterSpacing: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: AppSpacing.compactTouchTarget, minHeight: AppSpacing.compactTouchTarget),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  Text(
+                    '更多',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: tokens.mutedText,
+                      fontWeight: FontWeight.w400,
+                      height: 1.1,
+                      letterSpacing: 0,
+                    ),
                   ),
-                ),
-                Icon(Icons.chevron_right_rounded, size: 14, color: tokens.mutedText),
-              ],
+                  Icon(Icons.chevron_right_rounded, size: 14, color: tokens.mutedText),
+                ],
+              ),
             ),
           ),
         ],

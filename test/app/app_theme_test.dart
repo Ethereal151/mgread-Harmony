@@ -85,10 +85,12 @@ void main() {
         expect(_contrast(foreground, tokens.mutedSurface), greaterThanOrEqualTo(4.5));
       }
       expect(_contrast(colors.onPrimary, tokens.accent), greaterThanOrEqualTo(4.5));
+      expect(_contrast(colors.onError, tokens.notification), greaterThanOrEqualTo(4.5));
       for (final artwork in [Colors.black, Colors.white]) {
         final backdrop = Color.alphaBlend(tokens.coverBackdropScrim, artwork);
         expect(_contrast(colors.onSurface, backdrop), greaterThanOrEqualTo(4.5));
         expect(_contrast(tokens.mutedText, backdrop), greaterThanOrEqualTo(4.5));
+        expect(_contrast(tokens.accent, backdrop), greaterThanOrEqualTo(4.5));
       }
     }
   });
