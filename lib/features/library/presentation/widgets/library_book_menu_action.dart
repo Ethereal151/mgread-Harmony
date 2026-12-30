@@ -14,14 +14,14 @@ extension LibraryBookMenuAction on LibraryBookListAction {
   LibraryAnchoredMenuAction toMenuAction(LibraryBookListItemViewData book, {required VoidCallback onSelected, Key? key}) {
     return LibraryAnchoredMenuAction(
       key: key,
-      label: labelFor(book),
+      label: menuLabel ?? labelFor(book),
       icon: switch (id) {
         'detail' => Icons.info_outline_rounded,
         'refresh' => Icons.refresh_rounded,
         'set-private' => Icons.lock_outline_rounded,
         'restore-normal' => Icons.lock_open_rounded,
         'toggle-cover-blur' => Icons.blur_on_rounded,
-        'delete' => Icons.delete_outline_rounded,
+        'delete' => Icons.playlist_remove_rounded,
         _ => Icons.more_horiz_rounded,
       },
       isDestructive: id == 'delete',

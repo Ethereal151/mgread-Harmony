@@ -59,7 +59,7 @@ void _registerSourceAudioVisualEvidence() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('audio-rate')), findsOneWidget);
       final close = find.byKey(const Key('audio-settings-close'));
-      expect(tester.widget<IconButton>(close).onPressed, isNotNull);
+      expect(tester.widget<TextButton>(find.byKey(const Key('audio-settings-done'))).onPressed, isNotNull);
       expect((Offset.zero & tester.view.physicalSize).contains(tester.getRect(close).center), isTrue);
       await captureVisualEvidence(tester, 'audio-${dark ? 'dark' : 'light'}-settings');
       await tester.tap(find.byKey(const Key('audio-settings-close')));

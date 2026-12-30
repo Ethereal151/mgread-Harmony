@@ -40,8 +40,8 @@ enum _BackdropStyle { gentle, strong, frosted, softFocus, subtle, verySubtle, cl
 class _LibraryHomeTopVisualState extends State<LibraryHomeTopVisual> {
   bool get _showStylePreview => const bool.fromEnvironment('MGREAD_HOME_BACKDROP_PREVIEW');
 
-  // 柔化放大的封面文字，保留背景主色。
-  _BackdropStyle _style = _BackdropStyle.gentle;
+  // 正式版本默认使用微模糊；其他效果只用于调试预览。
+  _BackdropStyle _style = _BackdropStyle.subtle;
 
   @override
   Widget build(BuildContext context) {
@@ -92,7 +92,7 @@ class _LibraryHomeTopVisualState extends State<LibraryHomeTopVisual> {
                             coverBytes: data.coverBytes,
                             coverRequest: data.coverRequest,
                             assetPath: data.coverAssetPath,
-                            isBlurred: data.isCoverBlurred,
+                            isBlurred: false,
                             clipToBounds: false,
                             alignment: Alignment.center,
                             width: constraints.maxWidth,
@@ -116,15 +116,19 @@ class _LibraryHomeTopVisualState extends State<LibraryHomeTopVisual> {
                   child: ShaderMask(
                     key: const Key('library-home-reading-readability-scrim'),
                     blendMode: BlendMode.dstIn,
-                    shaderCallback: (Rect bounds) => const LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: <Color>[Color(0x55FFFFFF), Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
-                      stops: <double>[0, 0.32, 1],
-                    ).createShader(bounds),
+                    shaderCallback: (Rect bounds) {
+                      // 径向渐变以短边为基准。宽屏上让模糊范围随文字区一起向左延展。
+                      final bool wide = bounds.width > 2 * bounds.height;
+                      return RadialGradient(
+                        center: wide ? const Alignment(0.24, 0) : const Alignment(0.52, 0.16),
+                        radius: wide ? 0.56 * bounds.width / bounds.height : 0.82,
+                        colors: const <Color>[Color(0xF2FFFFFF), Color(0xCCFFFFFF), Color(0x00FFFFFF)],
+                        stops: const <double>[0, 0.7, 1],
+                      ).createShader(bounds);
+                    },
                     child: BackdropFilter(
                       filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30, tileMode: TileMode.clamp),
-                      child: ColoredBox(color: tokens.surface.withValues(alpha: 0.82)),
+                      child: ColoredBox(color: tokens.surface.withValues(alpha: 0.38)),
                     ),
                   ),
                 ),
@@ -224,7 +228,7 @@ class _LibraryHomeTopVisualState extends State<LibraryHomeTopVisual> {
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: selected ? tokens.accent : tokens.mutedText,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              fontWeight: selected ? AppTypography.medium : AppTypography.regular,
             ),
           ),
         ),

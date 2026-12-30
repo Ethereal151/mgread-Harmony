@@ -3,9 +3,12 @@
 part of 'plugin_runtime_status_page.dart';
 
 extension _DataSourceImportFlow on _DataSourceContentState {
-  Future<void> _importDataSource() async {
+  Future<void> _importDataSource({bool online = false}) async {
+    if (ref.read(pluginRuntimeSourceManagementBusyProvider)) return;
     if (!TvModeScope.isEnabled(context)) FocusScope.of(context).unfocus();
-    final choice = await showDataSourceImportSheet(context);
+    final choice = online
+        ? DataSourceImportChoice.onlineRepository
+        : await showDataSourceImportSheet(context, localOnly: !TvModeScope.isEnabled(context));
     if (!mounted || choice == null || ref.read(pluginRuntimeSourceManagementBusyProvider)) {
       return;
     }
@@ -28,7 +31,7 @@ extension _DataSourceImportFlow on _DataSourceContentState {
       if (choice == DataSourceImportChoice.collection || useOnlineRepository) {
         if (!supportsSourceCollectionImport) return true;
         List<SourceCollectionCandidate>? candidates;
-        final results = await ref.read(pluginRuntimeSourceImportProvider.notifier).importSourceCollection(() async {
+        Future<SourceCollectionSelection?> select() async {
           final collection = useOnlineRepository
               ? await ref.read(onlineSourceCatalogServiceProvider).loadCatalog()
               : await ref.read(sourceCollectionImportServiceProvider).pickCollection();
@@ -36,22 +39,36 @@ extension _DataSourceImportFlow on _DataSourceContentState {
           final plan = await ref.read(sourcePluginTransferGatewayProvider).plan(<PluginTransferArtifact>[
             for (final item in collection.plugins) item.artifact,
           ]);
+          if (!mounted) return null;
           final connection = await ref.read(pluginRuntimeConnectionProvider.future);
           candidates = planSourceCollection(collection: collection, plan: plan, installed: connection.plugins);
           if (!mounted) return null;
-          final selection = await showSourceCollectionImportSheet(context, candidates!, onlineRepository: useOnlineRepository);
+          return showSourceCollectionImportSheet(context, candidates!, onlineRepository: useOnlineRepository);
+        }
+
+        if (useOnlineRepository) {
+          final retry = await runOnlineSourceInstall(
+            context,
+            ref,
+            updating: false,
+            select: () async {
+              final selection = await select();
+              if (selection == null) return null;
+              final ids = selection.artifacts.map((item) => item.artifact.pluginId).toSet();
+              return candidates!.where((item) => ids.contains(item.plugin.id)).toList();
+            },
+          );
+          return !retry;
+        }
+        final results = await ref.read(pluginRuntimeSourceImportProvider.notifier).importSourceCollection(() async {
+          final selection = await select();
           if (selection == null || !mounted) return null;
           return ref
               .read(sourcePluginTransferGatewayProvider)
               .importArtifacts(selection.artifacts, forceUpgradePluginIds: selection.forceUpgradePluginIds);
-        }, initialMessage: useOnlineRepository ? '正在读取在线插件仓库' : '正在准备数据源合集');
+        });
         if (!mounted || results == null) return true;
-        await showSourceCollectionImportResults(
-          context,
-          results,
-          candidates ?? const <SourceCollectionCandidate>[],
-          onlineRepository: useOnlineRepository,
-        );
+        await showSourceCollectionImportResults(context, results, candidates ?? const <SourceCollectionCandidate>[]);
       } else {
         final imported = await ref
             .read(pluginRuntimeSourceImportProvider.notifier)
@@ -65,13 +82,13 @@ extension _DataSourceImportFlow on _DataSourceContentState {
         final retry = await showSourceManagementDialog<bool>(
           context: context,
           builder: (dialogContext) => SourceManagementDialog(
-            title: Text(choice == DataSourceImportChoice.onlineRepository ? '在线插件仓库无法使用' : '数据源合集无法导入'),
+            title: Text(choice == DataSourceImportChoice.onlineRepository ? '暂时无法打开在线仓库' : '数据源合集无法导入'),
             content: SelectableText(
               error is SourceCollectionImportException
                   ? error.message
                   : choice == DataSourceImportChoice.onlineRepository
-                  ? 'Runtime 未能完成在线数据源安装，请稍后重试。'
-                  : 'Runtime 未能完成合集批量安装，请稍后重试。',
+                  ? '请检查网络连接后重试。'
+                  : '未能导入这份合集，请检查文件后重试。',
             ),
             actions: <Widget>[
               TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('关闭')),

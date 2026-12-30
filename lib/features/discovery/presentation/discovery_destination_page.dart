@@ -12,9 +12,12 @@
 library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
+
 import 'dart:async';
 import 'dart:io';
+
 import 'tv_discovery_sources_page.dart';
+
 import 'package:mg_read/shared/presentation/tv_source_navigation_scope.dart';
 
 import 'source_preview_page.dart';
@@ -50,6 +53,8 @@ import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/source_branding.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 import 'package:mg_read/shared/presentation/widgets/app_page_title.dart';
+import 'package:mg_read/shared/presentation/widgets/app_loading_state.dart';
+import 'package:mg_read/shared/presentation/widgets/app_status_panel.dart';
 
 /// Runtime-backed discovery destination that keeps transport out of widgets.
 class DiscoveryDestinationPage extends ConsumerWidget {
@@ -129,19 +134,19 @@ class DiscoveryDestinationPage extends ConsumerWidget {
         key: Key('discovery-loading-sources'),
         icon: Icons.extension_rounded,
         title: '正在读取可用数据源',
-        message: 'Runtime 正在返回已启用的插件列表。',
+        message: '正在整理已启用的数据源。',
         loading: true,
       ),
       DiscoveryPageStatus.loadingContent => const _DiscoveryStateContent(
         key: Key('discovery-loading-content'),
         icon: Icons.explore_rounded,
         title: '正在加载发现内容',
-        message: '插件正在生成分区、榜单和分类。',
+        message: '正在获取分类与推荐。',
         loading: true,
       ),
       DiscoveryPageStatus.noSources => _DiscoveryStateContent(
         key: const Key('discovery-no-sources'),
-        icon: Icons.explore_outlined,
+        icon: Icons.library_add_outlined,
         title: '没有可用数据源',
         message: '请安装或启用支持小说、漫画、音频或视频的数据源。',
         actionLabel: '管理数据源',
@@ -151,7 +156,7 @@ class DiscoveryDestinationPage extends ConsumerWidget {
         key: const Key('discovery-empty'),
         icon: Icons.inbox_outlined,
         title: '当前数据源没有发现内容',
-        message: '插件返回了空分区；这不是缺失字段，也不会用演示数据替代。',
+        message: '可以稍后刷新，或切换到其他数据源。',
         actionLabel: '刷新',
         onAction: () => unawaited(controller.refresh()),
       ),
@@ -179,10 +184,7 @@ class DiscoveryDestinationPage extends ConsumerWidget {
                 )
               : MotionAppBarSurface(
                   child: AppBar(
-                    // Match the title center on Home and Profile, including the safe-area gap.
-                    toolbarHeight: AppSpacing.minimumTouchTarget + 2 * AppSpacing.pageHeaderTopPaddingFor(context),
-                    titleSpacing: AppSpacing.compactPagePadding,
-                    actionsPadding: const EdgeInsetsDirectional.only(end: AppSpacing.compactPagePadding),
+                    toolbarHeight: AppSpacing.pageHeaderHeight,
                     title: const AppPageTitle(title: '发现'),
                     actions: [
                       if (openSearch != null)
@@ -285,7 +287,6 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
     required this.onComicChapterRequested,
     required this.onAudioChapterRequested,
     required this.onVideoEpisodeRequested,
-    this.isPredictiveBackRoute = false,
   });
 
   final int visualDepth;
@@ -296,7 +297,6 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
   final SourceComicChapterRequested? onComicChapterRequested;
   final SourceAudioChapterRequested? onAudioChapterRequested;
   final SourceVideoEpisodeRequested? onVideoEpisodeRequested;
-  final bool isPredictiveBackRoute;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -304,13 +304,12 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
     final controller = ref.read(discoveryPageControllerProvider.notifier);
     final bookshelfMembership = ref.watch(bookshelfMembershipProvider);
     final selectedSource = _selectedSource(state);
-    if (selectedSource == null) return const SizedBox.shrink();
-    if (isPredictiveBackRoute && visualDepth > state.navigationDepth) {
-      // A login change also revokes the routes that mirrored private pages.
+    if (visualDepth > state.navigationDepth) {
+      // A login or source change also revokes the routes mirroring old pages.
       if (ModalRoute.isCurrentOf(context) == true) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (context.mounted &&
-              ModalRoute.isCurrentOf(context) == true &&
+              ModalRoute.of(context)?.isCurrent == true &&
               ref.read(discoveryPageControllerProvider).navigationDepth < visualDepth) {
             Navigator.pop(context);
           }
@@ -318,6 +317,7 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
       }
       return const SizedBox.shrink();
     }
+    if (selectedSource == null) return const SizedBox.shrink();
 
     final bool isCoveredByChild = visualDepth < state.navigationDepth;
     final retained = visualDepth < state.retainedParents.length ? state.retainedParents[visualDepth] : null;
@@ -335,7 +335,6 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
       final pluginId = state.selectedSourceId!;
       final saver = ref.read(discoveryBookshelfSaverProvider);
       final remover = ref.read(discoveryBookshelfRemoverProvider);
-      final currentMembership = ref.read(bookshelfMembershipProvider);
       return showSourceContentDetailSheet(
         context,
         gateway: ref.read(sourceContentGatewayProvider),
@@ -349,11 +348,11 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
         onComicChapterRequested: onComicChapterRequested,
         onAudioChapterRequested: onAudioChapterRequested,
         onVideoEpisodeRequested: onVideoEpisodeRequested,
-        shelfState: currentMembership.contains(pluginId: pluginId, title: content.title)
-            ? SourceDetailShelfState.alreadyAdded
-            : SourceDetailShelfState.canAdd,
+        trackShelfMembership: true,
         onAddToShelf: (detail, catalog) => saver.save(source: selectedSource, detail: detail, catalog: catalog),
-        onRemoveFromShelf: remover == null ? null : () => remover.remove(pluginId: pluginId, title: content.title),
+        onRemoveFromShelf: remover == null
+            ? null
+            : () => remover.remove(pluginId: pluginId, title: content.title, remoteContentId: content.id),
         onRecommendationRequested: openContent,
       );
     }
@@ -374,6 +373,17 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
         if (ref.read(sourceAccountProvider)?.source.id == HgemeLoginCookies.sourceId) ref.invalidate(sourceAccountProvider);
         await controller.reloadAfterAccountChange(HgemeLoginCookies.sourceId);
       }
+    }
+
+    void selectTab(String target, {bool fromDialog = false}) {
+      if (!context.mounted) return;
+      final current = ref.read(discoveryPageControllerProvider);
+      if (current.navigationDepth != visualDepth || current.selectedSourceId != selectedSource.id) return;
+      // 仅前台筛选弹窗可向其仍然活跃的所属页发送操作，忽略被覆盖页面的焦点事件。
+      final route = ModalRoute.of(context);
+      if (fromDialog ? route?.isActive != true : route?.isCurrent == false) return;
+      // TV filters are promoted only on the root tab. A child replaces its own document.
+      unawaited(visualDepth == 0 && controller.tvNavigation != null ? controller.selectTvFilter(target) : controller.selectTab(target));
     }
 
     return RuntimeDiscoveryPage(
@@ -406,13 +416,16 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
       // The landing page searches all sources. A category starts in its own source.
       onSearchRequested: onSearchRequested == null ? null : () => onSearchRequested!(canNavigateBack ? state.selectedSourceId : null),
       onSourcePressed: () => unawaited(_selectDiscoverySource(context, ref, state, controller, onSourceManagementRequested)),
-      onTabSelected: (target) =>
-          unawaited(controller.tvNavigation == null ? controller.selectTab(target) : controller.selectTvFilter(target)),
-      onCategorySelected: (target) => _pushCategoryRoute(context, ref, controller, target),
-      isInBookshelf: (content) => bookshelfMembership.contains(pluginId: state.selectedSourceId!, title: content.title),
-      onContentPressed: (content) => unawaited(openContent(content)),
+      onTabSelected: selectTab,
+      onFilterDialogSelected: (target) => selectTab(target, fromDialog: true),
+      onCategorySelected: (target) => unawaited(_pushCategoryRoute(context, ref, controller, target)),
+      isInBookshelf: (content) =>
+          bookshelfMembership.contains(pluginId: state.selectedSourceId!, title: content.title, remoteContentId: content.id),
+      onContentPressed: (content) {
+        if (_isCurrent(context, ref)) unawaited(openContent(content));
+      },
       onRefreshRequested: () {
-        final account = ref.exists(sourceAccountProvider) ? ref.read(sourceAccountProvider) : null;
+        final account = ref.container.exists(sourceAccountProvider) ? ref.read(sourceAccountProvider) : null;
         if (account != null && account.waiting && account.source.id == selectedSource.id && account.source.account!.usesForm) {
           unawaited(ref.read(sourceAccountProvider.notifier).refresh());
         } else {
@@ -421,10 +434,12 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
       },
       onLoadMore: (collection) => unawaited(controller.loadMore(collection)),
       canNavigateBack: canNavigateBack,
-      onBackRequested: isPredictiveBackRoute ? () => Navigator.of(context).pop() : controller.goBack,
+      onBackRequested: () {
+        if (canNavigateBack && _isCurrent(context, ref)) Navigator.of(context).pop();
+      },
       loadingCollectionId: isActiveLayer ? state.loadingCollectionId : null,
       navigationDepth: visualDepth,
-      allowsRoutePop: isPredictiveBackRoute,
+      allowsRoutePop: canNavigateBack,
       isContentLoading: isActiveLayer && state.status == DiscoveryPageStatus.loadingContent,
       contentIsEmpty: isActiveLayer && state.status == DiscoveryPageStatus.empty,
       contentFailureMessage: isActiveLayer && state.status == DiscoveryPageStatus.failure ? _sourceErrorTitle(state.error!) : null,
@@ -436,15 +451,24 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
     );
   }
 
-  void _pushCategoryRoute(BuildContext context, WidgetRef ref, DiscoveryPageController controller, String target) {
+  bool _isCurrent(BuildContext context, WidgetRef ref) =>
+      context.mounted &&
+      ModalRoute.of(context)?.isCurrent != false &&
+      ref.read(discoveryPageControllerProvider).navigationDepth == visualDepth;
+
+  Future<void> _pushCategoryRoute(BuildContext context, WidgetRef ref, DiscoveryPageController controller, String target) async {
+    if (!_isCurrent(context, ref)) return;
     unawaited(controller.openCategory(target));
     final int childDepth = ref.read(discoveryPageControllerProvider).navigationDepth;
     if (childDepth <= visualDepth) return;
-    Navigator.of(context, rootNavigator: true).push<void>(
-      MaterialPageRoute<void>(
+    final container = ProviderScope.containerOf(context, listen: false);
+    // A quick back can pop the route before its first frame installs a PopScope.
+    // Let route completion commit exactly one matching document, even then.
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      _DiscoveryCategoryRoute(
         builder: (BuildContext routeContext) => UncontrolledProviderScope(
-          container: ProviderScope.containerOf(context),
-          child: _DiscoveryPredictiveBackChildPage(
+          container: container,
+          child: _DiscoveryRuntimeLayer(
             visualDepth: childDepth,
             onDestinationRequested: onDestinationRequested,
             onSearchRequested: onSearchRequested,
@@ -457,49 +481,20 @@ class _DiscoveryRuntimeLayer extends ConsumerWidget {
         ),
       ),
     );
+    if (context.mounted && ref.read(discoveryPageControllerProvider).navigationDepth == childDepth) {
+      controller.goBack();
+    }
   }
 }
 
-/// A locally routed child layer that lets Android preview the retained parent.
-class _DiscoveryPredictiveBackChildPage extends ConsumerWidget {
-  const _DiscoveryPredictiveBackChildPage({
-    required this.visualDepth,
-    required this.onDestinationRequested,
-    required this.onSearchRequested,
-    required this.onSourceManagementRequested,
-    required this.onTextChapterRequested,
-    required this.onComicChapterRequested,
-    required this.onAudioChapterRequested,
-    required this.onVideoEpisodeRequested,
-  });
+class _DiscoveryCategoryRoute extends MaterialPageRoute<void> {
+  _DiscoveryCategoryRoute({required super.builder});
 
-  final int visualDepth;
-  final ValueChanged<AppNavigationDestination> onDestinationRequested;
-  final ValueChanged<String?>? onSearchRequested;
-  final VoidCallback? onSourceManagementRequested;
-  final SourceTextChapterRequested? onTextChapterRequested;
-  final SourceComicChapterRequested? onComicChapterRequested;
-  final SourceAudioChapterRequested? onAudioChapterRequested;
-  final SourceVideoEpisodeRequested? onVideoEpisodeRequested;
-
+  // Navigator.maybePop still checks willPop before popDisposition. Until
+  // the first frame there's no modal scope or child veto to consult.
   @override
-  Widget build(BuildContext context, WidgetRef ref) => PopScope<void>(
-    canPop: true,
-    onPopInvokedWithResult: (bool didPop, _) {
-      if (didPop) ref.read(discoveryPageControllerProvider.notifier).goBack();
-    },
-    child: _DiscoveryRuntimeLayer(
-      visualDepth: visualDepth,
-      onDestinationRequested: onDestinationRequested,
-      onSearchRequested: onSearchRequested,
-      onSourceManagementRequested: onSourceManagementRequested,
-      onTextChapterRequested: onTextChapterRequested,
-      onComicChapterRequested: onComicChapterRequested,
-      onAudioChapterRequested: onAudioChapterRequested,
-      onVideoEpisodeRequested: onVideoEpisodeRequested,
-      isPredictiveBackRoute: true,
-    ),
-  );
+  @Deprecated('Use popDisposition as soon as Navigator.maybePop no longer calls willPop.')
+  Future<RoutePopDisposition> willPop() => subtreeContext == null ? Future.value(popDisposition) : super.willPop();
 }
 
 Future<void> _selectDiscoverySource(
@@ -607,37 +602,13 @@ class _DiscoveryStateContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final tokens = AppThemeTokens.of(context);
-    return Semantics(
-      liveRegion: true,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (loading)
-            MotionCircularProgressIndicator(color: tokens.accent)
-          else
-            DecoratedBox(
-              decoration: BoxDecoration(shape: BoxShape.circle, color: tokens.accentSoft),
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.regular),
-                child: Icon(icon, size: 32, color: tokens.accent),
-              ),
-            ),
-          const SizedBox(height: AppSpacing.comfortable),
-          Text(title, style: theme.textTheme.titleMedium),
-          const SizedBox(height: AppSpacing.compact),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText),
-          ),
-          if (actionLabel != null && onAction != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.comfortable),
-            FilledButton(onPressed: onAction, child: Text(actionLabel!)),
-          ],
-        ],
-      ),
+    if (loading) return AppLoadingState(label: title, message: message);
+    return AppStatusPanel(
+      title: title,
+      description: message,
+      icon: icon,
+      isError: icon == Icons.error_outline_rounded,
+      action: actionLabel != null && onAction != null ? FilledButton(onPressed: onAction, child: Text(actionLabel!)) : null,
     );
   }
 }

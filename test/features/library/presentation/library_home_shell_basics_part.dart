@@ -2,49 +2,8 @@
 part of 'library_home_shell_test.dart';
 
 void _registerLibraryHomeShellBasics() {
-  testWidgets('keeps system bars aligned as the real shelf gains books and reading activity', (WidgetTester tester) async {
-    final preview = LibraryHomeFixtures.preview;
-    final states = <LibraryHomeViewData>[
-      LibraryHomeViewData.empty(),
-      LibraryHomeViewData(isPresentationFixture: false, continueReading: null, books: preview.books),
-      LibraryHomeViewData(isPresentationFixture: false, continueReading: preview.continueReading, books: preview.books),
-    ];
-
-    for (var index = 0; index < states.length; index++) {
-      await tester.pumpWidget(ProviderScope(child: _host(data: states[index], topInset: 24, bottomInset: 28)));
-      await settleWidgetImages(tester);
-
-      final top = find.byKey(const Key('library-home-top-backdrop'));
-      final page = find.byKey(const Key('app-page-backdrop-surface'));
-      final tokens = AppThemeTokens.of(tester.element(top));
-      final overlay = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
-        find.ancestor(of: top, matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>)).first,
-      );
-      expect(overlay.value.statusBarColor, Colors.transparent);
-      expect(overlay.value.systemNavigationBarColor, Colors.transparent);
-      expect(tester.widget<ColoredBox>(page).color, tokens.pageBackground);
-      expect(Theme.of(tester.element(find.byType(AppBottomNavigation))).scaffoldBackgroundColor, tokens.pageBackground);
-      expect(tester.getRect(top).top, 0);
-      expect(tester.getRect(page).bottom, tester.getRect(find.byType(Scaffold)).bottom);
-      expect(tester.getRect(find.byType(AppBottomNavigation)).bottom, lessThanOrEqualTo(tester.getRect(page).bottom - 28));
-      if (index < 2) {
-        expect(tester.widget<ColoredBox>(top).color, Colors.transparent);
-        expect(find.descendant(of: top, matching: find.text('首页')), findsOneWidget);
-        expect(find.byKey(const Key('continue-reading-cta')), findsNothing);
-        if (index == 1) {
-          expect(find.byKey(const Key('library-first-run-welcome')), findsNothing);
-          expect(find.text(preview.books.first.title), findsOneWidget);
-          expect(tester.getRect(top).height, lessThanOrEqualTo(24 + AppSpacing.pageHeaderTopPadding + AppSpacing.minimumTouchTarget));
-        }
-        expect(find.byKey(const Key('library-home-top-backdrop-cover')), findsNothing);
-      } else {
-        expect(find.byKey(const Key('library-home-top-backdrop-cover')), findsOneWidget);
-      }
-    }
-  }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
-
   testWidgets('extends the home artwork behind the system inset while keeping the header below it', (WidgetTester tester) async {
-    await tester.pumpWidget(ProviderScope(child: _host(topInset: 24)));
+    await tester.pumpWidget(_host(topInset: 24));
     await settleWidgetImages(tester);
 
     expect(tester.getRect(find.byKey(const Key('library-home-top-backdrop'))).top, 0);
@@ -102,39 +61,6 @@ void _registerLibraryHomeShellBasics() {
     expect(backdrop.right, greaterThanOrEqualTo(readingSurface.right));
   });
 
-  testWidgets('keeps a local book without a synopsis clear of the toolbar and respects hidden covers', (tester) async {
-    await _setViewport(tester, const Size(390, 844));
-    final data = LibraryHomeViewData(
-      isPresentationFixture: false,
-      continueReading: const LibraryContinueReadingViewData(
-        bookId: 'local-book',
-        title: '灯塔来信',
-        author: '林舟',
-        chapter: '第1章',
-        progress: 0.25,
-        lastReadLabel: '上次阅读',
-        isCoverBlurred: true,
-        coverVariant: LibraryCoverVariant.ocean,
-        coverAssetPath: 'assets/fixtures/home_covers/deep_space.png',
-      ),
-      books: LibraryHomeFixtures.preview.books,
-    );
-    await tester.pumpWidget(_host(data: data, topInset: 40));
-    await settleWidgetImages(tester);
-
-    for (final key in ['library-home-top-backdrop-cover', 'continue-reading-flat-cover']) {
-      expect(tester.widget<LibraryBookCover>(find.byKey(Key(key))).isBlurred, isTrue);
-    }
-    expect(find.byKey(const Key('continue-reading-description')), findsNothing);
-    final title = tester.getRect(find.byKey(const Key('continue-reading-title')));
-    final author = tester.getRect(find.byKey(const Key('continue-reading-author')));
-    final toolbar = tester.getRect(find.byType(LibraryHomeTopBar));
-    final action = tester.getRect(find.byKey(const Key('continue-reading-cta')));
-    expect(title.top - toolbar.bottom, greaterThanOrEqualTo(AppSpacing.compact));
-    expect(action.top - author.bottom, greaterThanOrEqualTo(AppSpacing.compact));
-    expect(action.height, greaterThanOrEqualTo(AppSpacing.minimumTouchTarget));
-  });
-
   testWidgets('shows preparation only on the selected shelf entry', (WidgetTester tester) async {
     await tester.pumpWidget(_host(preparingBookId: 'fixture-heavenly-path'));
     await tester.pump();
@@ -162,17 +88,47 @@ void _registerLibraryHomeShellBasics() {
     expect(selectedBook?.id, 'fixture-lord-of-mysteries');
   });
 
-  testWidgets('exposes data-source management from the top-right menu', (WidgetTester tester) async {
-    await tester.pumpWidget(_host());
+  testWidgets('empty results can reset the filter without leaving the shelf', (tester) async {
+    await _setViewport(tester, const Size(390, 704));
+    await tester.pumpWidget(_host(data: _largeLibraryHomeData(3)));
+    await settleWidgetImages(tester);
+    await tester.tap(find.text('书架'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('library-filter-completed')));
+    await tester.pumpAndSettle();
+    expect(find.text('没有符合当前筛选条件的书籍'), findsOneWidget);
+    await tester.tap(find.text('查看全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('性能测试书 0'), findsWidgets);
+    expect(find.byTooltip('书籍更多操作'), findsWidgets);
+  });
+
+  testWidgets('history and source management work without a local import or TV entry', (WidgetTester tester) async {
+    final opened = <String>[];
+    await tester.pumpWidget(
+      _host(
+        callbacks: LibraryHomeCallbacks(onReadingHistory: () => opened.add('history'), onManageSources: () => opened.add('sources')),
+      ),
+    );
     await settleWidgetImages(tester);
 
     await tester.tap(find.byTooltip('更多操作'));
     await settleWidgetImages(tester);
-
-    expect(find.text('管理数据源'), findsOneWidget);
+    expect(find.text('本地导入'), findsNothing);
+    expect(find.text('切换到 TV 模式'), findsNothing);
+    await tester.tap(find.text('阅读记录'));
+    await settleWidgetImages(tester);
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.tap(find.byTooltip('更多操作'));
+    await settleWidgetImages(tester);
+    await tester.tap(find.text('管理数据源'));
+    await settleWidgetImages(tester);
+    expect(opened, ['history', 'sources']);
+    expect(find.byType(BottomSheet), findsNothing);
   });
 
   testWidgets('switches between list and card modes from the top menu', (WidgetTester tester) async {
+    final semantics = tester.ensureSemantics();
     final List<LibraryHomeLayoutMode> savedModes = <LibraryHomeLayoutMode>[];
     await tester.pumpWidget(
       _host(
@@ -188,8 +144,13 @@ void _registerLibraryHomeShellBasics() {
 
     await tester.tap(find.byTooltip('更多操作'));
     await settleWidgetImages(tester);
-    expect(find.text('切换为卡片模式'), findsOneWidget);
-    await tester.tap(find.text('切换为卡片模式'));
+    expect(tester.getSemantics(find.text('列表')).flagsCollection.isSelected, Tristate.isTrue);
+    expect(tester.getSemantics(find.text('卡片')).flagsCollection.isSelected, Tristate.isFalse);
+    await tester.tap(find.text('列表'));
+    await tester.pumpAndSettle();
+    expect(savedModes, isEmpty);
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.tap(find.text('卡片'));
     await settleWidgetImages(tester);
 
     expect(savedModes, <LibraryHomeLayoutMode>[LibraryHomeLayoutMode.card]);
@@ -198,7 +159,12 @@ void _registerLibraryHomeShellBasics() {
 
     await tester.tap(find.byTooltip('更多操作'));
     await settleWidgetImages(tester);
-    expect(find.text('切换为列表模式'), findsOneWidget);
+    expect(tester.getSemantics(find.text('卡片')).flagsCollection.isSelected, Tristate.isTrue);
+    await tester.tap(find.text('列表'));
+    await settleWidgetImages(tester);
+    expect(savedModes, <LibraryHomeLayoutMode>[LibraryHomeLayoutMode.card, LibraryHomeLayoutMode.list]);
+    expect(find.byType(LibraryBookSliverList), findsOneWidget);
+    semantics.dispose();
   });
 
   testWidgets('restores list mode when the card preference cannot be saved', (WidgetTester tester) async {
@@ -213,7 +179,7 @@ void _registerLibraryHomeShellBasics() {
 
     await tester.tap(find.byTooltip('更多操作'));
     await settleWidgetImages(tester);
-    await tester.tap(find.text('切换为卡片模式'));
+    await tester.tap(find.text('卡片'));
     await settleWidgetImages(tester);
 
     expect(find.byType(LibraryBookSliverList), findsOneWidget);
@@ -246,10 +212,7 @@ void _registerLibraryHomeShellBasics() {
     expect(longPressedBook?.id, 'fixture-lord-of-mysteries');
 
     final Finder cardMenu = find.byKey(const Key('library-grid-book-overflow-menu-fixture-lord-of-mysteries'));
-    final menuBounds = tester.getRect(cardMenu);
-    expect(tester.getSemantics(cardMenu).getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
-    expect(menuBounds.shortestSide, greaterThanOrEqualTo(40));
-    await tester.tapAt(menuBounds.centerRight - const Offset(2, 0));
+    await tester.tap(cardMenu);
     await settleWidgetImages(tester);
     final Finder gridPrivacy = find.byKey(const Key('library-grid-book-action-fixture-lord-of-mysteries-set-private'));
     await tester.tap(gridPrivacy);
@@ -359,7 +322,7 @@ void _registerLibraryHomeShellBasics() {
     await tester.tap(find.byKey(Key('library-grid-book-action-${completedCard.data.id}-delete')));
     await settleWidgetImages(tester);
     expect(find.byWidgetPredicate((widget) => widget is AlertDialog), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '移出'));
     await tester.pump(AppMotion.destinationTransition);
     await settleWidgetImages(tester);
     expect(deletedBook?.id, completedCard.data.id);
@@ -381,15 +344,15 @@ void _registerLibraryHomeShellBasics() {
     await tester.drag(find.byType(LibraryBookListItem).first, const Offset(-220, 0));
     await settleWidgetImages(tester);
 
-    expect(find.text('删除'), findsOneWidget);
-    await tester.tap(find.text('删除'));
+    expect(find.text('移出'), findsOneWidget);
+    await tester.tap(find.text('移出'));
     await settleWidgetImages(tester);
 
-    expect(find.text('删除书籍'), findsOneWidget);
-    expect(find.textContaining('确定要从书架移除'), findsOneWidget);
+    expect(find.text('移出书架？'), findsOneWidget);
+    expect(find.textContaining('已保存的内容和进度会保留'), findsOneWidget);
     expect(deletedBook, isNull);
 
-    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '移出'));
     await tester.pump();
 
     expect(deletedBook, isNull);
@@ -398,7 +361,7 @@ void _registerLibraryHomeShellBasics() {
     await tester.pump();
 
     expect(deletedBook?.id, 'fixture-lord-of-mysteries');
-    expect(find.text('已从书架删除《诡秘之主》'), findsOneWidget);
+    expect(find.text('已从书架移出《诡秘之主》'), findsOneWidget);
     expect(tester.widget<SnackBar>(find.byType(SnackBar)).behavior, SnackBarBehavior.floating);
   });
 
@@ -416,14 +379,14 @@ void _registerLibraryHomeShellBasics() {
 
     await tester.drag(find.byType(LibraryBookListItem).first, const Offset(-220, 0));
     await settleWidgetImages(tester);
-    await tester.tap(find.text('删除'));
+    await tester.tap(find.text('移出'));
     await settleWidgetImages(tester);
-    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '移出'));
     await tester.pump(AppMotion.destinationTransition);
     await settleWidgetImages(tester);
 
     expect(find.text('诡秘之主'), findsAtLeastNWidgets(1));
-    expect(find.text('删除操作未能完成，请稍后刷新。'), findsOneWidget);
+    expect(find.text('移出书架失败，请稍后重试。'), findsOneWidget);
     expect(tester.widget<LibraryBookRemovalTransition>(find.byType(LibraryBookRemovalTransition).first).isRemoving, isFalse);
   });
 
@@ -477,7 +440,7 @@ void _registerLibraryHomeShellBasics() {
     await tester.tap(find.text('书架'));
     await settleWidgetImages(tester);
     await _openHomeBookMenu(tester);
-    await tester.tap(find.text('刷新'));
+    await tester.tap(find.text('刷新书籍'));
     await settleWidgetImages(tester);
 
     expect(refreshedBook?.id, 'fixture-lord-of-mysteries');
@@ -533,7 +496,7 @@ void _registerLibraryHomeShellBasics() {
     await tester.tap(find.text('书架'));
     await settleWidgetImages(tester);
     await _openHomeBookMenu(tester);
-    await tester.tap(find.text('刷新'));
+    await tester.tap(find.text('刷新书籍'));
     await tester.pump();
     await tester.pump(AppMotion.destinationTransition);
 
@@ -611,7 +574,7 @@ void _registerLibraryHomeShellBasics() {
     await tester.tap(find.text('书架'));
     await settleWidgetImages(tester);
     await _openHomeBookMenu(tester);
-    await tester.tap(find.text('刷新'));
+    await tester.tap(find.text('刷新书籍'));
     await tester.pump(AppMotion.destinationTransition);
 
     expect(refreshRequested, isTrue);

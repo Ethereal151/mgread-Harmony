@@ -38,6 +38,7 @@ import '../reader_keyboard_input.dart';
 import '../reader_strings.dart';
 import '../reader_theme.dart';
 import '../reader_source_strip.dart';
+import '../settings/reader_settings_tokens.dart';
 import 'comic_image_cache.dart';
 import 'comic_chapter_preloader.dart';
 import 'comic_image_dimensions.dart';
@@ -55,9 +56,44 @@ part 'comic_reader_catalog.dart';
 part 'comic_reader_chrome.dart';
 part 'comic_reader_page_turning.dart';
 part 'comic_reader_sheets.dart';
+part 'comic_reader_settings.dart';
 part 'comic_reader_precise_progress.dart';
 
 const Color _comicReaderChromeColor = Color(0xFF17191B);
+const _comicPalette = ReaderPalette(
+  background: Color(0xFF101112),
+  panel: _comicReaderChromeColor,
+  text: Color(0xFFE8ECF0),
+  secondaryText: Color(0xFFAAB3BC),
+  divider: Color(0x1AFFFFFF),
+  accent: Color(0xFF9BCBFA),
+  systemBrightness: Brightness.dark,
+);
+
+// Modal routes live outside the reader's Theme. Share the same packaged
+// MiSans family and variable weights across the toolbar and its sheets.
+final _comicTheme = ThemeData(
+  brightness: Brightness.dark,
+  colorScheme: ColorScheme.fromSeed(
+    seedColor: _comicPalette.accent,
+    brightness: Brightness.dark,
+    surface: _comicPalette.panel,
+  ),
+  fontFamily: readerPackageFontFamily,
+  fontFamilyFallback: const [
+    'PingFang SC',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    'sans-serif',
+  ],
+  textTheme: const TextTheme(
+    bodyMedium: ReaderSettingsTokens.labelStyle,
+    bodyLarge: TextStyle(fontWeight: ReaderSettingsTokens.regular),
+    titleMedium: TextStyle(fontWeight: ReaderSettingsTokens.medium),
+    labelLarge: TextStyle(fontWeight: ReaderSettingsTokens.medium),
+  ).apply(bodyColor: _comicPalette.text, displayColor: _comicPalette.text),
+  iconTheme: IconThemeData(color: _comicPalette.text),
+);
 
 SystemUiOverlayStyle _comicReaderImmersiveSystemUiStyle(double brightness) {
   // The brightness mask dims the white page behind both transparent bars.
@@ -107,6 +143,7 @@ class ComicReaderView extends StatefulWidget {
     this.controller,
     this.commentFeed,
     this.bookRefreshCapability,
+    this.onAddToBookshelf,
     this.catalogRefreshToken = 0,
   }) : assert(initialChapterIndex == null || initialChapterIndex >= 0),
        assert(chapterPreloadCount >= 0 && chapterPreloadCount <= 5);
@@ -143,6 +180,10 @@ class ComicReaderView extends StatefulWidget {
 
   /// Optional host-owned full book refresh. The action is hidden when absent.
   final ReaderBookRefreshCapability? bookRefreshCapability;
+
+  /// Supply only for a comic outside the shelf. Complete after durable addition
+  /// or throw to leave the action retryable. The reading session stays open.
+  final Future<void> Function(String bookId)? onAddToBookshelf;
 
   /// Monotonic host signal for an already-open background catalog append.
   final int catalogRefreshToken;
@@ -226,6 +267,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
   bool _catalogLoading = false;
   bool _loading = true;
   bool _controlsVisible = false;
+  final _bookshelfAction = ReaderBookshelfAction();
   bool _bookRefreshLoading = false;
   bool _settingsVisible = false;
   bool _foreground = true;
@@ -297,6 +339,11 @@ class _ComicReaderViewState extends State<ComicReaderView>
   @override
   void didUpdateWidget(covariant ComicReaderView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.bookId != widget.bookId ||
+        oldWidget.stateStore != widget.stateStore ||
+        widget.onAddToBookshelf == null) {
+      _bookshelfAction.reset();
+    }
     if (oldWidget.controller != widget.controller) {
       _controller.unbind(_controllerOwner);
       if (_ownsController) _controller.dispose();
@@ -401,6 +448,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
       ..dispose();
     _pageController.dispose();
     _imageRetryCoordinator.dispose();
+    _bookshelfAction.dispose();
     _focusNode.dispose();
     _volumeKeySubscription?.cancel();
     unawaited(_disableVolumeKeyHandling());
@@ -413,9 +461,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
 
   @override
   Widget build(BuildContext context) {
-    final ReaderPalette palette = ReaderPalette.fromPreset(
-      ReaderThemePreset.deepNight,
-    );
+    const palette = _comicPalette;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: _controlsVisible
           ? _comicReaderControlsSystemUiStyle
@@ -436,21 +482,7 @@ class _ComicReaderViewState extends State<ComicReaderView>
           minScaleFactor: .85,
           maxScaleFactor: 1.3,
           child: MotionTheme(
-            data: ThemeData(
-              brightness: Brightness.dark,
-              colorScheme: ColorScheme.fromSeed(
-                seedColor: palette.accent,
-                brightness: Brightness.dark,
-                surface: palette.panel,
-              ),
-              fontFamily: readerDefaultFontFamily,
-              fontFamilyFallback: const <String>[
-                'PingFang SC',
-                'Microsoft YaHei',
-                'Noto Sans CJK SC',
-                'sans-serif',
-              ],
-            ),
+            data: _comicTheme,
             child: MotionScaffold(
               backgroundColor: Colors.white,
               body: LayoutBuilder(

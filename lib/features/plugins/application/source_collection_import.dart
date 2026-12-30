@@ -6,6 +6,7 @@
 /// a missing R18 value in legacy catalogs means unclassified, not unrestricted.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,22 +14,23 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
-import 'package:mgread_ohos_system/mgread_ohos_system.dart';
 
 import 'package:mg_read/features/network_proxy/application/flutter_network_proxy_manager.dart';
 import 'package:mg_read/features/network_proxy/application/network_proxy_settings.dart';
 
 import 'plugin_runtime_models.dart';
 
+part 'source_plugin_downloads.dart';
+
 const int sourceCollectionMaxArchiveBytes = 512 * 1024 * 1024;
-// Collection policy matches tools/package_source_collection.py. It is
-// intentionally tighter than the Runtime's independent LAN transfer budget.
-const int sourceCollectionMaxPluginBytes = 32 * 1024 * 1024;
 const int sourceCollectionMaxManifestBytes = 1024 * 1024;
 const int sourceCollectionMaxPlugins = 256;
+const int _mib = 1024 * 1024;
+const String _invalidArchiveSize = '合集压缩包为空或超过 ${sourceCollectionMaxArchiveBytes ~/ _mib} MiB。';
 
 final sourceCollectionImportServiceProvider = Provider<SourceCollectionImportService>(
   (Ref ref) => const SourceCollectionImportService(PlatformSourceCollectionFilePicker()),
@@ -51,9 +53,7 @@ final class PlatformSourceCollectionFilePicker implements SourceCollectionFilePi
 
   @override
   Future<String?> chooseCollectionPath() async {
-    if (Platform.operatingSystem == 'ohos') {
-      return OhosSystemClient.pickDataSourceCollection();
-    }
+    if (Platform.operatingSystem == 'ohos') return OhosSystemClient.pickDataSourceCollection();
     final file = await openFile(
       acceptedTypeGroups: const <XTypeGroup>[
         XTypeGroup(label: 'MgRead 数据源合集', extensions: <String>['mgplugins']),
@@ -76,7 +76,7 @@ final class SourceCollectionImportService {
       final file = File(path);
       final length = await file.length();
       if (length <= 0 || length > sourceCollectionMaxArchiveBytes) {
-        throw const SourceCollectionImportException('合集压缩包为空或超过 512 MiB。');
+        throw const SourceCollectionImportException(_invalidArchiveSize);
       }
       return parseSourceCollection(await file.readAsBytes());
     } on SourceCollectionImportException {
@@ -88,7 +88,7 @@ final class SourceCollectionImportService {
         try {
           await File(path).delete();
         } on FileSystemException {
-          // The temporary picker copy may already have been evicted.
+          /* Temporary copy already evicted. */
         }
       }
     }
@@ -117,7 +117,7 @@ final class OnlineSourceCatalogService implements OnlineSourceCatalogReader {
         throw const SourceCollectionImportException('GitHub 插件仓库暂时无法访问。');
       }
       final bytes = await _readBoundedResponse(response, sourceCollectionMaxManifestBytes);
-      return _parseOnlineCatalog(bytes, (entry) => _downloadOnlinePlugin(entry));
+      return _parseOnlineCatalog(bytes, httpClientFactory);
     } on SourceCollectionImportException {
       rethrow;
     } on Object {
@@ -126,35 +126,11 @@ final class OnlineSourceCatalogService implements OnlineSourceCatalogReader {
       client.close(force: true);
     }
   }
-
-  Stream<List<int>> _downloadOnlinePlugin(_OnlineCatalogEntry entry) async* {
-    final client = await httpClientFactory();
-    try {
-      final request = await client.getUrl(entry.url).timeout(const Duration(seconds: 30));
-      request.headers.set(HttpHeaders.acceptHeader, 'application/javascript, text/javascript');
-      final response = await request.close().timeout(const Duration(seconds: 30));
-      if (response.statusCode != HttpStatus.ok) {
-        throw const SourceCollectionImportException('GitHub 插件文件下载失败。');
-      }
-      final bytes = await _readBoundedResponse(response, sourceCollectionMaxPluginBytes);
-      if (bytes.length != entry.bytes ||
-          sha256.convert(bytes).toString() != entry.sha256 ||
-          getCrc32(bytes).toRadixString(16).padLeft(8, '0') != entry.crc32) {
-        throw const SourceCollectionImportException('插件文件与仓库清单中的大小或校验值不匹配。');
-      }
-      yield bytes;
-    } on SourceCollectionImportException {
-      rethrow;
-    } on Object {
-      throw const SourceCollectionImportException('插件文件下载中断，请检查网络后重试。');
-    } finally {
-      client.close(force: true);
-    }
-  }
 }
 
-Future<Uint8List> _readBoundedResponse(HttpClientResponse response, int maxBytes) async {
-  if (response.contentLength > maxBytes) {
+Future<Uint8List> _readBoundedResponse(HttpClientResponse response, int maxBytes, {void Function(int)? onProgress}) async {
+  if (response.contentLength > maxBytes && response.compressionState != HttpClientResponseCompressionState.decompressed) {
+    await response.listen(null).cancel();
     throw const SourceCollectionImportException('GitHub 返回的文件超过允许大小。');
   }
   final builder = BytesBuilder(copy: false);
@@ -163,13 +139,14 @@ Future<Uint8List> _readBoundedResponse(HttpClientResponse response, int maxBytes
       throw const SourceCollectionImportException('GitHub 返回的文件超过允许大小。');
     }
     builder.add(chunk);
+    onProgress?.call(builder.length);
   }
   final bytes = builder.takeBytes();
   if (bytes.isEmpty) throw const SourceCollectionImportException('GitHub 返回了空文件。');
   return bytes;
 }
 
-SourceCollection _parseOnlineCatalog(Uint8List bytes, Stream<List<int>> Function(_OnlineCatalogEntry) openBytes) {
+SourceCollection _parseOnlineCatalog(Uint8List bytes, Future<HttpClient> Function() httpClientFactory) {
   late final Object? decoded;
   try {
     decoded = jsonDecode(utf8.decode(bytes, allowMalformed: false));
@@ -237,7 +214,7 @@ SourceCollection _parseOnlineCatalog(Uint8List bytes, Stream<List<int>> Function
         url.hasFragment ||
         size is! int ||
         size <= 0 ||
-        size > sourceCollectionMaxPluginBytes ||
+        size > maxPluginTransferBytes ||
         crc32 is! String ||
         !RegExp(r'^[a-f0-9]{8}$').hasMatch(crc32) ||
         sha is! String ||
@@ -245,34 +222,21 @@ SourceCollection _parseOnlineCatalog(Uint8List bytes, Stream<List<int>> Function
       throw const SourceCollectionImportException('GitHub 插件仓库清单字段无效或包含重复项目。');
     }
     totalBytes += size;
-    if (totalBytes > sourceCollectionMaxArchiveBytes) {
-      throw const SourceCollectionImportException('GitHub 插件仓库总大小超过 512 MiB。');
+    if (totalBytes > maxPluginTransferBatchBytes) {
+      throw const SourceCollectionImportException('GitHub 插件仓库总大小超过 ${maxPluginTransferBatchBytes ~/ _mib} MiB。');
     }
-    final entry = _OnlineCatalogEntry(url: url, bytes: size, crc32: crc32, sha256: sha);
     plugins.add(
-      SourceCollectionPlugin(
+      SourceCollectionPlugin._online(
         id: id,
         name: name.trim(),
         version: version,
-        format: 'singleFile',
-        byteLength: size,
-        checksum: crc32,
-        openBytes: () => openBytes(entry),
+        entry: _OnlineCatalogEntry(url: url, bytes: size, crc32: crc32, digest: sha, httpClientFactory: httpClientFactory),
         contentKinds: contentKinds,
         r18: r18,
       ),
     );
   }
   return SourceCollection(List<SourceCollectionPlugin>.unmodifiable(plugins));
-}
-
-final class _OnlineCatalogEntry {
-  const _OnlineCatalogEntry({required this.url, required this.bytes, required this.crc32, required this.sha256});
-
-  final Uri url;
-  final int bytes;
-  final String crc32;
-  final String sha256;
 }
 
 @immutable
@@ -287,8 +251,22 @@ final class SourceCollectionPlugin {
     required this.openBytes,
     this.contentKinds = const <String>[],
     this.r18,
-  });
+  }) : _onlineEntry = null;
 
+  SourceCollectionPlugin._online({
+    required this.id,
+    required this.name,
+    required this.version,
+    required _OnlineCatalogEntry entry,
+    required this.contentKinds,
+    required this.r18,
+  }) : _onlineEntry = entry,
+       format = 'singleFile',
+       byteLength = entry.bytes,
+       checksum = entry.crc32,
+       openBytes = entry.openBytes;
+
+  final _OnlineCatalogEntry? _onlineEntry;
   final String id;
   final String name;
   final String version;
@@ -348,7 +326,7 @@ bool? _collectionR18(Map<String, dynamic> row) {
 
 SourceCollection parseSourceCollection(List<int> input) {
   if (input.isEmpty || input.length > sourceCollectionMaxArchiveBytes) {
-    throw const SourceCollectionImportException('合集压缩包为空或超过 512 MiB。');
+    throw const SourceCollectionImportException(_invalidArchiveSize);
   }
 
   final directory = ZipDirectory();
@@ -384,13 +362,15 @@ SourceCollection parseSourceCollection(List<int> input) {
     totalUncompressedBytes += size;
     if (name == 'manifest.json') {
       if (size <= 0 || size > sourceCollectionMaxManifestBytes) {
-        throw const SourceCollectionImportException('合集清单超过 1 MiB。');
+        throw const SourceCollectionImportException('合集清单超过 ${sourceCollectionMaxManifestBytes ~/ _mib} MiB。');
       }
-    } else if (size <= 0 || size > sourceCollectionMaxPluginBytes) {
-      throw const SourceCollectionImportException('单个数据源文件必须大于 0 且不超过 32 MiB。');
+    } else if (size <= 0 || size > maxPluginTransferBytes) {
+      throw const SourceCollectionImportException('单个数据源文件必须大于 0 且不超过 ${maxPluginTransferBytes ~/ _mib} MiB。');
     }
-    if (totalUncompressedBytes > sourceCollectionMaxArchiveBytes + sourceCollectionMaxManifestBytes) {
-      throw const SourceCollectionImportException('合集解压后超过 512 MiB。');
+    if (totalUncompressedBytes > maxPluginTransferBatchBytes + sourceCollectionMaxManifestBytes) {
+      throw const SourceCollectionImportException(
+        '合集解压后超过 ${(maxPluginTransferBatchBytes + sourceCollectionMaxManifestBytes) ~/ _mib} MiB。',
+      );
     }
   }
   if (!names.contains('manifest.json')) {
@@ -400,7 +380,7 @@ SourceCollection parseSourceCollection(List<int> input) {
   final decoder = ZipDecoder();
   late final Archive archive;
   try {
-    archive = decoder.decodeBytes(input, verify: true);
+    archive = decoder.decodeBytes(input, verify: true, throwOnError: true);
   } on Object {
     throw const SourceCollectionImportException('合集 ZIP 目录或压缩内容损坏。');
   }
@@ -476,7 +456,7 @@ SourceCollection parseSourceCollection(List<int> input) {
         path is! String ||
         size is! int ||
         size <= 0 ||
-        size > sourceCollectionMaxPluginBytes ||
+        size > maxPluginTransferBytes ||
         sha is! String ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(sha)) {
       throw const SourceCollectionImportException('合集清单中的数据源字段无效。');
@@ -501,8 +481,8 @@ SourceCollection parseSourceCollection(List<int> input) {
       throw const SourceCollectionImportException('数据源文件 SHA-256 校验失败。');
     }
     totalPluginBytes += bytes.length;
-    if (totalPluginBytes > sourceCollectionMaxArchiveBytes) {
-      throw const SourceCollectionImportException('合集中的数据源总大小超过 512 MiB。');
+    if (totalPluginBytes > maxPluginTransferBatchBytes) {
+      throw const SourceCollectionImportException('合集中的数据源总大小超过 ${maxPluginTransferBatchBytes ~/ _mib} MiB。');
     }
     final checksum = getCrc32(bytes).toRadixString(16).padLeft(8, '0');
     entry.clear();
@@ -529,7 +509,7 @@ SourceCollection parseSourceCollection(List<int> input) {
 
 Stream<List<int>> _openVerifiedEntry(List<int> archiveBytes, String path, int expectedBytes, String expectedSha256) async* {
   try {
-    final archive = ZipDecoder().decodeBytes(archiveBytes, verify: true);
+    final archive = ZipDecoder().decodeBytes(archiveBytes, verify: true, throwOnError: true);
     final file = archive.findFile(path);
     final bytes = file?.readBytes();
     if (bytes == null || bytes.length != expectedBytes || sha256.convert(bytes).toString() != expectedSha256) {
@@ -609,7 +589,7 @@ SourceCollectionSelection? sourceCollectionSelection(List<SourceCollectionCandid
   return SourceCollectionSelection(
     artifacts: List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})>.unmodifiable(
       <({PluginTransferArtifact artifact, Stream<List<int>> bytes})>[
-        for (final candidate in selected) (artifact: candidate.plugin.artifact, bytes: candidate.plugin.openBytes()),
+        for (final candidate in selected) (artifact: candidate.plugin.artifact, bytes: _openSelectedPlugin(candidate.plugin)),
       ],
     ),
     forceUpgradePluginIds: Set<String>.unmodifiable(<String>{
@@ -617,4 +597,8 @@ SourceCollectionSelection? sourceCollectionSelection(List<SourceCollectionCandid
         if (candidate.requiresOverwriteChoice) candidate.plugin.id,
     }),
   );
+}
+
+Stream<List<int>> _openSelectedPlugin(SourceCollectionPlugin plugin) async* {
+  yield* plugin.openBytes();
 }

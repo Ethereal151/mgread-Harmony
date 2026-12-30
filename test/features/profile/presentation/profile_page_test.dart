@@ -34,14 +34,15 @@ void main() {
   });
 
   testWidgets('groups preferences, management and support on mobile', (WidgetTester tester) async {
-    await _setViewport(tester, const Size(390, 900));
+    await _setViewport(tester, const Size(390, 844));
     await tester.pumpWidget(_host());
     await tester.pumpAndSettle();
 
     expect(find.text('我的'), findsAtLeastNWidgets(2));
     expect(find.byType(ProfileOverviewCard), findsOneWidget);
     expect(find.text('书海行者'), findsOneWidget);
-    expect(find.text('VIP'), findsOneWidget);
+    expect(find.text('本地'), findsOneWidget);
+    expect(find.text('VIP'), findsNothing);
     expect(find.text('使用偏好'), findsOneWidget);
     expect(find.text('内容与设备'), findsOneWidget);
     expect(find.text('数据源'), findsOneWidget);
@@ -91,24 +92,35 @@ void main() {
     expect(find.text('高级设置'), findsOneWidget);
   });
 
+  testWidgets('keeps the full settings index above navigation and reads each description once', (tester) async {
+    await _setViewport(tester, const Size(390, 844));
+    await tester.pumpWidget(_host(topInset: 24));
+    await tester.pumpAndSettle();
+    final reading = find.byKey(const Key('profile-setting-reading-settings'));
+    expect(tester.getSemantics(reading).label, '阅读与播放，小说阅读、音频与视频播放器');
+    final feedback = find.byKey(const Key('profile-setting-feedback'));
+    expect(feedback.hitTestable(), findsOneWidget);
+    expect(tester.getBottomLeft(feedback).dy, lessThanOrEqualTo(tester.getTopLeft(find.byType(AppBottomNavigation)).dy));
+  });
+
   testWidgets('uses the reference text hierarchy and selected profile nav', (WidgetTester tester) async {
     final SemanticsHandle semantics = tester.ensureSemantics();
-    await _setViewport(tester, const Size(390, 900));
+    await _setViewport(tester, const Size(390, 844));
     await tester.pumpWidget(_host());
     await tester.pumpAndSettle();
 
     final Text pageTitle = tester.widget<Text>(find.descendant(of: find.byType(ProfileTopBar), matching: find.text('我的')));
     final Text settingTitle = tester.widget<Text>(find.text('阅读与播放'));
-    final Text settingDescription = tester.widget<Text>(find.text('小说阅读、音频与视频播放器'));
+    final Text settingDescription = tester.widget<Text>(find.text('小说 · 音频 · 视频'));
     final Finder profileNavigation = find.byKey(const Key('app-nav-profile'));
     final SemanticsNode profileSemantics = tester.getSemantics(profileNavigation);
 
     expect(pageTitle.style?.fontSize, AppSpacing.pageTitleSize);
-    expect(pageTitle.style?.fontWeight, FontWeight.w600);
-    expect(settingTitle.style?.fontSize, 16);
-    expect(settingTitle.style?.fontWeight, FontWeight.w600);
-    expect(settingDescription.style?.fontSize, 13);
-    expect(settingDescription.style?.fontWeight, FontWeight.w400);
+    expect(pageTitle.style?.fontWeight, AppTypography.heading);
+    expect(settingTitle.style?.fontSize, AppTypography.itemTitle);
+    expect(settingTitle.style?.fontWeight, AppTypography.medium);
+    expect(settingDescription.style?.fontSize, AppTypography.secondary);
+    expect(settingDescription.style?.fontWeight, AppTypography.regular);
     expect(profileSemantics.flagsCollection.isSelected, Tristate.isTrue);
     expect(profileSemantics.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
     semantics.dispose();
@@ -122,7 +134,7 @@ void main() {
 
     await tester.tap(find.byKey(const Key('profile-setting-reading-settings')));
     await tester.pumpAndSettle();
-    expect(find.text('此操作尚未接入真实数据，可由后续功能替换。'), findsOneWidget);
+    expect(find.text('此功能暂不可用。'), findsOneWidget);
   });
 
   testWidgets('delegates the remaining header theme action to the app layer', (WidgetTester tester) async {
@@ -139,11 +151,11 @@ void main() {
     await tester.tap(find.byKey(const Key('theme-mode-toggle')));
 
     expect(themeRequested, isTrue);
-    expect(find.text('此操作尚未接入真实数据，可由后续功能替换。'), findsNothing);
+    expect(find.text('此功能暂不可用。'), findsNothing);
   });
 
   testWidgets('shows LAN sync as an explicit on-demand action', (WidgetTester tester) async {
-    await _setViewport(tester, const Size(390, 900));
+    await _setViewport(tester, const Size(390, 844));
     await tester.pumpWidget(_host());
     await tester.pumpAndSettle();
 
@@ -153,7 +165,7 @@ void main() {
   });
 
   testWidgets('shows the supplied installed version in the about row', (WidgetTester tester) async {
-    await _setViewport(tester, const Size(390, 900));
+    await _setViewport(tester, const Size(390, 844));
     await tester.pumpWidget(_host());
     await tester.pumpAndSettle();
 

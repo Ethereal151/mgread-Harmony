@@ -78,7 +78,6 @@ class DiscoveryCategoryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
-    final Color iconColor = _categoryColor(data.icon, tokens);
     return Semantics(
       button: true,
       label: data.count == null ? data.title : '${data.title}，${data.count}',
@@ -87,58 +86,48 @@ class DiscoveryCategoryTile extends StatelessWidget {
         child: InkWell(
           onTap: onPressed,
           borderRadius: AppRadii.discoveryTile,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: AppSpacing.discoveryCategoryTileHeight),
-            child: Ink(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              decoration: BoxDecoration(color: tokens.surface.withValues(alpha: 0.82), borderRadius: AppRadii.discoveryTile),
-              child: Row(
-                children: <Widget>[
-                  Container(
-                    width: 22,
-                    height: 22,
-                    decoration: BoxDecoration(
-                      color: iconColor.withValues(alpha: theme.brightness == Brightness.dark ? 0.24 : 0.12),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(_categoryIcon(data.icon), size: 14, color: iconColor),
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
+          child: Ink(
+            height: AppSpacing.discoveryCategoryTileHeight,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            decoration: BoxDecoration(color: tokens.surface.withValues(alpha: 0.82), borderRadius: AppRadii.discoveryTile),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(color: tokens.mutedSurface, shape: BoxShape.circle),
+                  child: Icon(_categoryIcon(data.icon), size: 14, color: tokens.mutedText),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        data.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurface,
+                          fontWeight: AppTypography.medium,
+                          height: 1.1,
+                          letterSpacing: 0,
+                        ),
+                      ),
+                      if (data.count != null) ...<Widget>[
+                        const SizedBox(height: 2),
                         Text(
-                          data.title,
+                          data.count!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurface,
-                            fontWeight: FontWeight.w500,
-                            height: 1.1,
-                            letterSpacing: 0,
-                          ),
+                          style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, height: 1, letterSpacing: 0),
                         ),
-                        if (data.count != null) ...<Widget>[
-                          const SizedBox(height: 2),
-                          Text(
-                            data.count!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: tokens.mutedText,
-                              fontWeight: FontWeight.w400,
-                              height: 1,
-                              letterSpacing: 0,
-                            ),
-                          ),
-                        ],
                       ],
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -158,14 +147,6 @@ class DiscoveryCategoryTile extends StatelessWidget {
       DiscoveryCategoryIcon.sciFi => Icons.rocket_launch_rounded,
     };
   }
-
-  Color _categoryColor(DiscoveryCategoryIcon icon, AppThemeTokens tokens) {
-    return switch (icon) {
-      DiscoveryCategoryIcon.urban || DiscoveryCategoryIcon.game || DiscoveryCategoryIcon.sciFi => tokens.coverOceanEnd,
-      DiscoveryCategoryIcon.history => tokens.coverEmberEnd,
-      _ => tokens.warning,
-    };
-  }
 }
 
 class DiscoveryBoardSurface extends StatelessWidget {
@@ -177,11 +158,7 @@ class DiscoveryBoardSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     return DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.mutedSurface,
-        borderRadius: AppRadii.discoveryPanel,
-        border: Border.all(color: tokens.divider.withValues(alpha: 0.72), width: 0.6),
-      ),
+      decoration: BoxDecoration(color: tokens.mutedSurface, borderRadius: AppRadii.discoveryPanel),
       child: Padding(padding: const EdgeInsets.fromLTRB(8, 9, 8, 8), child: child),
     );
   }
@@ -198,7 +175,7 @@ class DiscoveryBoardHeader extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     return SizedBox(
-      height: AppSpacing.compactTouchTarget,
+      height: 22,
       child: Row(
         children: <Widget>[
           Expanded(
@@ -206,11 +183,9 @@ class DiscoveryBoardHeader extends StatelessWidget {
               header: true,
               child: Text(
                 title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurface,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: AppTypography.heading,
                   height: 1.15,
                   letterSpacing: 0,
                 ),
@@ -220,24 +195,12 @@ class DiscoveryBoardHeader extends StatelessWidget {
           InkResponse(
             onTap: onPressed,
             radius: AppSpacing.minimumTouchTarget / 2,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: AppSpacing.compactTouchTarget, minHeight: AppSpacing.compactTouchTarget),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: <Widget>[
-                  Text(
-                    '更多',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: tokens.mutedText,
-                      fontWeight: FontWeight.w400,
-                      height: 1.1,
-                      letterSpacing: 0,
-                    ),
-                  ),
-                  Icon(Icons.chevron_right_rounded, size: 14, color: tokens.mutedText),
-                ],
-              ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text('更多', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, height: 1.1, letterSpacing: 0)),
+                Icon(Icons.chevron_right_rounded, size: 14, color: tokens.mutedText),
+              ],
             ),
           ),
         ],

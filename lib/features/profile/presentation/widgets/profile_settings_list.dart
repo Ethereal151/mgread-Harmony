@@ -4,76 +4,59 @@ library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'package:flutter/material.dart';
+import 'package:mg_read/features/profile/presentation/widgets/profile_panel.dart';
 
 import 'package:mg_read/shared/presentation/theme/app_theme.dart';
+import 'package:mg_read/features/profile/presentation/profile_settings_catalog.dart';
 import 'package:mg_read/features/profile/presentation/profile_view_data.dart';
 import 'package:mg_read/shared/presentation/tv_mode_scope.dart';
 import 'package:mg_read/features/profile/presentation/widgets/tv_setting_tile.dart';
 
-/// A precise, bordered list of profile settings without default ListTile
-/// spacing or typography.
+/// 首页按单行索引浏览。分类内留出第二行展示当前设置及操作说明。
 class ProfileSettingsList extends StatelessWidget {
   /// Creates a vertically grouped settings list.
-  const ProfileSettingsList({required this.items, required this.onItemPressed, super.key});
+  const ProfileSettingsList({required this.items, required this.onItemPressed, this.expanded = false, super.key});
 
   final List<ProfileSettingsItemViewData> items;
+  final bool expanded;
   final ValueChanged<ProfileSettingsItemViewData> onItemPressed;
 
   @override
   Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.surface,
-        borderRadius: AppRadii.profileList,
-        border: Border.all(color: tokens.divider.withValues(alpha: 0.72)),
-      ),
-      child: ClipRRect(
-        borderRadius: AppRadii.profileList,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: AppSpacing.profileSettingsListGap),
-          child: Column(
-            key: const Key('profile-settings-list'),
-            children: List<Widget>.generate(items.length, (int index) {
-              final ProfileSettingsItemViewData item = items[index];
-              return Column(
-                children: <Widget>[
-                  ProfileSettingsRow(item: item, onPressed: () => onItemPressed(item)),
-                  if (index < items.length - 1)
-                    Padding(
-                      padding: const EdgeInsets.only(
-                        left: AppSpacing.profileSettingsDividerStart + AppSpacing.compact,
-                        right: AppSpacing.profileSettingsTrailingRight,
-                      ),
-                      child: Column(
-                        children: <Widget>[
-                          SizedBox(height: AppSpacing.profileSettingsListGap / 2 - 0.5),
-                          Divider(
-                            height: 1,
-                            thickness: AppSpacing.profileStatsDividerThickness,
-                            color: tokens.divider.withValues(alpha: 0.72),
-                          ),
-                          SizedBox(height: AppSpacing.profileSettingsListGap / 2 - 0.5),
-                        ],
-                      ),
-                    ),
-                ],
-              );
-            }),
-          ),
-        ),
-      ),
+    final tv = TvModeScope.isEnabled(context);
+    final list = Column(
+      key: const Key('profile-settings-list'),
+      children: [
+        for (final (index, item) in items.indexed) ...[
+          if (index > 0 && expanded)
+            Divider(
+              indent: tv ? 68 : AppSpacing.profileSettingsIconSlot + AppSpacing.regular,
+              endIndent: tv ? AppSpacing.profileSettingsTrailingRight : 0,
+              height: tv ? AppSpacing.profileSettingsListGap : 1,
+              thickness: AppSpacing.profileStatsDividerThickness,
+              color: AppThemeTokens.of(context).divider,
+            ),
+          ProfileSettingsRow(item: item, expanded: expanded, onPressed: () => onItemPressed(item)),
+        ],
+      ],
     );
+    return tv
+        ? ProfilePanel(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
+            child: list,
+          )
+        : list;
   }
 }
 
 /// One touch-safe profile setting row that grows for accessibility text scaling.
 class ProfileSettingsRow extends StatelessWidget {
   /// Creates a custom profile settings row.
-  const ProfileSettingsRow({required this.item, required this.onPressed, this.tvActionKey, super.key});
+  const ProfileSettingsRow({required this.item, required this.onPressed, this.tvActionKey, this.expanded = false, super.key});
 
   final ProfileSettingsItemViewData item;
   final Key? tvActionKey;
+  final bool expanded;
   final VoidCallback onPressed;
 
   @override
@@ -81,7 +64,11 @@ class ProfileSettingsRow extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     final bool isTextScaled = MediaQuery.textScalerOf(context).scale(1) > 1;
-    final int textMaxLines = isTextScaled ? 2 : 1;
+    final int? textMaxLines = expanded
+        ? null
+        : isTextScaled
+        ? 2
+        : 1;
     final String accessibilityLabel = item.trailingLabel == null
         ? '${item.title}，${item.description}'
         : '${item.title}，${item.description}，${item.trailingLabel}';
@@ -96,57 +83,50 @@ class ProfileSettingsRow extends StatelessWidget {
       );
     }
 
+    final indexLabel = expanded || isTextScaled ? null : ProfileSettingsCatalog.indexLabel(item);
+    final descriptionStyle = theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText);
     return Semantics(
       button: true,
       label: accessibilityLabel,
+      excludeSemantics: true,
+      onTap: onPressed,
       child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
           key: ValueKey<String>('profile-setting-${item.id}'),
+          borderRadius: AppRadii.control,
           onTap: onPressed,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: AppSpacing.profileSettingsRowHeight),
+            constraints: BoxConstraints(minHeight: expanded ? 68 : AppSpacing.profileSettingsRowHeight),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.profileSettingsTrailingRight),
+              padding: EdgeInsets.symmetric(vertical: expanded || isTextScaled ? AppSpacing.compact : 0),
               child: Row(
                 children: <Widget>[
-                  Container(
-                    width: AppSpacing.profileSettingsIconSlot + AppSpacing.compact,
-                    height: AppSpacing.profileSettingsIconSlot + AppSpacing.compact,
-                    decoration: BoxDecoration(color: tokens.accentSoft, borderRadius: AppRadii.control),
-                    child: Icon(profileSettingsIcon(item.icon), color: tokens.accent, size: AppSpacing.profileSettingsIconSize),
-                  ),
-                  const SizedBox(width: AppSpacing.profileSettingsIconTextGap),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          item.title,
-                          maxLines: textMaxLines,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600, height: 1.15),
-                        ),
-                        const SizedBox(height: AppSpacing.unit / 2),
-                        Text(
-                          item.description,
-                          maxLines: textMaxLines,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w400, height: 1.25),
-                        ),
-                      ],
+                  ProfileIcon(profileSettingsIcon(item.icon), extent: AppSpacing.profileSettingsIconSlot),
+                  const SizedBox(width: AppSpacing.regular),
+                  if (indexLabel != null) ...[
+                    Text(item.title, style: theme.textTheme.titleMedium),
+                    const SizedBox(width: AppSpacing.compact),
+                    Expanded(
+                      child: Text(indexLabel, textAlign: TextAlign.end, style: descriptionStyle),
                     ),
-                  ),
+                  ] else
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(item.title, maxLines: textMaxLines, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleMedium),
+                          const SizedBox(height: AppSpacing.unit),
+                          Text(item.description, maxLines: textMaxLines, overflow: TextOverflow.ellipsis, style: descriptionStyle),
+                        ],
+                      ),
+                    ),
                   if (item.trailingLabel != null) ...<Widget>[
                     const SizedBox(width: AppSpacing.compact),
                     Text(
                       item.trailingLabel!,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: item.isAccentTrailingLabel ? tokens.accent : tokens.mutedText,
-                        fontWeight: FontWeight.w400,
-                        height: 1.1,
-                      ),
+                      style: theme.textTheme.bodyMedium?.copyWith(color: item.isAccentTrailingLabel ? tokens.accent : tokens.mutedText),
                     ),
                   ],
                   const SizedBox(width: AppSpacing.compact),

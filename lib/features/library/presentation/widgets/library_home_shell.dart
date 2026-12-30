@@ -9,15 +9,17 @@
 /// - 不在 build() 中执行持久化；删除由显式回调在动画后提交。
 /// - 当前滚动控制器只由本壳持有并在销毁时释放。
 /// - 分区筛选局部更新；顶部封面背景覆盖状态栏，交互内容仍按安全区下沿布局。
-/// - 没有阅读记录时直接显示页面标题和书架，首次空书架另有导入引导。
+/// - 首次空书架用页面标题替代继续阅读背景，分区沿用相同的布局位置。
 /// - 桌面将封面、简介和书架约束在居中的可读宽度内，窄屏仍跟随可用宽度。
 ///
 library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:mg_read/shared/presentation/widgets/app_status_panel.dart';
 
 import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/library/presentation/library_book_list_view_data.dart';
@@ -38,10 +40,10 @@ import 'package:mg_read/shared/presentation/widgets/app_page_backdrop.dart';
 
 part 'library_home_shell_empty_states.dart';
 
-const _deleteBookAction = LibraryBookListAction(id: 'delete', label: '删除');
-const _setBookPrivateAction = LibraryBookListAction(id: 'set-private', label: '隐私');
-const _refreshBookAction = LibraryBookListAction(id: 'refresh', label: '刷新');
-const _openBookDetailAction = LibraryBookListAction(id: 'detail', label: '详情');
+const _deleteBookAction = LibraryBookListAction(id: 'delete', label: '移出', menuLabel: '移出书架');
+const _setBookPrivateAction = LibraryBookListAction(id: 'set-private', label: '隐私', menuLabel: '移入隐私书架');
+const _refreshBookAction = LibraryBookListAction(id: 'refresh', label: '刷新', menuLabel: '刷新书籍');
+const _openBookDetailAction = LibraryBookListAction(id: 'detail', label: '详情', menuLabel: '查看详情');
 const _toggleBookCoverBlurAction = LibraryBookListAction(id: 'toggle-cover-blur', label: '模糊封面', labelBuilder: _coverBlurActionLabel);
 
 String _coverBlurActionLabel(LibraryBookListItemViewData book) => book.isCoverBlurred ? '取消模糊封面' : '模糊封面';
@@ -158,7 +160,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                               SliverPadding(
                                 padding: EdgeInsets.fromLTRB(
                                   pagePadding,
-                                  _sectionGap,
+                                  AppSpacing.compact,
                                   pagePadding,
                                   AppSpacing.bottomNavigationContentBottomPadding + MediaQuery.viewPaddingOf(context).bottom,
                                 ),
@@ -198,17 +200,17 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
   }
 
   Widget _buildTopSliver(BuildContext context, double pagePadding) {
-    final current = widget.showLoading ? null : widget.data.continueReading;
+    final showWelcomeHeader = _isFirstRunEmpty && !widget.showLoading;
     return SliverToBoxAdapter(
       child: LibraryHomeTopVisual(
-        continueReading: current,
-        emptyBackgroundColor: Colors.transparent,
+        continueReading: widget.data.continueReading,
+        emptyBackgroundColor: showWelcomeHeader ? Colors.transparent : null,
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             pagePadding,
             MediaQuery.paddingOf(context).top + AppSpacing.pageHeaderTopPaddingFor(context),
             pagePadding,
-            current == null ? 0 : AppSpacing.compact,
+            _isFirstRunEmpty ? 0 : AppSpacing.compact,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,15 +222,15 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                   children: <Widget>[
                     Stack(
                       children: <Widget>[
-                        if (current != null)
+                        if (!widget.showLoading && !_isFirstRunEmpty)
                           KeyedSubtree(
                             key: const Key('library-mobile-layout'),
-                            child: RepaintBoundary(key: const Key('library-stable-reading-surface'), child: _buildReadingSurface(current)),
+                            child: RepaintBoundary(key: const Key('library-stable-reading-surface'), child: _buildReadingSurface(context)),
                           ),
                         Transform.translate(
-                          offset: current == null ? Offset.zero : const Offset(0, -8),
+                          offset: showWelcomeHeader ? Offset.zero : const Offset(0, -8),
                           child: LibraryHomeTopBar(
-                            title: current == null ? '首页' : null,
+                            title: showWelcomeHeader ? '首页' : null,
                             onImportLocal: widget.callbacks.onImportLocal,
                             onRefresh: () {
                               unawaited(_handleRefresh());
@@ -255,7 +257,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                         },
                       ),
                     ],
-                    if (current != null) const SizedBox(height: AppSpacing.regular),
+                    if (!_isFirstRunEmpty) const SizedBox(height: AppSpacing.regular),
                   ],
                 ),
               ),
@@ -292,7 +294,14 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
                               onManageSources: _handleManageSources,
                               onImportLocal: widget.callbacks.onImportLocal,
                             )
-                          : _NoMatchingBooks(tokens: AppThemeTokens.of(context)),
+                          : AppStatusPanel(
+                              icon: Icons.filter_alt_off_outlined,
+                              title: '没有符合当前筛选条件的书籍',
+                              action: TextButton(
+                                onPressed: () => _selection.value = (section: selection.section, filter: LibraryStatusFilter.all),
+                                child: const Text('查看全部'),
+                              ),
+                            ),
                     )
                   else
                     _buildBookCollection(books: books, section: selection.section),
@@ -307,7 +316,11 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
 
   bool get _isFirstRunEmpty => !widget.data.isPresentationFixture && widget.data.continueReading == null && widget.data.books.isEmpty;
 
-  Widget _buildReadingSurface(LibraryContinueReadingViewData continueReading) {
+  Widget _buildReadingSurface(BuildContext context) {
+    final LibraryContinueReadingViewData? continueReading = widget.data.continueReading;
+    if (continueReading == null) {
+      return const _NoReadingProgressCard();
+    }
     return GestureDetector(
       key: const Key('continue-reading-surface-tap'),
       behavior: HitTestBehavior.opaque,
@@ -361,9 +374,6 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
     if (widget.callbacks.onDeleteBook != null) _deleteBookAction,
   ];
 
-  // The transparent edges of the segment hit areas already provide part of the gap.
-  static const _sectionGap = AppSpacing.compact - (AppSpacing.compactTouchTarget - AppSpacing.sectionControlHeight) / 2;
-
   Widget _buildLibraryListHeader(({LibraryHomeSection section, LibraryStatusFilter filter}) selection) {
     return Column(
       children: <Widget>[
@@ -391,7 +401,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
             ],
           ],
         ),
-        const SizedBox(height: _sectionGap),
+        const SizedBox(height: AppSpacing.compact),
       ],
     );
   }
@@ -643,12 +653,12 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
       });
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
-      messenger.showMotionSnackBar(context, SnackBar(behavior: SnackBarBehavior.floating, content: Text('已从书架删除《${book.title}》')));
+      messenger.showMotionSnackBar(context, SnackBar(behavior: SnackBarBehavior.floating, content: Text('已从书架移出《${book.title}》')));
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _removingBookIds.remove(book.id);
-        _actionFeedback = '删除操作未能完成，请稍后刷新。';
+        _actionFeedback = '移出书架失败，请稍后重试。';
       });
     }
   }
@@ -733,7 +743,7 @@ class _LibraryHomeShellState extends State<LibraryHomeShell> {
 
   void _showUnavailableMessage() {
     setState(() {
-      _actionFeedback = '此操作尚未接入真实数据，可由后续功能替换。';
+      _actionFeedback = '此功能暂不可用。';
     });
   }
 }

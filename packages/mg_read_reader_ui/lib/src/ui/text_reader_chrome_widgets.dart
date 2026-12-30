@@ -4,10 +4,11 @@ part of 'text_reader_view.dart';
 
 extension _TextReaderChromeWidgets on _TextReaderViewState {
   Widget _buildChrome() {
+    final visible = _controlsVisible && !_readerLibraryVisible;
     return IgnorePointer(
-      ignoring: !_controlsVisible,
+      ignoring: !visible,
       child: AnimatedOpacity(
-        opacity: _controlsVisible ? 1 : 0,
+        opacity: visible ? 1 : 0,
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
             : const Duration(milliseconds: 180),
@@ -26,133 +27,163 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
   }
 
   Widget _buildTopBar() {
-    final String bookmarkLabel = _isCurrentBookmarked
-        ? ReaderStrings.removeBookmark
-        : ReaderStrings.addBookmark;
-    void refreshAction() => unawaited(
-      _refreshCurrentChapter(dismissControls: true, showLoadingOverlay: true),
-    );
-    return SafeArea(
-      bottom: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          MotionMaterial(
-            key: const ValueKey<String>('reader-primary-top-bar'),
-            color: _palette.panel,
-            elevation: 0,
-            child: SizedBox(
-              height: 48,
-              child: Stack(
-                children: <Widget>[
-                  Positioned(
-                    left: 56,
-                    right:
-                        48 +
-                        (widget.extensions.chapterRefreshCapability == null
-                            ? 0
-                            : 48) +
-                        (widget.extensions.chapterCacheCapability == null &&
-                                widget.extensions.bookRefreshCapability == null
-                            ? 0
-                            : 48),
-                    top: 0,
-                    bottom: 0,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        _topBarTitle,
-                        key: const ValueKey<String>('reader-top-title'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+    final extensions = widget.extensions;
+    final hasRefresh = extensions.chapterRefreshCapability != null;
+    final hasMore =
+        extensions.chapterCacheCapability != null ||
+        extensions.bookRefreshCapability != null;
+    final bookmarked = _isCurrentBookmarked;
+    return MotionMaterial(
+      color: _palette.panel,
+      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
+      clipBehavior: Clip.antiAlias,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              LayoutBuilder(
+                key: const ValueKey('reader-primary-top-bar'),
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 400;
+                  return Row(
+                    children: [
+                      _topAction(
+                        'reader-back-action',
+                        ReaderStrings.back,
+                        Icons.arrow_back_ios_new_rounded,
+                        _requestExit,
                       ),
-                    ),
-                  ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: ReaderAccessibleTooltip(
-                      label: ReaderStrings.back,
-                      onTap: _requestExit,
-                      child: MotionIconButtonSurface(
-                        child: IconButton(
-                          key: const ValueKey<String>('reader-back-action'),
-                          onPressed: _requestExit,
-                          icon: const Icon(Icons.arrow_back_ios_new_rounded),
-                        ),
+                      Expanded(child: _buildBookTitle()),
+                      _topAction(
+                        'reader-toolbar-bookmark',
+                        bookmarked
+                            ? ReaderStrings.removeBookmark
+                            : ReaderStrings.addBookmark,
+                        bookmarked
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_border_rounded,
+                        _toggleBookmark,
+                        active: bookmarked,
                       ),
-                    ),
-                  ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        ReaderAccessibleTooltip(
-                          label: bookmarkLabel,
-                          onTap: _toggleBookmark,
-                          child: MotionIconButtonSurface(
-                            child: IconButton(
-                              key: const ValueKey<String>(
-                                'reader-toolbar-bookmark',
-                              ),
-                              onPressed: _toggleBookmark,
-                              icon: Icon(
-                                _isCurrentBookmarked
-                                    ? Icons.bookmark_rounded
-                                    : Icons.bookmark_border_rounded,
-                                color: _isCurrentBookmarked
-                                    ? _palette.accent
-                                    : null,
-                              ),
-                            ),
-                          ),
+                      if (hasRefresh && !(compact && hasMore))
+                        _topAction(
+                          'reader-toolbar-refresh-chapter',
+                          ReaderStrings.refreshChapter,
+                          Icons.refresh_rounded,
+                          _refreshFromToolbar,
                         ),
-                        if (widget.extensions.chapterRefreshCapability != null)
-                          ReaderAccessibleTooltip(
-                            label: ReaderStrings.refreshChapter,
-                            onTap: refreshAction,
-                            child: MotionIconButtonSurface(
-                              child: IconButton(
-                                key: const ValueKey<String>(
-                                  'reader-toolbar-refresh-chapter',
-                                ),
-                                onPressed: refreshAction,
-                                icon: const Icon(
-                                  Icons.refresh_rounded,
-                                  size: 21,
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (widget.extensions.chapterCacheCapability != null ||
-                            widget.extensions.bookRefreshCapability != null)
-                          _buildReaderOverflowMenu(),
-                      ],
-                    ),
-                  ),
-                ],
+                      if (hasMore)
+                        _buildReaderOverflowMenu(
+                          includeChapterRefresh: compact && hasRefresh,
+                        ),
+                    ],
+                  );
+                },
               ),
-            ),
+              ReaderSourceStrip(
+                key: const ValueKey('reader-source-strip'),
+                shelfAction: _buildBookshelfAction(),
+                sourceName: _book?.sourceName,
+                sourceUrl: _sourceDisplayUrl,
+                sourceUri: _sourceDisplayUri,
+                style: ReaderSourceStripStyle.text(_palette),
+                onOpenSource: _sourceDisplayUri == null
+                    ? null
+                    : () => unawaited(_openSourceUrl(_sourceDisplayUri!)),
+                sourceNameKey: const ValueKey('reader-source-name'),
+                sourceUrlRegionKey: const ValueKey('reader-source-url-region'),
+              ),
+            ],
           ),
-          ReaderSourceStrip(
-            key: const ValueKey<String>('reader-source-strip'),
-            sourceName: _book?.sourceName,
-            sourceUrl: _sourceDisplayUrl,
-            sourceUri: _sourceDisplayUri,
-            style: ReaderSourceStripStyle.text(_palette),
-            onOpenSource: _sourceDisplayUri == null
-                ? null
-                : () => unawaited(_openSourceUrl(_sourceDisplayUri!)),
-            sourceNameKey: const ValueKey<String>('reader-source-name'),
-            sourceUrlRegionKey: const ValueKey<String>(
-              'reader-source-url-region',
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
+
+  Widget _buildBookTitle() {
+    void showDetails() => _showLibrarySheet(initialIndex: 0);
+    // InkWell remains focusable in directional mode even with
+    // canRequestFocus disabled. Preserve back → bookmark on TV.
+    return ExcludeFocus(
+      excluding:
+          MediaQuery.navigationModeOf(context) == NavigationMode.directional,
+      child: ReaderAccessibleTooltip(
+        label: '$_topBarTitle，${ReaderStrings.bookDetails}',
+        tooltipMessage: ReaderStrings.bookDetails,
+        onTap: showDetails,
+        child: InkWell(
+          key: const ValueKey('reader-open-details'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: showDetails,
+          child: SizedBox(
+            height: 48,
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    _topBarTitle,
+                    key: const ValueKey('reader-top-title'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: ReaderSettingsTokens.titleStyle.copyWith(
+                      fontFamily: readerPackageFontFamily,
+                      fontSize: 16,
+                      color: _palette.text,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: _palette.secondaryText,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildBookshelfAction() => _bookshelfAction.button(
+    bookId: widget.bookId,
+    palette: _palette,
+    onAdd: widget.extensions.onAddToBookshelf,
+    onFailure: _reportFailure,
+  );
+
+  Widget _topAction(
+    String key,
+    String label,
+    IconData icon,
+    VoidCallback onTap, {
+    bool active = false,
+  }) {
+    return ReaderAccessibleTooltip(
+      label: label,
+      onTap: onTap,
+      child: MotionIconButtonSurface(
+        child: IconButton(
+          key: ValueKey(key),
+          onPressed: onTap,
+          icon: Icon(
+            icon,
+            color: active
+                ? ReaderSettingsTokens.accentText(_palette)
+                : _palette.secondaryText,
+            size: 22,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _refreshFromToolbar() => unawaited(
+    _refreshCurrentChapter(dismissControls: true, showLoadingOverlay: true),
+  );
 
   String get _topBarTitle {
     final ReaderBookInfo? book = _book;
@@ -214,115 +245,262 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
     };
   }
 
-  String _bookProgressLabel(double value) {
-    final total = _catalogTotal > 0 ? _catalogTotal : _catalog.length;
+  int get _bookProgressTotal =>
+      _catalogTotal > 0 ? _catalogTotal : _catalog.length;
+
+  String _chapterLabel(double value) {
+    final total = _bookProgressTotal;
     if (total <= 0) return '全书进度暂不可用';
-    if (value <= 0) return '全书 0% · 书籍信息';
+    // Position zero only means the book preview when explicitly seeking there.
+    // The first page of chapter one also has zero progress.
+    if (_sliderPreview == null && value == (_progress?.bookFraction ?? 0)) {
+      if (_chapterIndex < 0) return ReaderStrings.bookPreview;
+      return '第 ${_chapterIndex + 1} / $total 章';
+    }
+    if (value <= 0) return ReaderStrings.bookPreview;
     final index = (value.clamp(0, 1) * total).floor().clamp(0, total - 1);
-    final chapter = _catalogByIndex[index];
-    return '全书 ${(value * 100).toStringAsFixed(1)}% · ${chapter?.title ?? '第${index + 1}章'}';
+    return _catalogByIndex[index]?.title ?? '第 ${index + 1} 章';
   }
 
+  String _bookProgressLabel(double value) =>
+      '全书 ${(value * 100).toStringAsFixed(1)}% · ${_chapterLabel(value)}';
+
   Widget _buildBottomBar() {
-    final double progress = _sliderPreview ?? _progress?.bookFraction ?? 0;
-    return MotionMaterial(
-      color: _palette.panel,
-      elevation: 0,
-      child: SafeArea(
-        top: false,
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: _palette.divider)),
-          ),
-          padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                _bookProgressLabel(progress),
-                key: const ValueKey('reader-book-progress-label'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: _palette.secondaryText),
+    final progress = (_sliderPreview ?? _progress?.bookFraction ?? 0.0).clamp(
+      0.0,
+      1.0,
+    );
+    final night = _isNightTheme(_preferences.theme);
+    final palette = _palette;
+    final navigation = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final compact =
+                constraints.maxWidth <
+                160 + MediaQuery.textScalerOf(context).scale(13) * 10;
+            final chapter = Text(
+              _chapterLabel(progress),
+              key: const ValueKey('reader-book-progress-label'),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontFamily: readerPackageFontFamily,
+                fontWeight: ReaderSettingsTokens.medium,
+                color: ReaderSettingsTokens.accentText(palette),
               ),
-              Row(
-                children: <Widget>[
-                  TextButton(
-                    key: const ValueKey<String>(
-                      'reader-toolbar-previous-chapter',
+            );
+            return Row(
+              children: [
+                _chapterAction(-1, compact),
+                Expanded(
+                  child: _sliderPreview == null
+                      ? InkWell(
+                          key: const ValueKey('reader-find-chapter'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => _showLibrarySheet(search: true),
+                          child: SizedBox(
+                            height: 48,
+                            child: Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.accent.withValues(alpha: .10),
+                                  borderRadius: BorderRadius.circular(18),
+                                ),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      chapter,
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.search_rounded,
+                                        size: 17,
+                                        semanticLabel: '查找章节',
+                                        color: ReaderSettingsTokens.accentText(
+                                          palette,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      : chapter,
+                ),
+                _chapterAction(1, compact),
+              ],
+            );
+          },
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: SliderTheme(
+                  data: SliderThemeData(
+                    trackHeight: 3,
+                    activeTrackColor: palette.accent,
+                    inactiveTrackColor: palette.divider,
+                    thumbColor: palette.accent,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 7,
+                      elevation: 0,
                     ),
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(58, 44),
-                      textStyle: const TextStyle(fontSize: 13),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 20,
                     ),
-                    onPressed: () => unawaited(
-                      _navigateLogicalChapter(
-                        -1,
-                        dismissControls: true,
-                        showLoadingOverlay: true,
-                      ),
-                    ),
-                    child: const Text(ReaderStrings.previousChapter),
                   ),
-                  Expanded(
+                  child: SizedBox(
+                    height: 34,
                     child: MotionSlider(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       label: _bookProgressLabel(progress),
                       semanticFormatterCallback: _bookProgressLabel,
-                      value: progress.clamp(0, 1),
+                      value: progress,
                       onChanged: (double value) =>
                           setState(() => _sliderPreview = value),
                       onChangeEnd: _jumpToBookFraction,
                     ),
                   ),
-                  TextButton(
-                    key: const ValueKey<String>('reader-toolbar-next-chapter'),
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(58, 44),
-                      textStyle: const TextStyle(fontSize: 13),
-                    ),
-                    onPressed: () => unawaited(
-                      _navigateLogicalChapter(
-                        1,
-                        dismissControls: true,
-                        showLoadingOverlay: true,
-                      ),
-                    ),
-                    child: const Text(ReaderStrings.nextChapter),
-                  ),
-                ],
+                ),
               ),
-              Row(
-                children: <Widget>[
-                  _barAction(
-                    Icons.menu_book_outlined,
-                    ReaderStrings.catalog,
-                    () => _showLibrarySheet(initialIndex: 1),
+              const SizedBox(width: 10),
+              SizedBox(
+                width: MediaQuery.textScalerOf(context).scale(13) * 3.8,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '${(progress * 100).toStringAsFixed(1)}%',
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                      color: ReaderSettingsTokens.accentText(palette),
+                      fontSize: 13,
+                      fontFamily: readerPackageFontFamily,
+                      fontWeight: ReaderSettingsTokens.regular,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                  _barAction(
-                    _isNightTheme(_preferences.theme)
-                        ? Icons.light_mode_rounded
-                        : Icons.nightlight_outlined,
-                    _isNightTheme(_preferences.theme)
-                        ? ReaderStrings.day
-                        : ReaderStrings.night,
-                    _toggleNightTheme,
-                    key: const Key('reader-toolbar-night-theme'),
-                  ),
-                  _barAction(
-                    Icons.tune_rounded,
-                    ReaderStrings.settings,
-                    _showSettingsSheet,
-                    key: const Key('reader-toolbar-settings'),
-                  ),
-                  _barAction(
-                    Icons.bookmarks_outlined,
-                    ReaderStrings.bookmarks,
-                    () => _showLibrarySheet(initialIndex: 2),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
+        ),
+      ],
+    );
+    final actions = Row(
+      children: [
+        _barAction(
+          Icons.format_list_bulleted_rounded,
+          ReaderStrings.catalog,
+          () => _showLibrarySheet(initialIndex: 1),
+        ),
+        _barAction(
+          night ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+          night ? ReaderStrings.day : ReaderStrings.night,
+          _toggleNightTheme,
+          key: const Key('reader-toolbar-night-theme'),
+        ),
+        _barAction(
+          Icons.tune_rounded,
+          ReaderStrings.settings,
+          _showSettingsSheet,
+          key: const Key('reader-toolbar-settings'),
+        ),
+        _barAction(
+          Icons.bookmarks_outlined,
+          ReaderStrings.bookmarks,
+          () => _showLibrarySheet(initialIndex: 2),
+        ),
+      ],
+    );
+    return MotionMaterial(
+      color: palette.panel,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // In landscape keep the chapter controls and tools side by side,
+              // leaving a usable area in the middle to dismiss the overlay.
+              if (constraints.maxHeight < 320 && constraints.maxWidth >= 440) {
+                return Row(
+                  children: [
+                    Expanded(flex: 6, child: navigation),
+                    Container(width: 1, height: 48, color: palette.divider),
+                    Expanded(flex: 5, child: actions),
+                  ],
+                );
+              }
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  navigation,
+                  Divider(
+                    height: 4,
+                    thickness: .5,
+                    indent: 10,
+                    endIndent: 10,
+                    color: palette.divider,
+                  ),
+                  actions,
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _chapterAction(int direction, bool compact) {
+    final previous = direction < 0;
+    final key = previous
+        ? 'reader-toolbar-previous-chapter'
+        : 'reader-toolbar-next-chapter';
+    final label = previous
+        ? ReaderStrings.previousChapter
+        : ReaderStrings.nextChapter;
+    final icon = previous
+        ? Icons.chevron_left_rounded
+        : Icons.chevron_right_rounded;
+    void navigate() => unawaited(
+      _navigateLogicalChapter(
+        direction,
+        dismissControls: true,
+        showLoadingOverlay: true,
+      ),
+    );
+    if (compact) return _topAction(key, label, icon, navigate);
+    return TextButton.icon(
+      key: ValueKey(key),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        foregroundColor: _palette.text,
+      ),
+      onPressed: navigate,
+      icon: Icon(icon, size: 20),
+      iconAlignment: previous ? IconAlignment.start : IconAlignment.end,
+      label: Text(
+        label,
+        style: const TextStyle(
+          fontSize: 13,
+          fontFamily: readerPackageFontFamily,
+          fontWeight: ReaderSettingsTokens.regular,
         ),
       ),
     );
@@ -339,21 +517,28 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
         key: key,
         button: true,
         label: label,
+        onTap: action,
         excludeSemantics: true,
-        // These actions already show their labels. Avoid a Tooltip here: it
-        // creates an OverlayPortal while the modal settings route is pushed or
-        // popped, which can leave a stale semantics child in Flutter 3.44.
+        // Visible labels keep these actions free of Tooltip overlay portals.
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(12),
           onTap: action,
-          child: SizedBox(
-            height: 50,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9),
             child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Icon(icon, size: 21),
-                const SizedBox(height: 2),
-                Text(label, style: const TextStyle(fontSize: 10.5)),
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 22, color: _palette.secondaryText),
+                const SizedBox(height: 4),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: readerPackageFontFamily,
+                    fontWeight: ReaderSettingsTokens.regular,
+                    color: _palette.secondaryText,
+                  ),
+                ),
               ],
             ),
           ),
@@ -434,15 +619,11 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
     );
     final TextReaderStateStore store = widget.stateStore;
     final String bookId = widget.bookId;
-    final int session = _sessionGeneration;
     try {
       if (existing >= 0) {
         final ReaderBookmark bookmark = _bookmarks[existing];
         await store.removeBookmark(bookId, bookmark.id);
-        if (!mounted ||
-            session != _sessionGeneration ||
-            bookId != widget.bookId ||
-            !identical(store, widget.stateStore)) {
+        if (!_isRouteSessionCurrent(session, bookId, store: store)) {
           return;
         }
         setState(() {
@@ -468,10 +649,7 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
           createdAt: DateTime.now(),
         );
         await store.addBookmark(bookmark);
-        if (!mounted ||
-            session != _sessionGeneration ||
-            bookId != widget.bookId ||
-            !identical(store, widget.stateStore)) {
+        if (!_isRouteSessionCurrent(session, bookId, store: store)) {
           return;
         }
         setState(
@@ -481,6 +659,7 @@ extension _TextReaderChromeWidgets on _TextReaderViewState {
           ]),
         );
       }
+      _catalogRevision.value++;
     } catch (error) {
       if (_isSessionCurrent(session)) {
         await _reportFailure(_asFailure(error, ReaderFailureKind.persistence));

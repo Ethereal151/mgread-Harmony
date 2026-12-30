@@ -87,7 +87,20 @@ class _SourceDetailBody extends StatelessWidget {
             ? onRemoveFromShelf != null && !isRemovingFromShelf
             : onAddToShelf != null && !isSavingToShelf);
     final labels = <String>{...content.categories, ...content.tags}.take(3).toList(growable: false);
-    final attributes = _displayAttributes(content.attributes).toList(growable: false);
+    final attributes = _displayAttributes(
+      content.attributes,
+    ).map((attribute) => attribute.value.trim()).where((text) => text.isNotEmpty).toSet()..removeAll(labels);
+    final latest = content.latestChapter;
+    final latestInCatalog =
+        latest != null &&
+        firstChapter != null &&
+        bundle.chapters.groups.isEmpty &&
+        latest.id == firstChapter.id &&
+        latest.url == firstChapter.url &&
+        latest.title == firstChapter.title;
+    final updated =
+        _attributeValue(content.attributes, 'discoveryUpdatedLabel') ??
+        (latest?.updatedAt == null ? null : _formatDateTime(latest!.updatedAt!));
     final chapterTotal = _chapterTotal(detailTotal: content.chapterCount, loadedCount: bundle.chapters.items.length);
     final recommendationCandidates = _recommendationCandidates(relatedContents, excludedId: content.id);
     if (TvModeScope.isEnabled(context) && (content.contentKind == PluginContentKind.video || onShelfAction == null)) {
@@ -107,22 +120,7 @@ class _SourceDetailBody extends StatelessWidget {
           labels: labels,
           onCoverTap: content.coverUrl == null ? null : () => unawaited(_openUrl(context, content.coverUrl)),
         ),
-        if (sourceVariants.length > 1 && onSourceVariantRequested != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.compact),
-          OutlinedButton.icon(
-            key: const Key('source-detail-source-variants'),
-            onPressed: () => showSourceContentVariantPicker(
-              context,
-              variants: sourceVariants,
-              selectedPluginId: bundle.detail.pluginId,
-              selectedContentId: bundle.detail.summary.id,
-              onSelected: onSourceVariantRequested!,
-            ),
-            icon: const Icon(Icons.layers_outlined),
-            label: Text('来源版本（${sourceVariants.length}）'),
-          ),
-        ],
-        const SizedBox(height: AppSpacing.section),
+        const SizedBox(height: AppSpacing.comfortable),
         if (shelfState != SourceDetailShelfState.canAdd &&
             onShelfAction != null &&
             onStartReading != null &&
@@ -165,9 +163,9 @@ class _SourceDetailBody extends StatelessWidget {
                         : '加入书架',
                   ),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(54),
-                    foregroundColor: canChangeShelf ? tokens.accent : tokens.mutedText,
-                    side: BorderSide(color: canChangeShelf ? tokens.accent : tokens.divider),
+                    minimumSize: const Size.fromHeight(AppSpacing.minimumTouchTarget),
+                    foregroundColor: theme.colorScheme.onSurface,
+                    side: BorderSide(color: tokens.divider),
                     shape: const RoundedRectangleBorder(borderRadius: AppRadii.control),
                   ),
                 ),
@@ -186,6 +184,7 @@ class _SourceDetailBody extends StatelessWidget {
                               detail: detail,
                               firstCatalogPage: bundle.chapters,
                               chapter: firstChapter,
+                              resume: true,
                               onTextChapterRequested: onTextChapterRequested,
                               onComicChapterRequested: onComicChapterRequested,
                               onAudioChapterRequested: onAudioChapterRequested,
@@ -193,8 +192,9 @@ class _SourceDetailBody extends StatelessWidget {
                             ),
                           ),
                     style: FilledButton.styleFrom(
-                      minimumSize: const Size.fromHeight(54),
-                      backgroundColor: canStartReading ? tokens.accent : tokens.mutedSurface,
+                      minimumSize: const Size.fromHeight(AppSpacing.minimumTouchTarget),
+                      backgroundColor: tokens.accentSoft,
+                      foregroundColor: theme.colorScheme.onPrimaryContainer,
                       disabledBackgroundColor: tokens.mutedSurface,
                       disabledForegroundColor: tokens.mutedText,
                       shape: const RoundedRectangleBorder(borderRadius: AppRadii.control),
@@ -210,74 +210,54 @@ class _SourceDetailBody extends StatelessWidget {
               ],
             ],
           ),
-        const SizedBox(height: AppSpacing.section),
-        Divider(color: tokens.divider, height: 1),
-        const SizedBox(height: AppSpacing.comfortable),
-        Text('简介', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+        Row(
+          children: [
+            Expanded(
+              child: _ExternalRow(
+                key: const Key('source-detail-catalog-url'),
+                icon: Icons.language_rounded,
+                label: '当前来源：${detail.sourceName}',
+                url: detail.catalogUrl ?? content.url,
+                onOpenUrl: _openUrl,
+              ),
+            ),
+            if (sourceVariants.length > 1 && onSourceVariantRequested != null)
+              TextButton.icon(
+                key: const Key('source-detail-source-variants'),
+                onPressed: () => showSourceContentVariantPicker(
+                  context,
+                  variants: sourceVariants,
+                  selectedPluginId: detail.pluginId,
+                  selectedContentId: content.id,
+                  onSelected: onSourceVariantRequested!,
+                ),
+                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                label: Text('切换来源 (${sourceVariants.length})'),
+                style: TextButton.styleFrom(minimumSize: const Size(0, AppSpacing.minimumTouchTarget)),
+              ),
+          ],
+        ),
         const SizedBox(height: AppSpacing.compact),
         if (isRefreshing && content.description == null)
           const _DetailShimmerBlock(height: 68)
         else
-          Text(
-            content.description ?? '暂无作品简介',
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyLarge?.copyWith(color: tokens.mutedText, height: 1.65),
+          _DetailIntroduction(
+            key: ValueKey(content.id),
+            description: content.description?.trim().isNotEmpty == true ? content.description!.trim() : '暂无作品简介',
           ),
         if (attributes.isNotEmpty) ...<Widget>[
           const SizedBox(height: 14),
-          Wrap(spacing: 10, runSpacing: 6, children: attributes.map((value) => _DetailTag(label: value.value)).toList(growable: false)),
+          Wrap(spacing: 10, runSpacing: 6, children: attributes.map((value) => _DetailTag(label: value)).toList(growable: false)),
         ],
-        const SizedBox(height: AppSpacing.section),
-        Divider(color: tokens.divider, height: 1),
-        if (content.latestChapter != null)
+        if (latest != null && !latestInCatalog) ...[
+          const SizedBox(height: AppSpacing.regular),
           _ExternalRow(
             key: const Key('source-detail-latest-chapter-url'),
-            title: '最新章节',
-            label: content.latestChapter!.title,
-            subtitle:
-                _attributeValue(content.attributes, 'discoveryUpdatedLabel') ??
-                (content.latestChapter!.updatedAt == null ? null : _formatDateTime(content.latestChapter!.updatedAt!)),
-            url: content.latestChapter!.url,
+            icon: Icons.update_rounded,
+            label: '最新章节 · ${latest.title}',
+            subtitle: updated,
+            url: latest.url,
             onOpenUrl: _openUrl,
-          ),
-        _ExternalRow(
-          key: const Key('source-detail-catalog-url'),
-          title: '阅读来源',
-          label: '当前来源：${detail.sourceName}',
-          url: detail.catalogUrl ?? content.url,
-          onOpenUrl: _openUrl,
-        ),
-        if (recommendationCandidates.isNotEmpty) ...<Widget>[
-          const SizedBox(height: AppSpacing.section),
-          Divider(color: tokens.divider, height: 1),
-          const SizedBox(height: AppSpacing.comfortable),
-          _RecommendationsSection(candidates: recommendationCandidates, onRecommendationRequested: onRecommendationRequested),
-          const SizedBox(height: AppSpacing.regular),
-          MotionMaterial(
-            color: tokens.mutedSurface,
-            borderRadius: BorderRadius.circular(14),
-            child: Semantics(
-              enabled: false,
-              label: '查看书友评论，暂不可用',
-              child: InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: null,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text('查看书友评论', style: theme.textTheme.bodyLarge?.copyWith(color: tokens.mutedText)),
-                      ),
-                      Text('4.2万条评论', style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText.withValues(alpha: .68))),
-                      const SizedBox(width: 6),
-                      Icon(Icons.chevron_right_rounded, color: tokens.mutedText.withValues(alpha: .5)),
-                    ],
-                  ),
-                ),
-              ),
-            ),
           ),
         ],
         _DetailCatalogSection(
@@ -287,6 +267,7 @@ class _SourceDetailBody extends StatelessWidget {
           contentKind: content.contentKind,
           isRefreshing: isRefreshing,
           chapterTotal: chapterTotal,
+          firstChapterUpdate: latestInCatalog ? (updated == null ? '最新章节' : '最新章节 · $updated') : null,
           visibleChapterCount: visibleChapterCount,
           onLoadMore: onLoadMore,
           onChapterSelected: (chapter, catalog) => unawaited(
@@ -296,6 +277,7 @@ class _SourceDetailBody extends StatelessWidget {
               detail: detail,
               firstCatalogPage: catalog,
               chapter: chapter,
+              resume: false,
               onTextChapterRequested: onTextChapterRequested,
               onComicChapterRequested: onComicChapterRequested,
               onAudioChapterRequested: onAudioChapterRequested,
@@ -304,6 +286,10 @@ class _SourceDetailBody extends StatelessWidget {
           ),
           onOpenUrl: _openUrl,
         ),
+        if (recommendationCandidates.isNotEmpty) ...<Widget>[
+          const SizedBox(height: AppSpacing.section),
+          _RecommendationsSection(candidates: recommendationCandidates, onRecommendationRequested: onRecommendationRequested),
+        ],
       ],
     );
   }

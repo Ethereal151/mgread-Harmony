@@ -69,6 +69,10 @@ abstract class ReaderPlatform extends PlatformInterface {
   /// Whether this host can override the application's screen brightness.
   bool get supportsApplicationBrightness => false;
 
+  /// The host's system setting in [0, 1], independent of any reader override.
+  /// A missing reading must not replace the saved manual preference.
+  Future<double?> readSystemBrightness() async => null;
+
   /// Sets the application's display brightness for the active reader route.
   Future<void> setApplicationBrightness(double brightness) async {}
 
@@ -290,6 +294,17 @@ class MethodChannelReaderPlatform extends ReaderPlatform {
       'setVolumeKeyPageTurningEnabled',
       <String, bool>{'enabled': enabled},
     );
+  }
+
+  @override
+  Future<double?> readSystemBrightness() async {
+    if (!supportsApplicationBrightness) return null;
+    try {
+      final value = await ScreenBrightness.instance.system;
+      return value >= 0 && value <= 1 ? value : null;
+    } on Object {
+      return null;
+    }
   }
 
   @override

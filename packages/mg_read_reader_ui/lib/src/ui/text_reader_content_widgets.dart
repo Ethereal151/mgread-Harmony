@@ -23,31 +23,23 @@ final class _HorizontalChapterHandoff {
 
 extension _TextReaderContentWidgets on _TextReaderViewState {
   Widget _buildHorizontalChapterHandoff(_HorizontalChapterHandoff handoff) {
+    // The reader already owns application brightness for the whole route.
+    // A second overlay here would dim only the chapter transition.
     return ExcludeSemantics(
       child: IgnorePointer(
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            ReaderBackgroundSurface(
-              preset: _preferences.background,
-              palette: _palette,
-              child: KeyedSubtree(
-                key: const ValueKey<String>('reader-chapter-handoff-page'),
-                child: _buildPage(
-                  handoff.page,
-                  handoff.pageIndex,
-                  pageContent: handoff.content,
-                  pageCount: handoff.pageCount,
-                  bookFraction: handoff.bookFraction,
-                ),
-              ),
+        child: ReaderBackgroundSurface(
+          preset: _preferences.background,
+          palette: _palette,
+          child: KeyedSubtree(
+            key: const ValueKey<String>('reader-chapter-handoff-page'),
+            child: _buildPage(
+              handoff.page,
+              handoff.pageIndex,
+              pageContent: handoff.content,
+              pageCount: handoff.pageCount,
+              bookFraction: handoff.bookFraction,
             ),
-            ColoredBox(
-              color: Colors.black.withValues(
-                alpha: (1 - _preferences.brightness) * 0.65,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -99,12 +91,16 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(Icons.refresh_rounded, size: 34, color: _palette.accent),
+              Icon(Icons.menu_book_rounded, size: 38, color: _palette.accent),
               const SizedBox(height: 10),
               Text(
                 _failure?.message ?? ReaderStrings.loadFailed,
                 key: const Key('text-reader-status-message'),
                 textAlign: TextAlign.center,
+                style: ReaderSettingsTokens.titleStyle.copyWith(
+                  color: _palette.text,
+                  fontFamily: readerPackageFontFamily,
+                ),
               ),
               if (_failure?.location case final String location) ...<Widget>[
                 const SizedBox(height: 6),
@@ -125,16 +121,17 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
                 ),
               ],
               const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _restart,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text(ReaderStrings.retry),
+              ),
+              const SizedBox(height: 20),
               ReaderFailureDetails(
                 failure: _failure!,
                 bookId: widget.bookId,
                 bookTitle: _book?.title,
                 color: _palette.secondaryText,
-              ),
-              const SizedBox(height: 10),
-              FilledButton.tonal(
-                onPressed: _restart,
-                child: const Text(ReaderStrings.retry),
               ),
             ],
           ),
@@ -159,58 +156,34 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: ReaderAccessibleTooltip(
-                    label: ReaderStrings.back,
-                    onTap: _requestExit,
-                    child: MotionIconButtonSurface(
-                      child: IconButton(
-                        key: const ValueKey<String>('reader-back-action'),
-                        onPressed: _requestExit,
-                        icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    ReaderAccessibleTooltip(
+                      label: ReaderStrings.back,
+                      onTap: _requestExit,
+                      child: MotionIconButtonSurface(
+                        child: IconButton(
+                          key: const ValueKey<String>('reader-back-action'),
+                          onPressed: _requestExit,
+                          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                        ),
                       ),
                     ),
-                  ),
+                    if (_buildBookshelfAction() case final button?)
+                      Flexible(child: button),
+                  ],
                 ),
                 const SizedBox(height: 8),
-                Center(
-                  child: Container(
-                    width: 108,
-                    height: 144,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: <Color>[
-                          _palette.accent.withValues(alpha: 0.92),
-                          _palette.text.withValues(alpha: 0.78),
-                        ],
-                      ),
-                      boxShadow: <BoxShadow>[
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.18),
-                          blurRadius: 18,
-                          offset: const Offset(0, 8),
-                        ),
-                      ],
-                    ),
-                    child: const Icon(
-                      Icons.menu_book_rounded,
-                      size: 42,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
+                Center(child: _buildDetailCover(book, 96)),
                 const SizedBox(height: 20),
                 Text(
                   book?.title ?? ReaderStrings.bookPreview,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: ReaderSettingsTokens.titleStyle.copyWith(
                     color: _palette.text,
-                    fontSize: 25,
-                    fontWeight: FontWeight.w700,
+                    fontFamily: readerPackageFontFamily,
+                    fontSize: 22,
                   ),
                 ),
                 if (book?.author?.isNotEmpty == true) ...<Widget>[
@@ -218,7 +191,11 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
                   Text(
                     book!.author!,
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: _palette.secondaryText),
+                    style: TextStyle(
+                      color: _palette.secondaryText,
+                      fontFamily: readerPackageFontFamily,
+                      fontWeight: ReaderSettingsTokens.regular,
+                    ),
                   ),
                 ],
                 const SizedBox(height: 14),
@@ -233,23 +210,24 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
                     const SizedBox(width: 7),
                     Text(
                       ReaderStrings.chapterCount(_catalogTotal),
-                      style: TextStyle(color: _palette.secondaryText),
+                      style: TextStyle(
+                        color: _palette.secondaryText,
+                        fontFamily: readerPackageFontFamily,
+                        fontWeight: ReaderSettingsTokens.regular,
+                      ),
                     ),
                   ],
                 ),
                 if (book?.description?.isNotEmpty == true) ...<Widget>[
                   const SizedBox(height: 20),
-                  Container(
+                  Padding(
                     padding: const EdgeInsets.all(15),
-                    decoration: BoxDecoration(
-                      color: _palette.panel.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: _palette.divider),
-                    ),
                     child: Text(
                       book!.description!,
                       style: TextStyle(
                         color: _palette.text,
+                        fontFamily: readerPackageFontFamily,
+                        fontWeight: ReaderSettingsTokens.regular,
                         fontSize: 15,
                         height: 1.65,
                       ),
@@ -550,35 +528,46 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
             right: _preferences.horizontalPadding,
             bottom: _TextReaderViewState._pageFooterBottomInset,
             child: IgnorePointer(
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      content.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: _palette.secondaryText,
-                        fontSize: 11,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final style = TextStyle(
+                    color: _palette.secondaryText,
+                    fontSize: 11,
+                  );
+                  return Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          content.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: style,
+                        ),
                       ),
-                    ),
-                  ),
-                  Text(
-                    '${(resolvedBookFraction * 100).toStringAsFixed(1)}% · ${index + 1}/$resolvedPageCount',
-                    style: TextStyle(
-                      color: _palette.secondaryText,
-                      fontSize: 11,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    _clockLabel,
-                    style: TextStyle(
-                      color: _palette.secondaryText,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
+                      // Long page counts and enlarged text can otherwise push the
+                      // clock beyond the page edge on a narrow phone.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth * .8,
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '${(resolvedBookFraction * 100).toStringAsFixed(1)}% · ${index + 1}/$resolvedPageCount',
+                                style: style,
+                              ),
+                              const SizedBox(width: 10),
+                              Text(_clockLabel, style: style),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -636,11 +625,8 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
     return SizedBox(
       height: resolvedHeight,
       child: MotionMaterial(
-        color: _palette.panel.withValues(alpha: .82),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: _palette.divider),
-        ),
+        color: ReaderSettingsTokens.mutedControl(_palette),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
           onTap: loading
@@ -675,7 +661,10 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
                               ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                        style: const TextStyle(
+                          fontFamily: readerPackageFontFamily,
+                          fontWeight: ReaderSettingsTokens.medium,
+                        ),
                       ),
                     ),
                     const Icon(Icons.chevron_right_rounded, size: 19),
@@ -685,7 +674,11 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
                 if (!loading && !failed && summary.topComments.isEmpty)
                   Text(
                     ReaderCommentStrings.empty,
-                    style: TextStyle(color: _palette.secondaryText),
+                    style: TextStyle(
+                      color: _palette.secondaryText,
+                      fontFamily: readerPackageFontFamily,
+                      fontWeight: ReaderSettingsTokens.regular,
+                    ),
                   )
                 else if (!loading && !failed)
                   for (final ReaderComment comment in summary.topComments.take(
@@ -699,6 +692,8 @@ extension _TextReaderContentWidgets on _TextReaderViewState {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: _palette.secondaryText,
+                          fontFamily: readerPackageFontFamily,
+                          fontWeight: ReaderSettingsTokens.regular,
                           fontSize: 12,
                         ),
                       ),

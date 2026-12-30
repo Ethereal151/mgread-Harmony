@@ -6,19 +6,50 @@ part of 'reader_settings_sheet.dart';
 class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   late TextReaderPreferences _preferences;
   late ReaderAutoReadingPace _autoReadingPace;
-  late bool _autoReading;
   late bool _layoutDebugMode;
+  bool _advanced = false;
   _SettingsPage _page = _SettingsPage.main;
+  final _mainScroll = ScrollController();
+  double? _systemBrightness;
+  int _brightnessRequest = 0;
 
   ReaderPalette get _palette => ReaderPalette.fromPreset(_preferences.theme);
+
+  @override
+  void dispose() {
+    _mainScroll.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
     _preferences = widget.preferences.normalized();
-    _autoReading = widget.autoReading;
     _autoReadingPace = widget.autoReadingPace;
     _layoutDebugMode = widget.layoutDebugMode;
+    if (_preferences.brightnessMode == ReaderBrightnessMode.system) {
+      unawaited(_readSystemBrightness());
+    }
+  }
+
+  // OS brightness is only a hint for the thumb. Never persist it in place
+  // of the reader's manual setting or let a late result take over a drag.
+  Future<void> _readSystemBrightness() async {
+    final request = ++_brightnessRequest;
+    final value = await ReaderPlatform.instance.readSystemBrightness();
+    if (!mounted ||
+        request != _brightnessRequest ||
+        _preferences.brightnessMode != ReaderBrightnessMode.system ||
+        value == _systemBrightness) {
+      return;
+    }
+    setState(() => _systemBrightness = value);
+  }
+
+  void _followSystemBrightness() {
+    if (_preferences.brightnessMode == ReaderBrightnessMode.system) return;
+    _commit(_preferences.copyWith(brightnessMode: ReaderBrightnessMode.system));
+    unawaited(_readSystemBrightness());
   }
 
   @override
@@ -26,9 +57,6 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     super.didUpdateWidget(oldWidget);
     if (widget.preferences != oldWidget.preferences) {
       _preferences = widget.preferences.normalized();
-    }
-    if (widget.autoReading != oldWidget.autoReading) {
-      _autoReading = widget.autoReading;
     }
     if (widget.autoReadingPace != oldWidget.autoReadingPace) {
       _autoReadingPace = widget.autoReadingPace;
@@ -57,85 +85,92 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     _commit(_preferences.copyWith(fontSize: _preferences.fontSize + delta));
   }
 
-  void _openPage(_SettingsPage page) => setState(() => _page = page);
+  void _toggleAdvanced(BuildContext group) {
+    setState(() => _advanced = !_advanced);
+    if (!_advanced) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!group.mounted || !_advanced) return;
+      unawaited(
+        Scrollable.ensureVisible(
+          group,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          duration: ReaderSettingsTokens.effectiveDuration(group),
+        ),
+      );
+    });
+  }
 
-  void _updateState(VoidCallback update) => setState(update);
+  void _setPace(ReaderAutoReadingPace pace) {
+    setState(() => _autoReadingPace = pace);
+    widget.onAutoReadingPaceChanged(pace);
+  }
+
+  void _setDebugMode(bool value) {
+    setState(() => _layoutDebugMode = value);
+    widget.onLayoutDebugModeChanged(value);
+  }
+
+  // Secondary pages have a single parent, including the nested catalog
+  // and comments. Platform back and the visible back button share this path.
+  _SettingsPage get _parent => switch (_page) {
+    _SettingsPage.catalog => _SettingsPage.font,
+    _SettingsPage.comments => _SettingsPage.more,
+    _ => _SettingsPage.main,
+  };
+
+  void _openPage(_SettingsPage page) => setState(() => _page = page);
+  void _goBack() => _openPage(_parent);
+
+  void _finish({bool autoRead = false}) {
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    widget.onFinish();
+    Navigator.of(context).pop();
+    if (autoRead) widget.onStartAutoReading();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final ReaderPalette palette = _palette;
-    final MediaQueryData mediaQuery = MediaQuery.of(context);
-    final ThemeData theme = readerThemeData(palette, font: _preferences.font);
-    return MediaQuery(
-      data: mediaQuery.copyWith(
-        textScaler: mediaQuery.textScaler.clamp(maxScaleFactor: 1.3),
-      ),
+    final palette = _palette;
+    final media = MediaQuery.of(context);
+    final page = KeyedSubtree(key: ValueKey(_page), child: _buildPage(palette));
+    return PopScope<void>(
+      canPop: _page == _SettingsPage.main,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _page != _SettingsPage.main) _goBack();
+      },
       child: MotionTheme(
-        data: theme,
+        data: readerThemeData(
+          palette,
+        ).copyWith(iconTheme: IconThemeData(color: palette.secondaryText)),
         child: Align(
           alignment: Alignment.bottomCenter,
+          heightFactor: 1,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: ReaderSettingsTokens.maxSheetWidth,
+            constraints: BoxConstraints(
+              maxWidth:
+                  ReaderSettingsTokens.maxContentWidth +
+                  2 * ReaderSettingsTokens.contentHorizontalPadding,
+              maxHeight:
+                  media.size.height * (media.size.height < 400 ? .9 : .78),
             ),
-            child: SizedBox(
-              width: double.infinity,
-              height: double.infinity,
-              child: ClipRRect(
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(ReaderSettingsTokens.sheetRadius),
-                ),
-                child: MotionMaterial(
-                  color: palette.panel,
-                  child: SafeArea(
-                    top: false,
-                    child: Column(
-                      children: <Widget>[
-                        Expanded(
-                          child: AnimatedSwitcher(
-                            duration: ReaderSettingsTokens.effectiveDuration(
-                              context,
-                            ),
-                            layoutBuilder:
-                                (
-                                  Widget? currentChild,
-                                  List<Widget> previousChildren,
-                                ) => Stack(
-                                  alignment: Alignment.topCenter,
-                                  children: <Widget>[
-                                    ...previousChildren,
-                                    ?currentChild,
-                                  ],
-                                ),
-                            child: KeyedSubtree(
-                              key: ValueKey<_SettingsPage>(_page),
-                              child: switch (_page) {
-                                _SettingsPage.main => _buildMainPage(palette),
-                                _SettingsPage.font => _buildFontPage(palette),
-                                _SettingsPage.spacing => _buildSpacingPage(
-                                  palette,
-                                ),
-                                _SettingsPage.comments => _buildCommentsPage(
-                                  palette,
-                                ),
-                                _SettingsPage.more => _buildMorePage(palette),
-                              },
-                            ),
-                          ),
-                        ),
-                        ReaderSettingsBottomNavigation(
-                          palette: palette,
-                          nightSelected: _isNightTheme(_preferences.theme),
-                          onCatalogPressed: widget.onCatalogPressed,
-                          onNightPressed: _toggleNight,
-                          onSettingsPressed: () =>
-                              _openPage(_SettingsPage.main),
-                          onBookmarksPressed: widget.onBookmarksPressed,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+            child: MotionMaterial(
+              clipBehavior: Clip.antiAlias,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(ReaderSettingsTokens.sheetRadius),
+              ),
+              color: palette.panel,
+              child: SafeArea(
+                top: false,
+                // A zero-duration AnimatedSize can notify layout listeners
+                // during layout. Static mode needs no size controller.
+                child: media.disableAnimations
+                    ? page
+                    : AnimatedSize(
+                        alignment: Alignment.bottomCenter,
+                        curve: Curves.easeOutCubic,
+                        duration: ReaderSettingsTokens.transitionDuration,
+                        child: page,
+                      ),
               ),
             ),
           ),
@@ -144,17 +179,70 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     );
   }
 
-  void _toggleNight() {
-    final ReaderThemePreset next = _isNightTheme(_preferences.theme)
-        ? _preferences.lastNonNightTheme
-        : _preferences.lastNightTheme;
-    _commit(_preferences.copyWith(theme: next));
+  Widget _buildPage(ReaderPalette palette) {
+    if (_page == _SettingsPage.main) return _buildMainPage(palette);
+    final (title, body) = switch (_page) {
+      _SettingsPage.font => (ReaderStrings.typography, _buildFontPage(palette)),
+      _SettingsPage.catalog => (
+        ReaderStrings.externalFonts,
+        _buildFontCatalogPage(palette),
+      ),
+      _SettingsPage.spacing => ('排版', _buildSpacingPage(palette)),
+      _SettingsPage.paper => ('阅读背景', _buildPaperPage(palette)),
+      _SettingsPage.more => ('更多设置', _buildMorePage(palette)),
+      _SettingsPage.comments => (
+        ReaderStrings.commentSettings,
+        _buildCommentsPage(palette),
+      ),
+      _SettingsPage.main => throw StateError('The quick panel has no header'),
+    };
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 386),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 14, 0),
+            child: Row(
+              children: [
+                MotionIconButtonSurface(
+                  child: IconButton(
+                    tooltip: ReaderStrings.back,
+                    onPressed: _goBack,
+                    icon: const Icon(Icons.chevron_left_rounded),
+                  ),
+                ),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(title, style: ReaderSettingsTokens.titleStyle),
+                  ),
+                ),
+                _doneButton(palette),
+              ],
+            ),
+          ),
+          Divider(height: 1, thickness: .5, color: palette.divider),
+          Flexible(child: body),
+        ],
+      ),
+    );
   }
 
-  void _toggleAutoReading() {
-    setState(() => _autoReading = !_autoReading);
-    widget.onAutoReadingChanged(_autoReading);
-  }
+  Widget _doneButton(ReaderPalette palette) => TextButton(
+    key: const ValueKey('reader-settings-done'),
+    onPressed: _finish,
+    style: TextButton.styleFrom(
+      foregroundColor: ReaderSettingsTokens.accentText(palette),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      minimumSize: const Size(0, 32),
+    ),
+    child: const Text(
+      '完成',
+      style: TextStyle(fontSize: 14, fontWeight: ReaderSettingsTokens.medium),
+    ),
+  );
 
   _PagingChoice get _selectedPagingChoice {
     if (_preferences.navigationMode == ReaderNavigationMode.verticalScroll) {

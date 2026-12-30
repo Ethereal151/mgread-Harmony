@@ -194,6 +194,7 @@ class _TextReaderViewState extends State<TextReaderView>
   );
   final PageStorageBucket _catalogPageStorageBucket = PageStorageBucket();
   final ValueNotifier<int> _catalogRevision = ValueNotifier<int>(0);
+  final _bookshelfAction = ReaderBookshelfAction();
   final LinkedHashMap<String, TextChapterContent> _chapterCache =
       LinkedHashMap<String, TextChapterContent>();
   final Map<String, _ChapterLoad> _chapterLoads = <String, _ChapterLoad>{};
@@ -279,6 +280,8 @@ class _TextReaderViewState extends State<TextReaderView>
   bool _bookRefreshLoading = false;
   bool _layoutDebugMode = false;
   bool _readerSettingsVisible = false;
+  Future<void>? _pendingSettingsOpen;
+  bool _readerLibraryVisible = false;
   bool _readerOverflowMenuExpanded = false;
   bool _foreground = true;
   ReaderLifecycleState _lifecycleState = ReaderLifecycleState.foreground;
@@ -501,6 +504,11 @@ class _TextReaderViewState extends State<TextReaderView>
   @override
   void didUpdateWidget(covariant TextReaderView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.bookId != widget.bookId ||
+        oldWidget.stateStore != widget.stateStore ||
+        widget.extensions.onAddToBookshelf == null) {
+      _bookshelfAction.reset();
+    }
     if (!identical(oldWidget.coverBytes, widget.coverBytes)) {
       _syncBookCoverImage();
     }
@@ -655,6 +663,7 @@ class _TextReaderViewState extends State<TextReaderView>
       ..dispose();
     _catalogScrollController.dispose();
     _catalogRevision.dispose();
+    _bookshelfAction.dispose();
     for (final PageController controller in _retiredPageControllers) {
       controller.dispose();
     }
@@ -709,15 +718,23 @@ class _TextReaderViewState extends State<TextReaderView>
   Future<void> _showSettingsSheet() async {
     if (_readerSettingsVisible) return;
     _stopAutoReading();
-    // Restore the system bars before the modal is laid out. The preference is
-    // deliberately left untouched; closing the modal reconciles it again.
-    await _setReaderSettingsVisible(true);
-    if (!mounted || !_readerSettingsVisible) return;
+    final readerRoute = ModalRoute.of(context);
     final int routeSession = _sessionGeneration;
     final String routeBookId = widget.bookId;
     final TextReaderStateStore routeStore = widget.stateStore;
     bool routeIsCurrent() =>
         _isRouteSessionCurrent(routeSession, routeBookId, store: routeStore);
+    // Restoring system bars can outlive a cancelled tap, a book change or
+    // the route itself. Never present a late sheet on the page underneath.
+    final opening = _setReaderSettingsVisible(true);
+    _pendingSettingsOpen = opening;
+    await opening;
+    if (!mounted || !identical(_pendingSettingsOpen, opening)) return;
+    _pendingSettingsOpen = null;
+    if (!routeIsCurrent() || readerRoute?.isCurrent == false) {
+      unawaited(_setReaderSettingsVisible(false));
+      return;
+    }
     unawaited(
       showReaderSettingsSheet(
         context: context,
@@ -725,7 +742,6 @@ class _TextReaderViewState extends State<TextReaderView>
         palette: _palette,
         platformCapabilities: _platformCapabilities,
         commentsAvailable: widget.extensions.commentFeed != null,
-        autoReading: _autoReadingCoordinator.isRunning,
         autoReadingPace: _autoReadingPace,
         layoutDebugMode: _layoutDebugMode,
         fontRepository: widget.extensions.fontRepository,
@@ -746,16 +762,11 @@ class _TextReaderViewState extends State<TextReaderView>
           if (!routeIsCurrent()) return;
           unawaited(_updatePreferences(preferences));
         },
-        onAutoReadingChanged: (bool enabled) {
+        onStartAutoReading: () {
           if (!routeIsCurrent()) return;
-          if (enabled) {
-            Navigator.of(context).pop();
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (routeIsCurrent()) unawaited(_startAutoReading());
-            });
-          } else {
-            _stopAutoReading();
-          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (routeIsCurrent()) unawaited(_startAutoReading());
+          });
         },
         onAutoReadingPaceChanged: (ReaderAutoReadingPace pace) {
           if (!routeIsCurrent()) return;
@@ -768,15 +779,8 @@ class _TextReaderViewState extends State<TextReaderView>
           if (!routeIsCurrent() || _layoutDebugMode == enabled) return;
           setState(() => _layoutDebugMode = enabled);
         },
-        onCatalogPressed: () {
-          if (!routeIsCurrent()) return;
-          Navigator.of(context).pop();
-          _showLibrarySheet(initialIndex: 1);
-        },
-        onBookmarksPressed: () {
-          if (!routeIsCurrent()) return;
-          Navigator.of(context).pop();
-          _showLibrarySheet(initialIndex: 2);
+        onFinish: () {
+          if (routeIsCurrent()) _setControlsVisible(false);
         },
         onDismissed: () {
           unawaited(_setReaderSettingsVisible(false));

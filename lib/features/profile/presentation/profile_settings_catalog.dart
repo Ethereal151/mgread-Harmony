@@ -7,6 +7,18 @@ import 'dart:io';
 import 'package:mg_read/features/profile/presentation/profile_view_data.dart';
 
 abstract final class ProfileSettingsCatalog {
+  /// 首页只保留定位子页所需的关键词。完整说明仍供读屏、TV 和子页使用。
+  static String? indexLabel(ProfileSettingsItemViewData item) => switch (item.id) {
+    'reading-settings' => '小说 · 音频 · 视频',
+    'theme-appearance' => '明暗 · 配色 · 书架',
+    'data-storage' => '缓存 · 导入导出',
+    'connection-devices' => '同步 · 遥控',
+    'advanced-settings' => _advanced.any((entry) => entry.id == 'node-runtime') ? '代理 · 运行时 · 诊断' : '代理 · 诊断',
+    'about' => item.description,
+    'feedback' => 'GitHub',
+    _ => null,
+  };
+
   static const preferences = [
     ProfileSettingsItemViewData(id: 'reading-settings', title: '阅读与播放', description: '小说阅读、音频与视频播放器', icon: ProfileSettingsIcon.reading),
     ProfileSettingsItemViewData(
@@ -76,7 +88,7 @@ abstract final class ProfileSettingsCatalog {
 
   static const _storage = [
     sourceManagement,
-    ProfileSettingsItemViewData(id: 'source-updates', title: '数据源更新', description: '自动下载更新，下次启动生效', icon: ProfileSettingsIcon.update),
+    ProfileSettingsItemViewData(id: 'source-updates', title: '数据源更新', description: '空闲时自动安装更新', icon: ProfileSettingsIcon.update),
     ProfileSettingsItemViewData(id: 'downloads-cache', title: '缓存管理', description: '查看空间用量，清理数据源和图片缓存', icon: ProfileSettingsIcon.download),
     ProfileSettingsItemViewData(id: 'import-export', title: '导入导出', description: '选择数据源、书架与阅读进度', icon: ProfileSettingsIcon.importExport),
   ];

@@ -7,10 +7,11 @@ part of 'app_theme.dart';
 ThemeData _appComponentTheme(ThemeData theme, AppThemeTokens tokens) {
   final colors = theme.colorScheme;
   final text = theme.textTheme;
+  final barrier = theme.brightness == Brightness.dark ? Colors.black.withValues(alpha: .46) : colors.onSurface.withValues(alpha: .28);
   const control = RoundedRectangleBorder(borderRadius: AppRadii.control);
   final card = RoundedRectangleBorder(
     borderRadius: AppRadii.card,
-    side: BorderSide(color: tokens.divider),
+    side: BorderSide(color: tokens.divider, width: .65),
   );
   final inputBorder = OutlineInputBorder(
     borderRadius: AppRadii.control,
@@ -62,6 +63,18 @@ ThemeData _appComponentTheme(ThemeData theme, AppThemeTokens tokens) {
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(minimumSize: const Size.square(AppSpacing.minimumTouchTarget), shape: control, iconSize: 22),
     ),
+    switchTheme: SwitchThemeData(
+      // 关闭状态不使用强调色；禁用、悬停和焦点反馈仍由 Material 处理。
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled) || states.contains(WidgetState.selected)) return null;
+        return Color.alphaBlend(tokens.mutedText.withValues(alpha: .12), tokens.surface);
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled) || states.contains(WidgetState.selected)) return null;
+        return tokens.mutedText.withValues(alpha: .45);
+      }),
+      trackOutlineWidth: const WidgetStatePropertyAll(1),
+    ),
     inputDecorationTheme: InputDecorationThemeData(
       filled: true,
       fillColor: tokens.mutedSurface,
@@ -77,15 +90,21 @@ ThemeData _appComponentTheme(ThemeData theme, AppThemeTokens tokens) {
       helperStyle: text.bodySmall?.copyWith(color: tokens.mutedText),
     ),
     dialogTheme: DialogThemeData(
+      barrierColor: barrier,
       backgroundColor: tokens.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      shape: card,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.all(Radius.circular(22)),
+        side: BorderSide(color: tokens.divider),
+      ),
       constraints: const BoxConstraints(maxWidth: 560),
+      iconColor: tokens.accent,
       titleTextStyle: text.titleLarge?.copyWith(color: colors.onSurface),
       contentTextStyle: text.bodyLarge?.copyWith(color: colors.onSurface),
     ),
     bottomSheetTheme: BottomSheetThemeData(
+      modalBarrierColor: barrier,
       backgroundColor: tokens.surface,
       modalBackgroundColor: tokens.surface,
       surfaceTintColor: Colors.transparent,
@@ -101,7 +120,8 @@ ThemeData _appComponentTheme(ThemeData theme, AppThemeTokens tokens) {
       color: tokens.surface,
       surfaceTintColor: Colors.transparent,
       shape: card,
-      elevation: 3,
+      elevation: 1,
+      iconColor: tokens.accent,
       textStyle: text.bodyLarge?.copyWith(color: colors.onSurface),
     ),
     menuTheme: MenuThemeData(
@@ -115,7 +135,7 @@ ThemeData _appComponentTheme(ThemeData theme, AppThemeTokens tokens) {
       backgroundColor: tokens.mutedSurface,
       selectedColor: tokens.accentSoft,
       disabledColor: tokens.mutedSurface,
-      side: BorderSide(color: tokens.divider),
+      side: BorderSide(color: tokens.divider, width: .65),
       shape: control,
       labelStyle: text.bodyMedium?.copyWith(color: colors.onSurface),
       secondaryLabelStyle: text.bodyMedium?.copyWith(color: colors.onPrimaryContainer),

@@ -41,48 +41,78 @@ Future<void> showAudioQueueSheet(
         snapshot: snapshot,
         controller: controller,
         artworkBuilder: artworkBuilder,
+        itemExtent: _queueItemExtent(sheetContext),
       ),
     ),
   ),
 );
+
+// Keep the initial chapter offset and list layout on the same row height.
+// A two-line tile has 26 px of vertical padding and a 2 px label gap.
+double _queueItemExtent(BuildContext context) {
+  final text = Theme.of(context).textTheme;
+  final scaler = MediaQuery.textScalerOf(context);
+  double lineHeight(TextStyle? style, double size) =>
+      (scaler.scale(style?.fontSize ?? size) * (style?.height ?? 1.5))
+          .ceilToDouble();
+  return math.max(
+    76.0,
+    30 + lineHeight(text.bodyMedium, 14) + lineHeight(text.bodySmall, 12),
+  );
+}
 
 class _AudioQueueSheet extends StatefulWidget {
   const _AudioQueueSheet({
     required this.snapshot,
     required this.controller,
     required this.artworkBuilder,
+    required this.itemExtent,
   });
 
   final AudioPlayerSnapshot snapshot;
   final AudioPlayerController controller;
   final AudioQueueArtworkBuilder? artworkBuilder;
+  final double itemExtent;
 
   @override
   State<_AudioQueueSheet> createState() => _AudioQueueSheetState();
 }
 
 class _AudioQueueSheetState extends State<_AudioQueueSheet> {
-  static const _itemExtent = 76.0;
-  late final ScrollController _scrollController;
+  static const _padding = EdgeInsets.fromLTRB(16, 12, 16, 24);
+  ScrollController? _scrollController;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_handlePlayerChanged);
-    final currentIndex = widget.snapshot.queueEntries.indexWhere(
-      (entry) => entry.id == widget.snapshot.currentTrack?.id,
+  }
+
+  // Center once using the actual room below the header. Later playback
+  // changes must not move the list away from the user's browsing position.
+  ScrollController _initialController(
+    AudioPlayerSnapshot snapshot,
+    double height,
+  ) {
+    final currentIndex = snapshot.queueEntries.indexWhere(
+      (entry) => entry.id == snapshot.currentTrack?.id,
     );
-    _scrollController = ScrollController(
-      initialScrollOffset: currentIndex <= 1
-          ? 0
-          : math.max(0, currentIndex * _itemExtent - _itemExtent),
+    final extent = widget.itemExtent;
+    final maxScroll =
+        _padding.vertical + snapshot.queueEntries.length * extent - height;
+    final center = _padding.top + (currentIndex + .5) * extent;
+    return ScrollController(
+      initialScrollOffset: (center - height / 2).clamp(
+        0.0,
+        math.max(0.0, maxScroll),
+      ),
     );
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_handlePlayerChanged);
-    _scrollController.dispose();
+    _scrollController?.dispose();
     super.dispose();
   }
 
@@ -96,6 +126,7 @@ class _AudioQueueSheetState extends State<_AudioQueueSheet> {
     final snapshot = liveSnapshot.status == AudioPlayerStatus.ready
         ? liveSnapshot
         : widget.snapshot;
+    final compact = MediaQuery.sizeOf(context).height < 420;
     return SafeArea(
       top: false,
       child: FractionallySizedBox(
@@ -118,18 +149,17 @@ class _AudioQueueSheetState extends State<_AudioQueueSheet> {
                   child: Row(
                     children: <Widget>[
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        child: Wrap(
+                          direction: compact ? Axis.horizontal : Axis.vertical,
+                          crossAxisAlignment: compact
+                              ? WrapCrossAlignment.center
+                              : WrapCrossAlignment.start,
+                          spacing: compact ? 12 : 3,
                           children: <Widget>[
                             Text(
                               '章节列表',
-                              style: Theme.of(context).textTheme.titleLarge
-                                  ?.copyWith(
-                                    color: AudioPlayerColors.ink,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                              style: Theme.of(context).textTheme.titleLarge,
                             ),
-                            const SizedBox(height: 3),
                             Text(
                               '共 ${snapshot.queueEntries.length} 集',
                               style: Theme.of(context).textTheme.bodySmall
@@ -153,37 +183,43 @@ class _AudioQueueSheetState extends State<_AudioQueueSheet> {
                 Expanded(
                   child: snapshot.queueEntries.isEmpty
                       ? const Center(child: Text('暂无可播放章节'))
-                      : ListView.builder(
-                          key: const Key('audio-queue-list'),
-                          controller: _scrollController,
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                          itemExtent: _itemExtent,
-                          itemCount: snapshot.queueEntries.length,
-                          itemBuilder: (context, index) {
-                            final entry = snapshot.queueEntries[index];
-                            final selected =
-                                entry.id == snapshot.currentTrack?.id;
-                            return _AudioQueueTile(
-                              key: Key('audio-queue-track-${entry.id}'),
-                              entry: entry,
-                              index: index,
-                              selected: selected,
-                              playing: selected && snapshot.playing,
-                              artworkBuilder: widget.artworkBuilder,
-                              onTap: entry.isLocked
-                                  ? null
-                                  : () {
-                                      Navigator.of(context).pop();
-                                      if (!selected) {
-                                        unawaited(
-                                          widget.controller.selectQueueEntry(
-                                            entry.id,
-                                          ),
-                                        );
-                                      }
-                                    },
-                            );
-                          },
+                      : LayoutBuilder(
+                          builder: (context, constraints) => ListView.builder(
+                            key: const Key('audio-queue-list'),
+                            controller: _scrollController ??=
+                                _initialController(
+                                  snapshot,
+                                  constraints.maxHeight,
+                                ),
+                            padding: _padding,
+                            itemExtent: widget.itemExtent,
+                            itemCount: snapshot.queueEntries.length,
+                            itemBuilder: (context, index) {
+                              final entry = snapshot.queueEntries[index];
+                              final selected =
+                                  entry.id == snapshot.currentTrack?.id;
+                              return _AudioQueueTile(
+                                key: Key('audio-queue-track-${entry.id}'),
+                                entry: entry,
+                                index: index,
+                                selected: selected,
+                                playing: selected && snapshot.playing,
+                                artworkBuilder: widget.artworkBuilder,
+                                onTap: entry.isLocked
+                                    ? null
+                                    : () {
+                                        Navigator.of(context).pop();
+                                        if (!selected) {
+                                          unawaited(
+                                            widget.controller.selectQueueEntry(
+                                              entry.id,
+                                            ),
+                                          );
+                                        }
+                                      },
+                              );
+                            },
+                          ),
                         ),
                 ),
               ],
@@ -215,19 +251,20 @@ class _AudioQueueTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final titleStyle =
-        (Theme.of(context).textTheme.bodyMedium ??
-                DefaultTextStyle.of(context).style)
-            .copyWith(
-              color: entry.isLocked
-                  ? AudioPlayerColors.subtle
-                  : AudioPlayerColors.ink,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            );
+    final text = Theme.of(context).textTheme;
+    final titleStyle = (text.bodyMedium ?? DefaultTextStyle.of(context).style)
+        .copyWith(
+          color: entry.isLocked
+              ? AudioPlayerColors.subtle
+              : AudioPlayerColors.ink,
+          fontWeight: selected ? text.titleSmall?.fontWeight : null,
+        );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: MotionMaterial(
-        color: selected ? AudioPlayerColors.accentSoft : Colors.transparent,
+        color: selected
+            ? AudioPlayerColors.selectedSurface
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(12),
         child: InkWell(
           onTap: onTap,
@@ -271,7 +308,7 @@ class _AudioQueueTile extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: selected
-                              ? AudioPlayerColors.accentPressed
+                              ? AudioPlayerColors.selected
                               : AudioPlayerColors.muted,
                         ),
                       ),
@@ -284,7 +321,7 @@ class _AudioQueueTile extends StatelessWidget {
                       : Icons.play_arrow_rounded,
                   size: 20,
                   color: selected
-                      ? AudioPlayerColors.accent
+                      ? AudioPlayerColors.selected
                       : AudioPlayerColors.subtle,
                 ),
               ],
@@ -412,7 +449,9 @@ class _OverflowingQueueTitle extends StatelessWidget {
           textDirection: Directionality.of(context),
           textScaler: MediaQuery.textScalerOf(context),
         )..layout();
-        final overflow = textPainter.width - constraints.maxWidth;
+        final size = textPainter.size;
+        textPainter.dispose();
+        final overflow = size.width - constraints.maxWidth;
         if (overflow <= 0.5 || MediaQuery.disableAnimationsOf(context)) {
           return Text(
             text,
@@ -427,13 +466,13 @@ class _OverflowingQueueTitle extends StatelessWidget {
         );
         return SizedBox(
           key: const Key('audio-queue-current-title'),
-          height: textPainter.height,
+          height: size.height,
           child: ClipRect(
             child: _QueueTitleMarquee(
               distance: overflow,
               duration: duration,
               text: text,
-              textWidth: textPainter.width,
+              textWidth: size.width,
               style: style,
             ),
           ),

@@ -37,96 +37,29 @@ class ContactPage extends StatelessWidget {
                   key: const Key('contact-page-content'),
                   padding: const EdgeInsets.fromLTRB(AppDetailMetrics.horizontalPadding, 24, AppDetailMetrics.horizontalPadding, 32),
                   children: <Widget>[
-                    Icon(Icons.headset_mic_outlined, color: tokens.accent, size: 54),
-                    const SizedBox(height: 14),
-                    Text(
-                      '我们重视每一条反馈',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                    ListTile(
+                      key: const Key('contact-open-feedback'),
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.forum_outlined, color: tokens.accent),
+                      title: Text('GitHub Issues 反馈', style: theme.textTheme.titleMedium),
+                      subtitle: Text('查看反馈地址和提交方式', style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
+                      trailing: Icon(Icons.chevron_right_rounded, color: tokens.mutedText),
+                      onTap: onFeedbackRequested,
                     ),
-                    const SizedBox(height: 8),
+                    Divider(height: AppSpacing.section, color: tokens.divider),
+                    Semantics(header: true, child: Text('反馈前准备', style: theme.textTheme.bodyLarge)),
+                    const SizedBox(height: AppSpacing.compact),
                     Text(
-                      '遇到功能问题或有改进建议时，可通过 GitHub Issues 告诉我们。',
-                      textAlign: TextAlign.center,
+                      '遇到问题时，请说明操作步骤和实际结果。发送截图或日志前，请先隐藏个人信息。',
                       style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText, height: 1.6),
                     ),
-                    const SizedBox(height: 28),
-                    _ContactCard(
-                      icon: Icons.edit_note_outlined,
-                      title: 'GitHub Issues 反馈',
-                      body: '反馈页面会提供项目 GitHub Issues 地址，并使用系统外部浏览器打开，不在应用内收集反馈内容。',
-                    ),
-                    const SizedBox(height: 12),
-                    const _ContactCard(
-                      icon: Icons.fact_check_outlined,
-                      title: '反馈前建议',
-                      body: '请尽量说明出现问题的页面、操作步骤、期望结果和实际结果；如包含日志或截图，请先检查其中是否有敏感信息。',
-                    ),
-                    const SizedBox(height: 24),
-                    FilledButton.icon(
-                      key: const Key('contact-open-feedback'),
-                      onPressed: onFeedbackRequested,
-                      icon: const Icon(Icons.arrow_forward_rounded, size: 20),
-                      label: const Text('打开 GitHub 反馈'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                        backgroundColor: tokens.accent,
-                        foregroundColor: theme.colorScheme.onPrimary,
-                        shape: const RoundedRectangleBorder(borderRadius: AppRadii.detailControl),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      '统一阅读 · 版本 $appVersion',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
-                    ),
+                    const SizedBox(height: AppSpacing.regular),
+                    SelectableText('统一阅读 · 版本 $appVersion', style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
                   ],
                 ),
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ContactCard extends StatelessWidget {
-  const _ContactCard({required this.icon, required this.title, required this.body});
-
-  final IconData icon;
-  final String title;
-  final String body;
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.surface,
-        borderRadius: AppRadii.detailCard,
-        border: Border.all(color: tokens.mutedText.withValues(alpha: 0.16), width: 0.8),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Icon(icon, color: tokens.accent, size: 25),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(title, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 7),
-                  Text(body, style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText, height: 1.65)),
-                ],
-              ),
-            ),
-          ],
         ),
       ),
     );

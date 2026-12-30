@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -121,12 +122,32 @@ void main() {
     expect(find.text('剧集收藏'), findsNothing);
   });
 
+  testWidgets('holding Left on Home keeps focus in the tab strip until Down enters the shelf', (tester) async {
+    await _mount(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    final home = _navFocus(tester, 'home');
+    expect(home.hasPrimaryFocus, isTrue);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(home.hasPrimaryFocus, isTrue);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(home.hasPrimaryFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TvLibraryHero>(), isNotNull);
+  });
+
   testWidgets('TV destination tabs stop at settings and activate on focus', (tester) async {
     final requested = <AppNavigationDestination>[];
     await _mount(tester, callbacks: LibraryHomeCallbacks(onNavigationSelected: requested.add));
     _navFocus(tester, 'home').requestFocus();
     await tester.pumpAndSettle();
-    for (final id in ['discover', 'settings']) {
+    for (final id in ['discover', 'settings', 'settings']) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pumpAndSettle();
       expect(FocusManager.instance.primaryFocus, _navFocus(tester, id));
@@ -159,6 +180,37 @@ void main() {
       expect(TvLibraryEntry(book, null).actionLabel, verb);
       expect(TvLibraryEntry(book, null).progressLabel, '尚未$verb');
       expect(TvLibraryEntry(book, LibraryItemSummary(id: 'item', title: '内容', lastReadAtUtc: DateTime.utc(2026))).progressLabel, '上次$verb');
+    }
+  });
+
+  testWidgets('Left and Right stay on the current row of cards or More buttons, including the short last row', (tester) async {
+    await _mount(tester, data: _videoShelf(count: 6));
+    Finder item(String action, int index) => find.byKey(Key('tv-$action-video-$index'));
+    FocusNode focus(String action, int index) =>
+        tester.widget<Focus>(find.descendant(of: item(action, index), matching: find.byType(Focus)).first).focusNode!;
+    Future<void> move(LogicalKeyboardKey key, String action, int index) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus, focus(action, index), reason: '$key should land on $action $index');
+    }
+
+    await tester.ensureVisible(item('card', 0));
+    focus('card', 0).requestFocus();
+    await tester.pumpAndSettle();
+    // At 1280×720 there are four columns, then only two in the last row.
+    for (final (first, last) in [(0, 3), (4, 5)]) {
+      if (first != 0) await move(LogicalKeyboardKey.arrowDown, 'card', first);
+      await move(LogicalKeyboardKey.arrowLeft, 'card', first);
+      for (var i = first + 1; i <= last; i++) {
+        await move(LogicalKeyboardKey.arrowRight, 'card', i);
+      }
+      await move(LogicalKeyboardKey.arrowRight, 'card', last);
+      await move(LogicalKeyboardKey.arrowDown, 'more', last);
+      await move(LogicalKeyboardKey.arrowRight, 'more', last);
+      for (var i = last - 1; i >= first; i--) {
+        await move(LogicalKeyboardKey.arrowLeft, 'more', i);
+      }
+      await move(LogicalKeyboardKey.arrowLeft, 'more', first);
     }
   });
 
@@ -504,12 +556,12 @@ FocusNode _navFocus(WidgetTester tester, String id) => tester
     )
     .focusNode!;
 
-TvLibraryData _videoShelf() => TvLibraryData(
+TvLibraryData _videoShelf({int count = 100}) => TvLibraryData(
   LibraryHomeViewData(
     isPresentationFixture: true,
     continueReading: null,
     books: List.generate(
-      100,
+      count,
       (i) => LibraryBookListItemViewData(
         id: 'video-$i',
         title: '影片 $i',

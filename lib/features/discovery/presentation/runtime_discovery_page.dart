@@ -22,6 +22,7 @@
 library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
+
 import 'source_preview_page.dart';
 import '../application/tv_discovery_session.dart';
 import 'widgets/discovery_filters.dart';
@@ -63,6 +64,7 @@ class RuntimeDiscoveryPage extends StatelessWidget {
     this.onSearchRequested,
     required this.onSourcePressed,
     required this.onTabSelected,
+    this.onFilterDialogSelected,
     required this.onCategorySelected,
     required this.onContentPressed,
     required this.onRefreshRequested,
@@ -95,6 +97,9 @@ class RuntimeDiscoveryPage extends StatelessWidget {
   final VoidCallback? onSearchRequested;
   final VoidCallback onSourcePressed;
   final ValueChanged<String> onTabSelected;
+  // The dialog owns a separate route. Its page can reject stale tab events
+  // while still accepting choices from the foreground dialog.
+  final ValueChanged<String>? onFilterDialogSelected;
   final ValueChanged<String> onCategorySelected;
   final ValueChanged<PluginContentSummary> onContentPressed;
   final VoidCallback onRefreshRequested;
@@ -129,6 +134,11 @@ class RuntimeDiscoveryPage extends StatelessWidget {
     final resolvedSourceName = sourceName ?? result?.sourceName ?? '当前来源';
     final isNestedPage = navigationDepth > 0;
     final tv = TvModeScope.isEnabled(context);
+    // A leading filter bar belongs to the current category. Its first
+    // section title already appears next to Back on the phone.
+    final headingIndex = isNestedPage && !tv
+        ? components.indexWhere((component) => component is! PluginDiscoveryFiltersComponent && component is! PluginDiscoveryTabsComponent)
+        : 0;
     final outer = TvSourceNavigationScope.maybeOf(context);
     final tvContent = tv && outer?.showContent == true;
     final activeTvTitle = outer?.entries.where((entry) => entry.target == outer.target).firstOrNull?.label;
@@ -292,12 +302,13 @@ class RuntimeDiscoveryPage extends StatelessWidget {
                                                 pluginId: result.pluginId,
                                                 component: components[index],
                                                 hideSectionTitle:
-                                                    (!accountPage && isNestedPage && index == 0) ||
+                                                    (!accountPage && isNestedPage && index == headingIndex) ||
                                                     (accountTitle != null &&
                                                         index == 0 &&
                                                         _repeatsSectionTitle(components[index], accountTitle)) ||
                                                     (tvContent && _repeatsSectionTitle(components[index], activeTvTitle)),
                                                 onTabSelected: onTabSelected,
+                                                onFilterDialogSelected: onFilterDialogSelected ?? onTabSelected,
                                                 onCategorySelected: onCategorySelected,
                                                 onContentPressed: onContentPressed,
                                                 onLoadMore: onLoadMore,
@@ -427,6 +438,7 @@ class _DiscoveryComponentRenderer extends StatelessWidget {
     required this.pluginId,
     required this.component,
     required this.onTabSelected,
+    required this.onFilterDialogSelected,
     required this.onCategorySelected,
     required this.onContentPressed,
     required this.onLoadMore,
@@ -439,6 +451,7 @@ class _DiscoveryComponentRenderer extends StatelessWidget {
   final String pluginId;
   final PluginDiscoveryComponent component;
   final ValueChanged<String> onTabSelected;
+  final ValueChanged<String> onFilterDialogSelected;
   final ValueChanged<String> onCategorySelected;
   final ValueChanged<PluginContentSummary> onContentPressed;
   final ValueChanged<PluginDiscoveryContentCollectionComponent> onLoadMore;
@@ -450,7 +463,12 @@ class _DiscoveryComponentRenderer extends StatelessWidget {
   Widget build(BuildContext context) => KeyedSubtree(
     key: ValueKey<String>('runtime-discovery-component-${component.id}'),
     child: switch (component) {
-      PluginDiscoveryFiltersComponent filters => DiscoveryFilters(component: filters, pluginId: pluginId, onSelected: onTabSelected),
+      PluginDiscoveryFiltersComponent filters => DiscoveryFilters(
+        component: filters,
+        pluginId: pluginId,
+        onSelected: onTabSelected,
+        onDialogSelected: onFilterDialogSelected,
+      ),
       PluginDiscoveryTabsComponent(:final tabs, :final selectedTabId) => _TabsComponent(
         component: PluginDiscoveryTabsComponent(id: component.id, tabs: tabs, selectedTabId: selectedTabId),
         onSelected: onTabSelected,
@@ -520,6 +538,7 @@ class _ChildrenComponent extends StatelessWidget {
         pluginId: renderer.pluginId,
         component: children[index],
         onTabSelected: renderer.onTabSelected,
+        onFilterDialogSelected: renderer.onFilterDialogSelected,
         onCategorySelected: renderer.onCategorySelected,
         onContentPressed: renderer.onContentPressed,
         onLoadMore: renderer.onLoadMore,
@@ -669,6 +688,7 @@ class _GroupComponent extends StatelessWidget {
             pluginId: renderer.pluginId,
             component: child,
             onTabSelected: renderer.onTabSelected,
+            onFilterDialogSelected: renderer.onFilterDialogSelected,
             onCategorySelected: renderer.onCategorySelected,
             onContentPressed: renderer.onContentPressed,
             onLoadMore: renderer.onLoadMore,

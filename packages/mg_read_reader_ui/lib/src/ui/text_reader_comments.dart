@@ -453,7 +453,7 @@ extension _TextReaderComments on _TextReaderViewState {
             onTap: loading ? null : action,
             background: DecoratedBox(
               decoration: BoxDecoration(
-                color: _palette.accent.withValues(alpha: .1),
+                color: _palette.accent.withValues(alpha: .07),
                 borderRadius: BorderRadius.circular(10),
               ),
             ),
@@ -492,9 +492,12 @@ extension _TextReaderComments on _TextReaderViewState {
                                 maxLines: 1,
                                 overflow: TextOverflow.clip,
                                 style: TextStyle(
-                                  color: _palette.accent,
+                                  color: ReaderSettingsTokens.accentText(
+                                    _palette,
+                                  ),
                                   fontSize: 9,
-                                  fontWeight: FontWeight.w700,
+                                  fontFamily: readerPackageFontFamily,
+                                  fontWeight: ReaderSettingsTokens.medium,
                                   height: 1,
                                 ),
                               ),
@@ -518,11 +521,8 @@ extension _TextReaderComments on _TextReaderViewState {
     return SizedBox(
       height: 168,
       child: MotionMaterial(
-        color: _palette.panel.withValues(alpha: .82),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: _palette.divider),
-        ),
+        color: ReaderSettingsTokens.mutedControl(_palette),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
           onTap: _commentSummariesLoading
@@ -550,7 +550,10 @@ extension _TextReaderComments on _TextReaderViewState {
                             : _commentSummariesFailed
                             ? ReaderCommentStrings.loadFailed
                             : '${ReaderCommentStrings.bookTitle} · ${summary.total}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                        style: const TextStyle(
+                          fontFamily: readerPackageFontFamily,
+                          fontWeight: ReaderSettingsTokens.medium,
+                        ),
                       ),
                     ),
                     const Icon(Icons.chevron_right_rounded, size: 19),
@@ -562,7 +565,11 @@ extension _TextReaderComments on _TextReaderViewState {
                     summary.topComments.isEmpty)
                   Text(
                     ReaderCommentStrings.empty,
-                    style: TextStyle(color: _palette.secondaryText),
+                    style: TextStyle(
+                      color: _palette.secondaryText,
+                      fontFamily: readerPackageFontFamily,
+                      fontWeight: ReaderSettingsTokens.regular,
+                    ),
                   )
                 else if (!_commentSummariesLoading && !_commentSummariesFailed)
                   for (final ReaderComment comment in summary.topComments.take(
@@ -577,6 +584,8 @@ extension _TextReaderComments on _TextReaderViewState {
                         style: TextStyle(
                           color: _palette.secondaryText,
                           fontSize: 12,
+                          fontFamily: readerPackageFontFamily,
+                          fontWeight: ReaderSettingsTokens.regular,
                         ),
                       ),
                     ),
@@ -610,7 +619,6 @@ extension _TextReaderComments on _TextReaderViewState {
         feed: feed,
         target: target,
         palette: _palette,
-        font: _preferences.font,
         title: title ?? ReaderCommentStrings.title,
         onLoadError: (Object error) => unawaited(
           _notify(

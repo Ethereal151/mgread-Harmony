@@ -142,122 +142,98 @@ class LibraryBookGridItem extends StatelessWidget {
           onTap: isPreparing ? null : onOpen,
           onLongPress: isPreparing ? null : onLongPress,
           borderRadius: AppRadii.surface,
-          child: Stack(
-            children: [
-              ExcludeSemantics(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          child: ExcludeSemantics(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Stack(
+                  fit: StackFit.loose,
                   children: <Widget>[
-                    Stack(
-                      fit: StackFit.loose,
-                      children: <Widget>[
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: AppRadii.bookCover,
-                            boxShadow: <BoxShadow>[
-                              BoxShadow(color: tokens.shadow.withValues(alpha: 0.12), blurRadius: 10, offset: const Offset(0, 4)),
-                            ],
-                          ),
-                          child: LibraryBookCover(
-                            title: data.title,
-                            contentKind: data.contentKind,
-                            variant: data.coverVariant,
-                            coverBytes: data.coverBytes,
-                            coverRequest: data.coverRequest,
-                            assetPath: data.coverAssetPath,
-                            fit: BoxFit.cover,
-                            useIntrinsicAspectRatio: true,
-                            isBlurred: data.isCoverBlurred,
-                            width: coverWidth,
-                            height: coverHeight,
-                            isRefreshing: isRefreshing,
-                          ),
-                        ),
-                        if (metadataMode == LibraryHomeCoverMetadataMode.insideCover)
-                          Positioned.fill(child: _CoverMetadataOverlay(data: data)),
-                        if (data.unreadChapterCount > 0 || data.hasAttentionIndicator)
-                          Positioned(
-                            left: AppSpacing.compact,
-                            top: AppSpacing.compact,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: data.unreadChapterCount > 0 ? tokens.accentSoft : tokens.accent,
-                                borderRadius: AppRadii.pill,
-                                border: Border.all(color: theme.colorScheme.outlineVariant),
-                                boxShadow: <BoxShadow>[
-                                  BoxShadow(color: tokens.shadow.withValues(alpha: 0.12), blurRadius: 4, offset: const Offset(0, 1)),
-                                ],
-                              ),
-                              child: data.unreadChapterCount > 0
-                                  ? Container(
-                                      constraints: const BoxConstraints(minWidth: 26, minHeight: 22),
-                                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
-                                      child: Center(
-                                        child: Text(
-                                          data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
-                                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                            color: tokens.accent,
-                                            fontSize: 11,
-                                            height: 1,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                    )
-                                  : const SizedBox.square(dimension: AppSpacing.unreadDotSize + 2),
-                            ),
-                          ),
-                        if (isPreparing)
-                          Positioned.fill(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.22), borderRadius: AppRadii.bookCover),
-                              child: const Center(
-                                child: SizedBox.square(
-                                  dimension: 24,
-                                  child: MotionCircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+                    LibraryBookCover(
+                      title: data.title,
+                      contentKind: data.contentKind,
+                      variant: data.coverVariant,
+                      coverBytes: data.coverBytes,
+                      coverRequest: data.coverRequest,
+                      assetPath: data.coverAssetPath,
+                      fit: BoxFit.cover,
+                      useIntrinsicAspectRatio: true,
+                      isBlurred: data.isCoverBlurred,
+                      width: coverWidth,
+                      height: coverHeight,
+                      isRefreshing: isRefreshing,
                     ),
-                    if (metadataMode == LibraryHomeCoverMetadataMode.belowCover) ...<Widget>[
-                      const SizedBox(height: AppSpacing.compact),
-                      _BookReadingLabel(data: data),
-                      Text(
-                        data.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontSize: AppTypography.body,
-                          fontWeight: FontWeight.w600,
-                          height: 1.22,
+                    if (metadataMode == LibraryHomeCoverMetadataMode.insideCover) Positioned.fill(child: _CoverMetadataOverlay(data: data)),
+                    if (data.unreadChapterCount > 0 || data.hasAttentionIndicator)
+                      Positioned(
+                        left: AppSpacing.compact,
+                        top: AppSpacing.compact,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: data.unreadChapterCount > 0 ? theme.colorScheme.surfaceContainerHigh : tokens.accent,
+                            borderRadius: AppRadii.pill,
+                            border: Border.all(color: theme.colorScheme.outlineVariant),
+                          ),
+                          child: data.unreadChapterCount > 0
+                              ? Container(
+                                  constraints: const BoxConstraints(minWidth: 26, minHeight: 22),
+                                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
+                                  child: Center(
+                                    child: Text(
+                                      data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: theme.colorScheme.onSurface,
+                                        fontSize: AppTypography.caption,
+                                        height: 1,
+                                        fontWeight: AppTypography.medium,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.square(dimension: AppSpacing.unreadDotSize + 2),
                         ),
                       ),
-                      if (data.subtitle case final subtitle?) ...<Widget>[
-                        const SizedBox(height: AppSpacing.unit),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, fontSize: AppTypography.caption, height: 1.2),
+                    if (!isPreparing && showMenu)
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        child: _GridBookMenu(book: data, actions: actions, onAction: onAction, onMore: onMore),
+                      ),
+                    if (isPreparing)
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.22), borderRadius: AppRadii.bookCover),
+                          child: const Center(
+                            child: SizedBox.square(
+                              dimension: 24,
+                              child: MotionCircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            ),
+                          ),
                         ),
-                      ],
-                    ],
+                      ),
                   ],
                 ),
-              ),
-              // Keep the menu independently reachable by screen readers.
-              if (!isPreparing && showMenu)
-                Positioned(
-                  right: AppSpacing.unit,
-                  top: AppSpacing.unit,
-                  child: SizedBox.square(
-                    dimension: AppSpacing.compactTouchTarget,
-                    child: _GridBookMenu(book: data, actions: actions, onAction: onAction, onMore: onMore),
+                if (metadataMode == LibraryHomeCoverMetadataMode.belowCover) ...<Widget>[
+                  const SizedBox(height: AppSpacing.compact),
+                  _BookReadingLabel(data: data),
+                  Text(
+                    data.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(fontSize: AppTypography.body),
                   ),
-                ),
-            ],
+                  if (data.subtitle case final subtitle?) ...<Widget>[
+                    const SizedBox(height: AppSpacing.unit),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
+                    ),
+                  ],
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -290,7 +266,7 @@ class _BookReadingLabel extends StatelessWidget {
         progress == null ? kind : '$kind · ${(progress.clamp(0, 1) * 100).round()}%',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onCover ? Colors.white : AppThemeTokens.of(context).accent),
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onCover ? Colors.white : AppThemeTokens.of(context).mutedText),
       ),
     );
   }
@@ -307,7 +283,7 @@ class _CoverMetadataOverlay extends StatelessWidget {
     final TextStyle titleStyle = (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
       color: Colors.white,
       fontSize: AppTypography.body,
-      fontWeight: FontWeight.w700,
+      fontWeight: AppTypography.heading,
       height: 1.15,
       shadows: const <Shadow>[Shadow(color: Colors.black54, blurRadius: 4)],
     );
@@ -404,18 +380,18 @@ class _GridBookMenuState extends State<_GridBookMenu> {
       duration: AppMotion.effectiveDuration(context, AppMotion.micro),
       curve: AppMotion.navigationCurve,
       decoration: BoxDecoration(
-        color: tokens.surface.withValues(alpha: isEmphasized ? 0.96 : 0.82),
+        color: tokens.surface.withValues(alpha: isEmphasized ? 0.96 : 0.78),
         shape: BoxShape.circle,
         boxShadow: isEmphasized ? <BoxShadow>[BoxShadow(color: tokens.shadow.withValues(alpha: 0.1), blurRadius: 6)] : const <BoxShadow>[],
       ),
       child: SizedBox.square(
-        dimension: 28,
+        dimension: 32,
         child: Center(
           child: AnimatedOpacity(
             duration: AppMotion.effectiveDuration(context, AppMotion.micro),
             curve: AppMotion.navigationCurve,
             opacity: isEmphasized ? 1 : 0.68,
-            child: Icon(Icons.more_vert_rounded, size: 17, color: Theme.of(context).colorScheme.onSurface),
+            child: const Icon(Icons.more_vert_rounded, size: 17),
           ),
         ),
       ),
@@ -426,6 +402,7 @@ class _GridBookMenuState extends State<_GridBookMenu> {
       button = LibraryAnchoredMenu(
         key: Key('library-grid-book-overflow-menu-${widget.book.id}'),
         tooltip: '书籍更多操作',
+        bookTitle: widget.book.title,
         menuKey: Key('library-grid-book-popup-${widget.book.id}'),
         onOpenChanged: (bool open) => setState(() => _isMenuOpen = open),
         actions: <LibraryAnchoredMenuAction>[
@@ -438,11 +415,11 @@ class _GridBookMenuState extends State<_GridBookMenu> {
         ],
         triggerBuilder: (BuildContext context, VoidCallback onPressed) => MotionTooltip(
           message: '书籍更多操作',
-          child: Semantics(
-            button: true,
-            child: InkWell(
-              onTap: onPressed,
-              customBorder: const CircleBorder(),
+          child: InkWell(
+            onTap: onPressed,
+            customBorder: const CircleBorder(),
+            child: SizedBox.square(
+              dimension: AppSpacing.minimumTouchTarget,
               child: Center(child: trigger),
             ),
           ),
@@ -450,7 +427,14 @@ class _GridBookMenuState extends State<_GridBookMenu> {
       );
     } else {
       button = MotionIconButtonSurface(
-        child: IconButton(tooltip: '书籍更多操作', onPressed: widget.onMore, padding: EdgeInsets.zero, iconSize: 17, icon: trigger),
+        child: IconButton(
+          tooltip: '书籍更多操作',
+          onPressed: widget.onMore,
+          padding: EdgeInsets.zero,
+          iconSize: 17,
+          style: IconButton.styleFrom(minimumSize: const Size.square(AppSpacing.minimumTouchTarget)),
+          icon: trigger,
+        ),
       );
     }
 

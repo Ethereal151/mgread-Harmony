@@ -266,7 +266,6 @@ abstract final class AppTheme {
       secondaryContainer: tokens.accentSoft,
       onSecondaryContainer: scheme.onPrimaryContainer,
       error: tokens.notification,
-      onError: _foregroundOn(tokens.notification),
       surfaceDim: isDark ? tokens.pageBackground : tokens.mutedSurface,
       surfaceBright: isDark ? tokens.featureSurface : tokens.surface,
       surfaceContainerLowest: isDark ? tokens.pageBackground : tokens.surface,
@@ -288,31 +287,19 @@ abstract final class AppTheme {
 
   static ThemeData _theme(ColorScheme colorScheme, AppThemeTokens tokens, {bool connectComponents = true}) {
     final ThemeData base = ThemeData(colorScheme: colorScheme, fontFamily: 'packages/novel_reader_ui/MiSans', useMaterial3: true);
-    final TextTheme textTheme = base.textTheme.copyWith(
-      displaySmall: base.textTheme.displaySmall?.copyWith(
-        fontSize: AppTypography.display,
-        fontWeight: FontWeight.w700,
-        height: 1.18,
-        letterSpacing: -0.6,
-      ),
-      titleLarge: base.textTheme.titleLarge?.copyWith(fontSize: AppTypography.sectionTitle, fontWeight: FontWeight.w600, height: 1.25),
-      titleMedium: base.textTheme.titleMedium?.copyWith(fontSize: AppTypography.itemTitle, fontWeight: FontWeight.w600, height: 1.3),
-      bodyLarge: base.textTheme.bodyLarge?.copyWith(fontSize: AppTypography.body, height: 1.5),
-      bodyMedium: base.textTheme.bodyMedium?.copyWith(fontSize: AppTypography.secondary, height: 1.45),
-      bodySmall: base.textTheme.bodySmall?.copyWith(fontSize: AppTypography.caption, height: 1.4),
-      labelLarge: base.textTheme.labelLarge?.copyWith(fontSize: AppTypography.action, fontWeight: FontWeight.w600),
-    );
-
+    final textTheme = AppTypography._apply(base.textTheme);
     final ThemeData theme = base.copyWith(
       scaffoldBackgroundColor: tokens.pageBackground,
       focusColor: tokens.focusRing.withValues(alpha: 0.24),
       hoverColor: tokens.accentSoft.withValues(alpha: 0.42),
       highlightColor: tokens.accentSoft.withValues(alpha: 0.56),
       textTheme: textTheme,
-      dividerTheme: DividerThemeData(color: tokens.divider, space: 1),
+      primaryTextTheme: AppTypography._apply(base.primaryTextTheme),
+      dividerTheme: DividerThemeData(color: tokens.divider, thickness: .5, space: 1),
       appBarTheme: AppBarTheme(
         backgroundColor: tokens.pageBackground,
         foregroundColor: colorScheme.onSurface,
+        iconTheme: base.iconTheme.copyWith(color: tokens.mutedText),
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
@@ -334,6 +321,12 @@ abstract final class AppTheme {
 /// feature-local font size. The page title is intentionally separate because
 /// it is shared by the four primary destinations but is not a Material role.
 abstract final class AppTypography {
+  // MiSans VF names Regular, Medium and Demibold at these axis values.
+  // Keep content fonts and accessibility overrides outside this UI scale.
+  static const regular = FontWeight(330);
+  static const medium = FontWeight(380);
+  static const heading = FontWeight(450);
+
   static const double display = 30;
   static const double pageTitle = 24;
   static const double sectionTitle = 18;
@@ -344,6 +337,26 @@ abstract final class AppTypography {
   static const double caption = 11;
   static const double discoveryListTag = 10;
   static const double action = 14;
+
+  // Keep Material's script geometry and fallbacks. Only set the UI roles
+  // here so platform text scaling and accessibility bold still apply.
+  static TextTheme _apply(TextTheme text) => text.copyWith(
+    displayLarge: text.displayLarge?.copyWith(fontWeight: heading),
+    displayMedium: text.displayMedium?.copyWith(fontWeight: heading),
+    displaySmall: text.displaySmall?.copyWith(fontSize: display, fontWeight: heading, height: 1.2, letterSpacing: 0),
+    headlineLarge: text.headlineLarge?.copyWith(fontWeight: heading),
+    headlineMedium: text.headlineMedium?.copyWith(fontWeight: heading),
+    headlineSmall: text.headlineSmall?.copyWith(fontWeight: heading),
+    titleLarge: text.titleLarge?.copyWith(fontSize: sectionTitle, fontWeight: heading, height: 1.3),
+    titleMedium: text.titleMedium?.copyWith(fontSize: itemTitle, fontWeight: medium, height: 1.35),
+    titleSmall: text.titleSmall?.copyWith(fontWeight: medium),
+    bodyLarge: text.bodyLarge?.copyWith(fontSize: body, fontWeight: regular, height: 1.5),
+    bodyMedium: text.bodyMedium?.copyWith(fontSize: secondary, fontWeight: regular, height: 1.45),
+    bodySmall: text.bodySmall?.copyWith(fontSize: caption, fontWeight: regular, height: 1.4),
+    labelLarge: text.labelLarge?.copyWith(fontSize: action, fontWeight: medium),
+    labelMedium: text.labelMedium?.copyWith(fontWeight: medium),
+    labelSmall: text.labelSmall?.copyWith(fontWeight: regular),
+  );
 }
 
 /// Semantic colors for MgRead surfaces and neutral cover placeholders.
@@ -406,10 +419,6 @@ class AppThemeTokens extends ThemeExtension<AppThemeTokens> {
 
   /// Bounds contrast even when the artwork is pure black or pure white.
   Color get coverBackdropScrim => pageBackground.withValues(alpha: pageBackground.computeLuminance() < 0.1 ? 0.80 : 0.94);
-
-  /// Distinct from the page even when no artwork scrolls behind the bar.
-  Color get navigationBackdrop => mutedSurface.withValues(alpha: pageBackground.computeLuminance() < 0.1 ? 0.86 : 0.97);
-
   final Color coverDuskStart;
   final Color coverDuskEnd;
   final Color coverDawnStart;
@@ -543,11 +552,6 @@ abstract final class AppSpacing {
   /// Backwards-compatible alias for the shared primary-page title scale.
   static const double pageTitleSize = AppTypography.pageTitle;
   static const double minimumTouchTarget = 48;
-
-  /// Compact controls retain at least 40 logical pixels on both axes.
-  static const double compactTouchTarget = unit * 10;
-
-  /// Visible track height. The surrounding space remains tappable.
   static const double sectionControlHeight = unit * 8;
   static const double statusFilterHeight = unit * 6;
   static const double mobileViewportWidth = 390;
@@ -630,7 +634,7 @@ abstract final class AppSpacing {
   static const double discoveryListTagHeight = 18;
   static const double discoveryHeaderInset = unit;
   static const double discoveryHeaderHeight = pageHeaderHeight;
-  static const double discoveryTabsHeight = minimumTouchTarget;
+  static const double discoveryTabsHeight = unit * 8;
   static const double discoveryHeroHeight = unit * 46;
   static const double discoveryHeroCoverWidth = unit * 27;
   static const double discoveryHeroCoverHeight = unit * 41;
@@ -639,13 +643,13 @@ abstract final class AppSpacing {
   static const double discoveryPopularCoverWidth = unit * 15;
   static const double discoveryPopularCoverHeight = unit * 21;
   static const double discoveryPopularItemWidth = unit * 15;
-  static const double discoveryBoardHeight = compactTouchTarget * 6 + section;
+  static const double discoveryBoardHeight = unit * 54;
   static const double discoveryBoardGap = unit * 2;
   static const double discoveryCategoryTileGap = 5;
   static const double discoveryCategoryTileMinWidth = 120;
   static const double discoveryRankCoverWidth = unit * 5;
   static const double discoveryRankCoverHeight = unit * 7;
-  static const double discoveryCategoryTileHeight = minimumTouchTarget - unit;
+  static const double discoveryCategoryTileHeight = 35;
   static const double discoveryEditorCardHeight = 86;
   static const double discoveryEditorCoverWidth = unit * 21;
   static const double discoveryEditorCoverHeight = 86;
@@ -664,7 +668,7 @@ abstract final class AppSpacing {
   static const double searchPageHorizontalPadding = unit * 5;
   static const double searchTopBarHeight = unit * 10;
   static const double searchQueryHeight = unit * 10;
-  static const double searchHistoryChipHeight = minimumTouchTarget;
+  static const double searchHistoryChipHeight = unit * 9;
   static const double searchResultCoverWidth = unit * 21;
   static const double searchResultCoverHeight = unit * 30;
   static const double searchResultVerticalPadding = unit * 3;

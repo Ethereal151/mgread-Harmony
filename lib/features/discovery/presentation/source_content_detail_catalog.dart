@@ -34,6 +34,7 @@ class _DetailCatalogSection extends StatelessWidget {
     required this.onLoadMore,
     required this.onChapterSelected,
     required this.onOpenUrl,
+    this.firstChapterUpdate,
     this.tvVideoTitle,
   });
 
@@ -43,6 +44,7 @@ class _DetailCatalogSection extends StatelessWidget {
   final PluginContentKind contentKind;
   final bool isRefreshing;
   final int? chapterTotal;
+  final String? firstChapterUpdate;
   final int visibleChapterCount;
   final VoidCallback? onLoadMore;
   final void Function(PluginChapterSummary, PluginChaptersResult) onChapterSelected;
@@ -89,7 +91,7 @@ class _DetailCatalogSection extends StatelessWidget {
       );
     }
     final loading = isRefreshing && catalog.items.isEmpty;
-    final title = Text(isVideo ? '选集播放' : '目录', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700));
+    final title = Text(isVideo ? '选集播放' : '目录', style: tv ? theme.textTheme.titleLarge : theme.textTheme.titleMedium);
     final summary = Text(
       hasGroups
           ? catalog.groups.any((group) => group.deferred)
@@ -128,8 +130,16 @@ class _DetailCatalogSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         if (tvVideoTitle == null) const SizedBox(height: AppSpacing.section),
-        if (!tv) ...[Divider(color: tokens.divider, height: 1), const SizedBox(height: AppSpacing.comfortable)],
-        title,
+        if (!tv && !loading)
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: AppSpacing.compact,
+            runSpacing: AppSpacing.unit,
+            children: [title, summary],
+          )
+        else
+          title,
         if (loading) ...<Widget>[
           const SizedBox(height: AppSpacing.compact),
           const _DetailShimmerBlock(height: 12, widthFactor: .22),
@@ -137,7 +147,7 @@ class _DetailCatalogSection extends StatelessWidget {
           const _DetailLoadingChapterRows(),
         ] else ...<Widget>[
           const SizedBox(height: AppSpacing.unit),
-          summary,
+          if (tv) summary,
           if (hasGroups)
             _GroupedDetailCatalog(
               key: ValueKey(contentId),
@@ -156,7 +166,12 @@ class _DetailCatalogSection extends StatelessWidget {
               )
             else
               for (final chapter in catalog.items.take(visibleChapterCount))
-                _ChapterRow(chapter: chapter, onRead: () => onChapterSelected(chapter, catalog), onOpenUrl: onOpenUrl),
+                _ChapterRow(
+                  chapter: chapter,
+                  update: chapter == catalog.items.first ? firstChapterUpdate : null,
+                  onRead: () => onChapterSelected(chapter, catalog),
+                  onOpenUrl: onOpenUrl,
+                ),
             if (onLoadMore != null && !tv)
               Padding(
                 padding: const EdgeInsets.only(top: AppSpacing.regular),
@@ -183,7 +198,7 @@ class _TorrentReleaseSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
-    final theme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
     final facts = <Widget>[];
     final stats = <Widget>[];
     for (final attribute in entry.attributes) {
@@ -196,13 +211,13 @@ class _TorrentReleaseSummary extends StatelessWidget {
       line.add(
         Text(
           highlight ? value : '${attribute.label} $value',
-          style: theme.bodySmall?.copyWith(
+          style: theme.textTheme.bodySmall?.copyWith(
             color: seed
                 ? tokens.success
                 : highlight
-                ? tokens.accent
+                ? theme.colorScheme.onSurface
                 : tokens.mutedText,
-            fontWeight: highlight || seed ? FontWeight.w600 : null,
+            fontWeight: highlight || seed ? AppTypography.medium : null,
           ),
         ),
       );
@@ -218,7 +233,7 @@ class _TorrentReleaseSummary extends StatelessWidget {
         spacing: AppSpacing.unit,
         children: [
           if (facts.isNotEmpty) Wrap(spacing: AppSpacing.regular, runSpacing: AppSpacing.unit, children: facts),
-          Text(entry.title, style: theme.bodyMedium?.copyWith(fontWeight: FontWeight.w500)),
+          Text(entry.title, style: theme.textTheme.bodyLarge),
           if (stats.isNotEmpty) Wrap(spacing: AppSpacing.regular, runSpacing: AppSpacing.unit, children: stats),
         ],
       ),
@@ -388,9 +403,8 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
             },
           )
         else ...[
-          const SizedBox(height: AppSpacing.regular),
           tabs,
-          const SizedBox(height: AppSpacing.regular),
+          const SizedBox(height: AppSpacing.unit),
         ],
         if (group?.deferred == true)
           Padding(
@@ -423,7 +437,8 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: visibleEpisodes.length,
-            separatorBuilder: (context, index) => Divider(height: 1, color: AppThemeTokens.of(context).divider),
+            separatorBuilder: (context, index) =>
+                Divider(height: 1, indent: AppSpacing.minimumTouchTarget, color: AppThemeTokens.of(context).divider),
             itemBuilder: (context, index) {
               final episode = visibleEpisodes[index];
               final tokens = AppThemeTokens.of(context);
@@ -433,13 +448,10 @@ class _GroupedDetailCatalogState extends State<_GroupedDetailCatalog> {
                 contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
                 minLeadingWidth: 34,
                 minVerticalPadding: AppSpacing.unit,
-                leading: Text(
-                  '${index + 1}'.padLeft(2, '0'),
-                  style: theme.textTheme.labelMedium?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w600),
-                ),
+                leading: Text('${index + 1}'.padLeft(2, '0'), style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
                 title: Text(episode.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                titleTextStyle: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-                trailing: Icon(Icons.play_circle_outline_rounded, color: tokens.accent),
+                titleTextStyle: theme.textTheme.bodyLarge,
+                trailing: Icon(Icons.play_circle_outline_rounded, color: tokens.mutedText, size: 20),
                 onTap: () => widget.onEpisodeSelected(episode, _catalog),
               );
             },
@@ -502,44 +514,29 @@ class _DetailGroupTab extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: '${group.title}，${group.episodes.length} 集',
+      label: group.deferred ? '${group.title}，待加载' : '${group.title}，${group.episodes.length} 集',
+      excludeSemantics: true,
+      onTap: onTap,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
         child: MotionMaterial(
           key: ValueKey<String>('source-detail-group-${group.id}'),
-          color: selected ? tokens.accentSoft : tokens.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: selected ? tokens.accent : tokens.divider),
-          ),
-          clipBehavior: Clip.antiAlias,
+          color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.regular, vertical: 10),
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: selected ? tokens.accent : Colors.transparent, width: 2)),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.compact),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Text(
-                    group.title,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: selected ? tokens.accent : theme.colorScheme.onSurface,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                    ),
-                  ),
+                  Text(group.title, style: theme.textTheme.labelLarge?.copyWith(color: selected ? tokens.accent : tokens.mutedText)),
                   const SizedBox(width: AppSpacing.compact),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: selected ? tokens.accent.withValues(alpha: .14) : tokens.mutedSurface,
-                      borderRadius: AppRadii.pill,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      child: Text(
-                        group.deferred ? '待加载' : '${group.episodes.length}',
-                        style: theme.textTheme.labelSmall?.copyWith(color: selected ? tokens.accent : tokens.mutedText),
-                      ),
-                    ),
+                  Text(
+                    group.deferred ? '待加载' : '${group.episodes.length}',
+                    style: theme.textTheme.bodySmall?.copyWith(color: selected ? tokens.accent : tokens.mutedText),
                   ),
                 ],
               ),

@@ -253,7 +253,7 @@ class _LibraryBookListRow extends StatelessWidget {
           if (showDivider)
             Padding(
               padding: const EdgeInsets.only(left: AppSpacing.listCoverWidth + AppSpacing.compact + AppSpacing.unit),
-              child: Divider(height: 1, thickness: 1, color: dividerColor),
+              child: Divider(height: AppSpacing.compact, thickness: 1, color: dividerColor.withValues(alpha: 0.6)),
             ),
         ],
       ),
@@ -292,13 +292,10 @@ class LibraryBookListItem extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     final bool showAttentionIndicator = presentation.showAttentionIndicator && data.hasAttentionIndicator;
-    final activityLabel = presentation.showActivityLabel ? data.activityLabel : null;
-    final showMoreAction = presentation.showOverflowAction && (onMore != null || (actions.isNotEmpty && onAction != null));
-    final hasTrailing = isPreparing || activityLabel != null || showMoreAction || showAttentionIndicator || data.unreadChapterCount > 0;
     final String semanticLabel = _bookListItemLabel(
       title: '${data.title}，${data.contentKindLabel}',
       subtitle: data.subtitle,
-      activityLabel: activityLabel,
+      activityLabel: presentation.showActivityLabel ? data.activityLabel : null,
       hasAttentionIndicator: showAttentionIndicator,
     );
 
@@ -315,7 +312,7 @@ class LibraryBookListItem extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.bookListVerticalPadding),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
                 LibraryBookCover(
                   title: data.title,
@@ -325,6 +322,7 @@ class LibraryBookListItem extends StatelessWidget {
                   coverRequest: data.coverRequest,
                   assetPath: data.coverAssetPath,
                   isBlurred: data.isCoverBlurred,
+                  showPlaceholderLabels: false,
                   width: AppSpacing.listCoverWidth,
                   height: AppSpacing.listCoverHeight,
                   isRefreshing: isRefreshing,
@@ -342,21 +340,18 @@ class LibraryBookListItem extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (hasTrailing) ...<Widget>[
-                  const SizedBox(width: AppSpacing.compact),
-                  _BookListTrailing(
-                    data: data,
-                    onMore: onMore,
-                    actions: actions,
-                    onAction: onAction,
-                    activityLabel: activityLabel,
-                    showMoreAction: showMoreAction,
-                    showAttentionIndicator: showAttentionIndicator,
-                    theme: theme,
-                    tokens: tokens,
-                    isPreparing: isPreparing,
-                  ),
-                ],
+                const SizedBox(width: AppSpacing.compact),
+                _BookListTrailing(
+                  data: data,
+                  onMore: onMore,
+                  actions: actions,
+                  onAction: onAction,
+                  presentation: presentation,
+                  showAttentionIndicator: showAttentionIndicator,
+                  theme: theme,
+                  tokens: tokens,
+                  isPreparing: isPreparing,
+                ),
               ],
             ),
           ),
@@ -379,8 +374,8 @@ class LibraryMetadataTag extends StatelessWidget {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
     final (Color background, Color foreground) = switch (data.tone) {
       LibraryMetadataTone.neutral => (tokens.mutedSurface, tokens.mutedText),
-      LibraryMetadataTone.accent => (tokens.accentSoft, Color.lerp(tokens.mutedText, tokens.accent, 0.45)!),
-      LibraryMetadataTone.success => (tokens.success.withValues(alpha: 0.16), tokens.success),
+      LibraryMetadataTone.accent => (Colors.transparent, Color.lerp(tokens.mutedText, tokens.accent, 0.45)!),
+      LibraryMetadataTone.success => (tokens.success.withValues(alpha: 0.08), tokens.success),
     };
 
     return Semantics(
@@ -391,16 +386,11 @@ class LibraryMetadataTag extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: AppSpacing.metadataTagHeight),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
+              padding: EdgeInsets.symmetric(horizontal: data.tone == LibraryMetadataTone.accent ? 0 : AppSpacing.unit),
               child: Align(
                 widthFactor: 1,
-                heightFactor: 1,
                 alignment: Alignment.center,
-                child: Text(
-                  data.label,
-                  maxLines: 1,
-                  style: theme.textTheme.bodySmall?.copyWith(color: foreground, fontWeight: FontWeight.w400, height: 1),
-                ),
+                child: Text(data.label, style: theme.textTheme.bodySmall?.copyWith(color: foreground, height: 1.25)),
               ),
             ),
           ),
@@ -419,49 +409,33 @@ class _BookListDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
-    // Keep tags aligned with the cover until scaled text needs a taller row.
+    // 放大字号时随三行内容自然增高，避免章节和标签在固定封面高度内重叠。
     return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      spacing: AppSpacing.unit,
+      mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: AppSpacing.section),
-              child: Text(
-                data.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600, height: 1.18),
-              ),
-            ),
-            if (data.subtitle != null)
-              Text(
-                data.subtitle!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w400, height: 1.2),
-              ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: AppSpacing.unit),
-          child: HorizontalEdgeFade(
-            child: SingleChildScrollView(
-              padding: const EdgeInsetsDirectional.only(end: HorizontalEdgeFade.inset),
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                spacing: AppSpacing.compact,
-                children: <Widget>[
-                  LibraryMetadataTag(
-                    data: LibraryMetadataTagViewData(label: data.contentKindLabel, tone: LibraryMetadataTone.accent),
-                  ),
-                  ...data.tags.map((LibraryMetadataTagViewData tag) => LibraryMetadataTag(data: tag)),
-                ],
-              ),
+        Text(data.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleMedium),
+        if (data.subtitle != null)
+          Text(
+            data.subtitle!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText),
+          ),
+        HorizontalEdgeFade(
+          child: SingleChildScrollView(
+            padding: const EdgeInsetsDirectional.only(end: HorizontalEdgeFade.inset),
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              spacing: AppSpacing.compact,
+              children: <Widget>[
+                LibraryMetadataTag(
+                  data: LibraryMetadataTagViewData(label: data.contentKindLabel, tone: LibraryMetadataTone.neutral),
+                ),
+                ...data.tags.map((LibraryMetadataTagViewData tag) => LibraryMetadataTag(data: tag)),
+              ],
             ),
           ),
         ),
@@ -476,8 +450,7 @@ class _BookListTrailing extends StatelessWidget {
     required this.onMore,
     required this.actions,
     required this.onAction,
-    required this.activityLabel,
-    required this.showMoreAction,
+    required this.presentation,
     required this.showAttentionIndicator,
     required this.theme,
     required this.tokens,
@@ -488,8 +461,7 @@ class _BookListTrailing extends StatelessWidget {
   final VoidCallback? onMore;
   final List<LibraryBookListAction> actions;
   final ValueChanged<LibraryBookListAction>? onAction;
-  final String? activityLabel;
-  final bool showMoreAction;
+  final LibraryBookListPresentation presentation;
   final bool showAttentionIndicator;
   final ThemeData theme;
   final AppThemeTokens tokens;
@@ -497,10 +469,11 @@ class _BookListTrailing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final activityLabel = this.activityLabel;
+    final bool showMoreAction = presentation.showOverflowAction && (onMore != null || (actions.isNotEmpty && onAction != null));
+    final String? activityLabel = presentation.showActivityLabel ? data.activityLabel : null;
 
     return SizedBox(
-      width: activityLabel == null ? AppSpacing.minimumTouchTarget : AppSpacing.bookListTrailingWidth,
+      width: AppSpacing.bookListTrailingWidth,
       height: AppSpacing.listCoverHeight,
       child: Stack(
         children: <Widget>[
@@ -523,7 +496,7 @@ class _BookListTrailing extends StatelessWidget {
                 textAlign: TextAlign.end,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w400, height: 1.2),
+                style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
               ),
             ),
           if (!isPreparing && showMoreAction)
@@ -535,6 +508,7 @@ class _BookListTrailing extends StatelessWidget {
                 child: actions.isNotEmpty && onAction != null
                     ? LibraryAnchoredMenu(
                         tooltip: '书籍更多操作',
+                        bookTitle: data.title,
                         menuKey: Key('library-book-overflow-menu-${data.id}'),
                         actions: <LibraryAnchoredMenuAction>[
                           for (final action in actions) action.toMenuAction(data, onSelected: () => onAction!(action)),
@@ -575,10 +549,7 @@ class _BookListTrailing extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: data.unreadChapterCount > 0 ? tokens.accentSoft : tokens.notification,
                         borderRadius: AppRadii.pill,
-                        border: Border.all(
-                          color: data.unreadChapterCount > 0 ? tokens.accent.withValues(alpha: 0.24) : tokens.surface,
-                          width: 0.5,
-                        ),
+                        border: Border.all(color: tokens.surface, width: 0.5),
                       ),
                       child: data.unreadChapterCount > 0
                           ? Container(
@@ -591,10 +562,10 @@ class _BookListTrailing extends StatelessWidget {
                                 child: Text(
                                   data.unreadChapterCount > 99 ? '99+' : '${data.unreadChapterCount}',
                                   style: theme.textTheme.labelSmall?.copyWith(
-                                    color: tokens.accent,
-                                    fontSize: 10,
+                                    color: theme.colorScheme.onPrimaryContainer,
+                                    fontSize: AppTypography.caption,
                                     height: 1,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: AppTypography.medium,
                                   ),
                                 ),
                               ),

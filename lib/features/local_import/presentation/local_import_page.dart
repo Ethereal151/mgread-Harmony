@@ -6,8 +6,11 @@ library;
 import 'package:mg_read_motion/mg_read_motion.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:mg_read/shared/presentation/widgets/app_action_row.dart';
+import 'package:mg_read/shared/presentation/widgets/app_status_panel.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mg_read/core/content_library/content_library.dart';
+import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/widgets/local_document_image.dart';
 import '../application/local_import_controller.dart';
 import '../data/local_import_ingress.dart';
@@ -20,63 +23,61 @@ class LocalImportPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.watch(localImportControllerProvider);
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final secondary = theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant);
     return MotionScaffold(
-      appBar: MotionAppBarSurface(child: AppBar(title: const Text('本地书籍'))),
+      appBar: MotionAppBarSurface(child: AppBar(centerTitle: true, title: const Text('本地书籍'))),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 920),
+          constraints: const BoxConstraints(maxWidth: AppSpacing.readableContentMaxWidth),
           child: ListView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(AppSpacing.compactPagePadding),
             children: <Widget>[
-              Text('导入 TXT 或 EPUB', style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 6),
-              Text('支持 UTF-8、GB18030 等常见文本编码；单文件最大 256 MiB，每批最多 100 个。', style: Theme.of(context).textTheme.bodyMedium),
-              Text('EPUB 仅支持纯文字或纯图片正文，分别使用小说或漫画阅读器；暂不支持图文混排。', style: Theme.of(context).textTheme.bodyMedium),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 12,
-                runSpacing: 8,
-                children: <Widget>[
-                  FilledButton.icon(
-                    onPressed: controller.loading ? null : controller.pickFiles,
-                    icon: const Icon(Icons.add),
-                    label: const Text('选择文件'),
+              _LocalImportHeader(onPick: controller.loading ? null : controller.pickFiles),
+              if (controller.selected.isNotEmpty || controller.readyCount > 0 || Platform.isWindows)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.compact),
+                  child: Wrap(
+                    spacing: AppSpacing.compact,
+                    runSpacing: AppSpacing.compact,
+                    children: <Widget>[
+                      if (controller.selected.isNotEmpty)
+                        FilledButton.tonalIcon(
+                          onPressed: controller.batchTotal > 0 ? null : controller.importSelected,
+                          icon: const Icon(Icons.file_download_outlined),
+                          label: Text('导入所选（${controller.selected.length}）'),
+                        ),
+                      if (controller.readyCount > 0)
+                        FilledButton.tonalIcon(
+                          onPressed: controller.commitReadyJobs,
+                          icon: const Icon(Icons.done_all),
+                          label: Text('按预览资料批量导入（${controller.readyCount}）'),
+                        ),
+                      if (Platform.isWindows)
+                        TextButton.icon(
+                          style: TextButton.styleFrom(foregroundColor: colors.onSurfaceVariant),
+                          onPressed: () async {
+                            try {
+                              final added = await LocalImportIngress.instance.registerOpenWith();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showMotionSnackBar(
+                                  context,
+                                  SnackBar(content: Text(added ? 'MgRead 已添加到 TXT 和 EPUB 的“打开方式”。' : '无法更新当前 Windows 用户的“打开方式”。')),
+                                );
+                              }
+                            } on Object catch (error) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showMotionSnackBar(context, SnackBar(content: Text('注册失败：$error')));
+                              }
+                            }
+                          },
+                          icon: const Icon(Icons.open_in_new),
+                          label: const Text('添加到“打开方式”'),
+                        ),
+                    ],
                   ),
-                  if (controller.selected.isNotEmpty)
-                    FilledButton.tonalIcon(
-                      onPressed: controller.batchTotal > 0 ? null : controller.importSelected,
-                      icon: const Icon(Icons.file_download_outlined),
-                      label: Text('导入所选（${controller.selected.length}）'),
-                    ),
-                  if (controller.readyCount > 0)
-                    FilledButton.tonalIcon(
-                      onPressed: controller.commitReadyJobs,
-                      icon: const Icon(Icons.done_all),
-                      label: Text('按预览资料批量导入（${controller.readyCount}）'),
-                    ),
-                  if (Platform.isWindows)
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        try {
-                          final added = await LocalImportIngress.instance.registerOpenWith();
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showMotionSnackBar(
-                              context,
-                              SnackBar(content: Text(added ? 'MgRead 已添加到 TXT 和 EPUB 的“打开方式”。' : '无法更新当前 Windows 用户的“打开方式”。')),
-                            );
-                          }
-                        } on Object catch (error) {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showMotionSnackBar(context, SnackBar(content: Text('注册失败：$error')));
-                          }
-                        }
-                      },
-                      icon: const Icon(Icons.open_in_new),
-                      label: const Text('添加到“打开方式”'),
-                    ),
-                ],
-              ),
+                ),
               if (controller.batchTotal > 0) ...<Widget>[
                 const SizedBox(height: 12),
                 MotionLinearProgressIndicator(value: controller.batchCurrent / controller.batchTotal),
@@ -95,38 +96,45 @@ class LocalImportPage extends ConsumerWidget {
                   key: ValueKey<String>('selected-${input.fileName}-${identityHashCode(input)}'),
                   leading: const Icon(Icons.description_outlined),
                   title: Text(input.fileName, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(input.bytes == null ? '大小将在读取时确认' : _formatBytes(input.bytes!)),
+                  subtitle: Text(input.bytes == null ? '大小将在读取时确认' : _formatBytes(input.bytes!), style: secondary),
                   trailing: MotionIconButtonSurface(
                     child: IconButton(tooltip: '移除', onPressed: () => controller.removeSelected(input), icon: const Icon(Icons.close)),
                   ),
                 ),
               for (final error in controller.errors.entries)
                 MotionCard(
-                  color: colors.errorContainer,
+                  margin: const EdgeInsets.only(top: AppSpacing.compact),
                   child: MotionListTile(
-                    leading: Icon(Icons.error_outline, color: colors.onErrorContainer),
-                    title: Text(error.value, style: TextStyle(color: colors.onErrorContainer)),
-                    subtitle: Text(error.key, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    leading: Icon(Icons.error_outline, color: colors.error),
+                    title: Text(error.value),
+                    subtitle: Text(error.key, style: secondary, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                 ),
-              const Divider(height: 36),
+              const Divider(height: AppSpacing.page),
               Row(
                 children: <Widget>[
-                  Expanded(child: Text('导入任务', style: Theme.of(context).textTheme.titleLarge)),
+                  Expanded(child: Text('导入任务', style: theme.textTheme.titleLarge)),
                   MotionIconButtonSurface(
                     child: IconButton(tooltip: '刷新', onPressed: controller.reload, icon: const Icon(Icons.refresh)),
                   ),
                 ],
               ),
-              if (controller.jobs.isEmpty && !controller.loading)
-                const Padding(padding: EdgeInsets.symmetric(vertical: 20), child: Text('还没有导入任务。')),
+              if (controller.loading)
+                const MotionLinearProgressIndicator()
+              else if (controller.jobs.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.compact),
+                  child: Text('选择文件后，可以在这里检查书名、作者和正文预览。', style: secondary),
+                ),
               for (final job in controller.jobs.take(100))
                 _ImportJobCard(key: ValueKey(job.id), controller: controller, job: job, onReaderRequested: onReaderRequested),
-              const Divider(height: 36),
+              const Divider(height: AppSpacing.page),
               Row(
                 children: <Widget>[
-                  Expanded(child: Text('书库', style: Theme.of(context).textTheme.titleLarge)),
-                  Text('占用 ${_formatBytes(controller.usageBytes)}'),
+                  Expanded(child: Text('书库', style: theme.textTheme.titleLarge)),
+                  Expanded(
+                    child: Text('占用 ${_formatBytes(controller.usageBytes)}', textAlign: TextAlign.end, style: secondary),
+                  ),
                   MotionIconButtonSurface(
                     child: IconButton(
                       tooltip: '清理未引用的本地文件',
@@ -152,16 +160,18 @@ class LocalImportPage extends ConsumerWidget {
                   ),
                 ],
               ),
-              if (controller.documents.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 20), child: Text('尚无本地书籍。')),
+              if (controller.documents.isEmpty && !controller.loading)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.compact),
+                  child: Text('导入的书籍会保存在这里，也会加入首页书架。', style: secondary),
+                ),
               for (final item in controller.documents)
-                MotionListTile(
+                AppActionRow(
                   key: ValueKey<String>('local-${item.id.value}'),
-                  leading: const Icon(Icons.menu_book_outlined),
-                  title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(
-                    '${item.author ?? '作者未知'} · ${item.source.isLocal ? '本地书籍' : '其他来源'}${item.state == 'retained' ? ' · 已从书架移除，内容保留' : ''}',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
+                  icon: Icons.menu_book_rounded,
+                  title: item.title,
+                  description:
+                      '${item.author ?? '作者未知'} · ${item.source.isLocal ? '本地书籍' : '其他来源'}${item.state == 'retained' ? ' · 已从书架移除，内容保留' : ''}',
                   onTap: () async {
                     await Navigator.of(context).push(
                       MaterialPageRoute<void>(
@@ -175,6 +185,68 @@ class LocalImportPage extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _LocalImportHeader extends StatelessWidget {
+  const _LocalImportHeader({required this.onPick});
+  final VoidCallback? onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final showMark =
+        MediaQuery.sizeOf(context).width >= AppSpacing.compactLayoutBreakpoint ||
+        MediaQuery.textScalerOf(context).scale(AppTypography.sectionTitle) <= AppTypography.pageTitle;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: AppRadii.card,
+            gradient: LinearGradient(
+              colors: [colors.primaryContainer, Color.alphaBlend(colors.primary.withValues(alpha: .04), colors.surface)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.comfortable),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('导入 TXT 或 EPUB', style: theme.textTheme.titleLarge),
+                          const SizedBox(height: AppSpacing.compact),
+                          Text(
+                            '每批最多 100 个文件，单个文件不超过 256 MiB。',
+                            style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (showMark) ...[const SizedBox(width: AppSpacing.compact), const AppPaperMark(icon: Icons.upload_file_rounded)],
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.comfortable),
+                FilledButton.icon(onPressed: onPick, icon: const Icon(Icons.folder_open_rounded, size: 20), label: const Text('选择文件')),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.regular),
+        Text(
+          'TXT 支持 UTF-8、GB18030 等常见编码。EPUB 纯文字用小说阅读器打开，纯图片用漫画阅读器打开，暂不支持图文混排。',
+          style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+        ),
+      ],
     );
   }
 }
@@ -206,6 +278,10 @@ class _ImportJobCardState extends State<_ImportJobCard> {
     final controller = widget.controller;
     final preview = controller.previews[job.id];
     final cover = controller.covers[job.id];
+    final options = controller.options[job.id] ?? job.options;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final secondary = theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant);
     final status = switch (job.status) {
       LocalImportStatus.queued ||
       LocalImportStatus.acquiring ||
@@ -220,61 +296,73 @@ class _ImportJobCardState extends State<_ImportJobCard> {
       LocalImportStatus.needsAction => '需要处理',
       LocalImportStatus.failed => '失败',
     };
+    final statusColor = switch (job.status) {
+      LocalImportStatus.failed || LocalImportStatus.interrupted || LocalImportStatus.needsAction => colors.error,
+      LocalImportStatus.awaitingConfirmation => colors.primary,
+      _ => colors.onSurfaceVariant,
+    };
     return MotionCard(
+      margin: const EdgeInsets.only(top: AppSpacing.regular),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(AppSpacing.comfortable),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(job.fileName, style: Theme.of(context).textTheme.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
-                ),
-                const SizedBox(width: 8),
-                Text(status),
+            Tooltip(
+              message: job.fileName,
+              child: Text(job.fileName, style: theme.textTheme.titleMedium, maxLines: 2, overflow: TextOverflow.ellipsis),
+            ),
+            const SizedBox(height: AppSpacing.unit),
+            Wrap(
+              spacing: AppSpacing.regular,
+              children: [
+                Text(status, style: secondary?.copyWith(color: statusColor)),
+                if (job.totalBytes case final total?)
+                  Text(
+                    job.completedBytes == total ? _formatBytes(total) : '${_formatBytes(job.completedBytes)} / ${_formatBytes(total)}',
+                    style: secondary,
+                  ),
               ],
             ),
-            if (job.totalBytes != null) Text('${_formatBytes(job.completedBytes)} / ${_formatBytes(job.totalBytes!)}'),
             if (job.workTotal case final int total when total > 0) ...<Widget>[
               const SizedBox(height: 8),
               MotionLinearProgressIndicator(value: ((job.workCompleted ?? 0) / total).clamp(0.0, 1.0).toDouble()),
-              Text('${_workStageLabel(job.workStage)} · ${job.workCompleted ?? 0} / $total'),
+              const SizedBox(height: AppSpacing.unit),
+              Text('${_workStageLabel(job.workStage)} · ${job.workCompleted ?? 0} / $total', style: secondary),
             ],
             if (job.status == LocalImportStatus.awaitingConfirmation) ...<Widget>[
-              const SizedBox(height: 10),
+              const SizedBox(height: AppSpacing.comfortable),
               MotionTextField(
                 controller: _title,
+                textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(labelText: '书名', isDense: true),
                 onChanged: (value) =>
                     controller.updateMetadata(job.id, title: value, author: _author.text.trim().isEmpty ? null : _author.text.trim()),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.comfortable),
               MotionTextField(
                 controller: _author,
                 decoration: const InputDecoration(labelText: '作者（可选）', isDense: true),
                 onChanged: (value) =>
                     controller.updateMetadata(job.id, title: _title.text, author: value.trim().isEmpty ? null : value.trim()),
               ),
-              const SizedBox(height: 10),
             ],
             if (job.format == LocalDocumentFormat.txt &&
                 (job.status == LocalImportStatus.awaitingConfirmation ||
                     ((job.status == LocalImportStatus.needsAction || job.status == LocalImportStatus.failed) &&
                         const {'encoding_required', 'unsupported_encoding', 'malformed_text'}.contains(job.errorCode)))) ...<Widget>[
-              const SizedBox(height: 8),
-              MotionDropdownButtonFormField<String>(
-                initialValue: (controller.options[job.id] ?? job.options).encoding ?? 'auto',
-                decoration: const InputDecoration(labelText: 'TXT 编码', isDense: true),
-                items: const <DropdownMenuItem<String>>[
-                  DropdownMenuItem(value: 'auto', child: Text('自动识别')),
-                  DropdownMenuItem(value: 'utf-8', child: Text('UTF-8')),
-                  DropdownMenuItem(value: 'gb18030', child: Text('GB18030 / GBK')),
-                  DropdownMenuItem(value: 'utf-16le', child: Text('UTF-16 LE')),
-                  DropdownMenuItem(value: 'utf-16be', child: Text('UTF-16 BE')),
-                ],
+              const SizedBox(height: AppSpacing.compact),
+              _ParseOptionMenu(
+                label: 'TXT 编码',
+                value: options.encoding ?? 'auto',
+                choices: const {
+                  'auto': '自动识别',
+                  'utf-8': 'UTF-8',
+                  'gb18030': 'GB18030 / GBK',
+                  'utf-16le': 'UTF-16 LE',
+                  'utf-16be': 'UTF-16 BE',
+                },
                 onChanged: (value) {
-                  if (value == null) return;
                   final old = controller.options[job.id] ?? job.options;
                   controller.setOptions(
                     job.id,
@@ -286,18 +374,11 @@ class _ImportJobCardState extends State<_ImportJobCard> {
                   );
                 },
               ),
-              const SizedBox(height: 8),
-              MotionDropdownButtonFormField<String>(
-                initialValue: (controller.options[job.id] ?? job.options).chapterRule,
-                decoration: const InputDecoration(labelText: '章节识别', isDense: true),
-                items: const <DropdownMenuItem<String>>[
-                  DropdownMenuItem(value: 'auto', child: Text('自动识别')),
-                  DropdownMenuItem(value: 'chinese', child: Text('中文章节')),
-                  DropdownMenuItem(value: 'english', child: Text('英文章节')),
-                  DropdownMenuItem(value: 'none', child: Text('整书一章')),
-                ],
+              _ParseOptionMenu(
+                label: '章节识别',
+                value: options.chapterRule,
+                choices: const {'auto': '自动识别', 'chinese': '中文章节', 'english': '英文章节', 'none': '整书一章'},
                 onChanged: (value) {
-                  if (value == null) return;
                   final old = controller.options[job.id] ?? job.options;
                   controller.setOptions(
                     job.id,
@@ -312,9 +393,9 @@ class _ImportJobCardState extends State<_ImportJobCard> {
                     job.status == LocalImportStatus.needsAction))
               MotionCheckboxListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('用替换字符读取损坏的文本字节'),
-                subtitle: const Text('仅在无法修正编码时启用，并重新检查正文预览。'),
-                value: (controller.options[job.id] ?? job.options).allowMalformed,
+                title: Text('替换损坏字符', style: theme.textTheme.bodyLarge),
+                subtitle: Text('仅在更换编码无效时启用，启用后请检查预览。', style: secondary),
+                value: options.allowMalformed,
                 onChanged: (value) {
                   if (value == null) return;
                   final old = controller.options[job.id] ?? job.options;
@@ -355,12 +436,14 @@ class _ImportJobCardState extends State<_ImportJobCard> {
               ),
             ],
 
-            if (job.status == LocalImportStatus.succeeded && job.itemId != null)
+            if (job.status == LocalImportStatus.succeeded && job.itemId != null) ...[
+              const SizedBox(height: AppSpacing.regular),
               FilledButton.tonalIcon(
                 onPressed: () => widget.onReaderRequested?.call(job.itemId!.value),
                 icon: const Icon(Icons.menu_book),
                 label: const Text('立即阅读'),
               ),
+            ],
             if (job.status == LocalImportStatus.failed ||
                 job.status == LocalImportStatus.interrupted ||
                 job.status == LocalImportStatus.needsAction)
@@ -370,9 +453,74 @@ class _ImportJobCardState extends State<_ImportJobCard> {
                         job.status == LocalImportStatus.needsAction ||
                         job.status == LocalImportStatus.interrupted) &&
                     job.errorCode != null))
-              Text(controller.errors[job.id] ?? controller.errorLabel(job), style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            if (job.warnings.isNotEmpty) Text('提示：${job.warnings.join('、')}'),
+              Text(
+                controller.errors[job.id] ?? controller.errorLabel(job),
+                style: theme.textTheme.bodyMedium?.copyWith(color: colors.error),
+              ),
+            if (job.warnings.isNotEmpty) Text('提示：${job.warnings.join('、')}', style: secondary),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ParseOptionMenu extends StatelessWidget {
+  const _ParseOptionMenu({required this.label, required this.value, required this.choices, required this.onChanged});
+  final String label;
+  final String value;
+  final Map<String, String> choices;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    return MotionPopupMenuSurface(
+      child: PopupMenuButton<String>(
+        tooltip: label,
+        popUpAnimationStyle: AppMotion.overlayStyle(context),
+        onSelected: (selected) {
+          if (selected != value) onChanged(selected);
+        },
+        itemBuilder: (_) => [
+          for (final option in choices.entries)
+            PopupMenuItem(
+              value: option.key,
+              child: Semantics(
+                selected: option.key == value,
+                child: Row(
+                  children: [
+                    Expanded(child: Text(option.value)),
+                    if (option.key == value) Icon(Icons.check_rounded, color: theme.colorScheme.primary, size: 20),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
+          child: Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.compact),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: AppSpacing.regular,
+                    runSpacing: AppSpacing.unit,
+                    children: [
+                      Text(label, style: theme.textTheme.bodyLarge),
+                      Text(choices[value] ?? value, style: theme.textTheme.bodyMedium?.copyWith(color: muted)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.compact),
+              Icon(Icons.expand_more_rounded, color: muted, size: 20),
+            ],
+          ),
         ),
       ),
     );

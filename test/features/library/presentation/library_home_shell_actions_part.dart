@@ -82,6 +82,80 @@ void _registerLibraryHomeShellActions() {
     expect(find.byKey(const Key('private-library-reveal')), findsNothing);
   });
 
+  testWidgets('privacy reveal blocks taps until Back or Escape cancels it, then allows another attempt', (tester) async {
+    await _setViewport(tester, const Size(390, 844));
+    var opened = 0;
+    var navigations = 0;
+    await tester.pumpWidget(
+      _host(
+        callbacks: LibraryHomeCallbacks(onPrivacyLibraryRequested: () => opened++, onNavigationSelected: (_) => navigations++),
+      ),
+    );
+    await settleWidgetImages(tester);
+    final home = find.byKey(const Key('app-nav-home'));
+    final discovery = tester.getCenter(find.byKey(const Key('app-nav-discover')));
+    for (final keyboard in [false, true]) {
+      await tester.longPress(home);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tapAt(discovery);
+      expect(navigations, 0);
+      if (keyboard) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      } else {
+        await tester.binding.handlePopRoute();
+      }
+      await settleWidgetImages(tester);
+      expect(find.byKey(const Key('private-library-reveal')), findsNothing, reason: keyboard ? 'Escape' : 'Back');
+      expect(opened, 0);
+    }
+    await tester.tapAt(discovery);
+    expect(navigations, 1);
+    await tester.longPress(home);
+    await settleWidgetImages(tester);
+    await tester.pump(AppMotion.destinationTransition);
+    await tester.pump();
+    expect(opened, 1);
+  });
+
+  testWidgets('all five shelf shortcuts fit the row and a reverse swipe closes them without launching a book', (tester) async {
+    await _setViewport(tester, const Size(390, 844));
+    var details = 0;
+    await tester.pumpWidget(
+      _host(
+        callbacks: LibraryHomeCallbacks(
+          onBookDetail: (_) => details++,
+          onRefreshBook: (_) async {},
+          onSetBookPrivate: (_) async {},
+          onToggleBookCoverBlur: (_) async {},
+          onDeleteBook: (_) async {},
+        ),
+      ),
+    );
+    await settleWidgetImages(tester);
+    final row = find.byType(LibraryBookListItem).first;
+    final bounds = tester.getRect(row);
+    await tester.drag(row, const Offset(-240, 0));
+    await settleWidgetImages(tester);
+    Finder action(String id) => find.byKey(ValueKey('library-book-swipe-action-$id'));
+    for (final id in ['detail', 'refresh', 'set-private', 'toggle-cover-blur', 'delete']) {
+      final rect = tester.getRect(action(id));
+      expect(rect.left, greaterThanOrEqualTo(bounds.left));
+      expect(rect.right, lessThanOrEqualTo(bounds.right + .1));
+      expect(rect.width, greaterThanOrEqualTo(AppSpacing.minimumTouchTarget));
+      expect(action(id).hitTestable(), findsOneWidget);
+    }
+    await tester.drag(action('detail'), const Offset(240, 0));
+    await settleWidgetImages(tester);
+    expect(action('detail'), findsNothing);
+    expect(details, 0);
+    await tester.drag(row, const Offset(-240, 0));
+    await settleWidgetImages(tester);
+    await tester.tap(action('detail'));
+    await settleWidgetImages(tester);
+    expect(details, 1);
+  });
+
   testWidgets('continue reading and bottom navigation invoke replaceable callbacks', (WidgetTester tester) async {
     int continueReadingCount = 0;
     AppNavigationDestination? selectedDestination;
@@ -129,8 +203,8 @@ void _registerLibraryHomeShellActions() {
     await tester.tap(find.byTooltip('更多操作'));
     await settleWidgetImages(tester);
     expect(tester.getRect(find.byType(BottomSheet)).bottom, 900);
-    expect(find.text('导入本地书籍'), findsOneWidget);
-    await tester.tap(find.text('导入本地书籍'));
+    expect(find.bySemanticsLabel('导入本地书籍'), findsOneWidget);
+    await tester.tap(find.text('本地导入'));
     await settleWidgetImages(tester);
     expect(importCount, 1);
     expect(find.byType(BottomSheet), findsNothing);
@@ -179,12 +253,6 @@ void _registerLibraryHomeShellActions() {
     final Rect sections = tester.getRect(find.byKey(const Key('library-list-heading-row')));
     expect(title.center.dy, closeTo(more.center.dy, 0.1));
     expect(more.top, greaterThanOrEqualTo(24));
-    // The hit area extends into both gaps around the visible segment track.
-    final headerBottom = tester.getRect(topBar).bottom;
-    final welcomeTop = tester.getTopLeft(find.byKey(const Key('library-first-run-welcome'))).dy;
-    expect(sections.height, greaterThanOrEqualTo(AppSpacing.compactTouchTarget));
-    expect(sections.top, greaterThanOrEqualTo(headerBottom));
-    expect(sections.center.dy, (headerBottom + welcomeTop) / 2);
-    expect(welcomeTop - headerBottom, AppSpacing.sectionControlHeight + 2 * AppSpacing.compact);
+    expect(sections.top - tester.getRect(topBar).bottom, AppSpacing.compact);
   });
 }

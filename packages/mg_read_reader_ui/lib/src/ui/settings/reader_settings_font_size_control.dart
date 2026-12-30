@@ -45,17 +45,23 @@ class ReaderSettingsFontSizeControl extends StatelessWidget {
       label: '${ReaderStrings.fontSize} ${value.round()}',
       child: ReaderSettingsCapsule(
         palette: palette,
-        padding: EdgeInsets.symmetric(horizontal: showProgress ? 2 : 4),
+        padding: EdgeInsets.zero,
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
-            _buildAction(
-              key: const ValueKey<String>('reader-settings-font-size-decrease'),
-              tooltip: ReaderStrings.decreaseFontSize,
-              icon: Icons.remove_rounded,
-              onPressed: canDecrease ? onDecrease : null,
+            Flexible(
+              child: _buildAction(
+                key: const ValueKey<String>(
+                  'reader-settings-font-size-decrease',
+                ),
+                tooltip: ReaderStrings.decreaseFontSize,
+                icon: Icons.remove_rounded,
+                onPressed: canDecrease ? onDecrease : null,
+              ),
             ),
             if (showProgress)
               Expanded(
+                flex: 4,
                 child: MotionSlider(
                   value: value,
                   min: min,
@@ -66,24 +72,31 @@ class ReaderSettingsFontSizeControl extends StatelessWidget {
                   onChanged: onProgressChanged,
                   onChangeEnd: onProgressChangeEnd,
                 ),
-              )
-            else
-              const Spacer(),
+              ),
             SizedBox(
               key: const ValueKey<String>('reader-settings-font-size-value'),
               width: 34,
-              child: Text(
-                value.round().toString(),
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontWeight: FontWeight.w700),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value.round().toString(),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: ReaderSettingsTokens.medium,
+                  ),
+                ),
               ),
             ),
-            if (!showProgress) const Spacer(),
-            _buildAction(
-              key: const ValueKey<String>('reader-settings-font-size-increase'),
-              tooltip: ReaderStrings.increaseFontSize,
-              icon: Icons.add_rounded,
-              onPressed: canIncrease ? onIncrease : null,
+
+            Flexible(
+              child: _buildAction(
+                key: const ValueKey<String>(
+                  'reader-settings-font-size-increase',
+                ),
+                tooltip: ReaderStrings.increaseFontSize,
+                icon: Icons.add_rounded,
+                onPressed: canIncrease ? onIncrease : null,
+              ),
             ),
           ],
         ),
@@ -98,16 +111,16 @@ class ReaderSettingsFontSizeControl extends StatelessWidget {
     required VoidCallback? onPressed,
   }) {
     return SizedBox(
-      width: 32,
-      height: ReaderSettingsTokens.controlHeight,
+      width: ReaderSettingsTokens.touchTarget,
+      height: ReaderSettingsTokens.touchTarget,
       child: MotionIconButtonSurface(
         child: IconButton(
           key: key,
           tooltip: tooltip,
           onPressed: onPressed,
+          color: palette.secondaryText,
           padding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          iconSize: 18,
+          iconSize: 20,
           icon: Icon(icon),
         ),
       ),

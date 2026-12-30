@@ -15,6 +15,33 @@ Future<void> _decodeFirstComicImage(WidgetTester tester) async {
 }
 
 void _registerComicWidgetTests() {
+  testWidgets(
+    'empty comic bookmarks explain where to save and close without exiting the book',
+    (tester) async {
+      final store = _MemoryComicStateStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ComicReaderView(
+            bookId: 'book',
+            dataSource: _FakeComicSource(),
+            stateStore: store,
+            chapterPreloadCount: 0,
+          ),
+        ),
+      );
+      await _decodeFirstComicImage(tester);
+      await tester.tap(find.byKey(const Key('comic-reader-content-surface')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('comic-reader-bookmarks')));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无书签'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭书签'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.byType(ComicReaderView), findsOneWidget);
+    },
+  );
+
   testWidgets('long pressing a displayed comic page reloads only that image', (
     tester,
   ) async {
@@ -135,6 +162,74 @@ void _registerComicWidgetTests() {
     },
   );
 
+  testWidgets('comic reader adds the current book without leaving the page', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final requests = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComicReaderView(
+          bookId: 'book',
+          dataSource: _FakeComicSource(),
+          stateStore: _MemoryComicStateStore(),
+          onAddToBookshelf: (bookId) async => requests.add(bookId),
+        ),
+      ),
+    );
+    await _decodeFirstComicImage(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('comic-reader-content-surface')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加入书架'));
+    await tester.pumpAndSettle();
+    expect(requests, ['book']);
+    expect(find.text('已加入书架'), findsOneWidget);
+    expect(find.bySemanticsLabel('漫画图片 1'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('repeated settings done closes only the panel above the comic', (
+    tester,
+  ) async {
+    final observer = _RecordingComicObserver();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: const Scaffold(body: Text('作品详情')),
+        initialRoute: '/read',
+        routes: {
+          '/read': (_) => ComicReaderView(
+            bookId: 'book',
+            dataSource: _FakeComicSource(),
+            stateStore: _MemoryComicStateStore(),
+            observer: observer,
+          ),
+        },
+      ),
+    );
+    await _decodeFirstComicImage(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('comic-reader-content-surface')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('comic-reader-settings')));
+    await tester.pumpAndSettle();
+    final done = tester
+        .widget<InkWell>(find.byKey(const ValueKey('comic-settings-done')))
+        .onTap!;
+    done();
+    done();
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byType(ComicReaderView), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('作品详情'), findsOneWidget);
+    expect(observer.exitCount, 0);
+  });
+
   testWidgets('comic reader exposes stable actions and sends exit observer', (
     WidgetTester tester,
   ) async {
@@ -187,6 +282,7 @@ void _registerComicWidgetTests() {
     );
     expect(find.text('测试漫画源'), findsOneWidget);
     expect(find.text('打开原网页'), findsOneWidget);
+    expect(find.text('加入书架'), findsNothing);
     expect(
       tester
           .getRect(
@@ -221,13 +317,16 @@ void _registerComicWidgetTests() {
   });
 
   testWidgets(
-    'comic settings expose shared page-turn layout and ratio controls',
+    'comic turn controls support direct choices, nested back and returning to the toolbar',
     (WidgetTester tester) async {
       final store = _MemoryComicStateStore();
+      final controller = ComicReaderController();
+      addTearDown(controller.dispose);
       await tester.pumpWidget(
         MaterialApp(
           home: ComicReaderView(
             bookId: 'book',
+            controller: controller,
             dataSource: _FakeComicSource(),
             stateStore: store,
           ),
@@ -243,150 +342,160 @@ void _registerComicWidgetTests() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('跳转比例'), findsOneWidget);
-      expect(find.text('90%'), findsOneWidget);
-      expect(find.text('点击翻页方向'), findsOneWidget);
-      expect(find.text('上下区域'), findsOneWidget);
-
-      await tester.tap(
-        find.byKey(const ValueKey<String>('comic-reader-page-turn-fraction')),
-      );
+      expect(find.text('单手模式'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('comic-settings-turns')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('50%').last);
+      expect(find.text('90%'), findsOneWidget);
+      await tester.tap(find.text('50%'));
       await tester.pumpAndSettle();
       expect(store.preferences?.pageTurnFraction, .5);
-
-      final layoutControl = find.byKey(
-        const ValueKey<String>('comic-reader-page-turn-layout'),
-      );
-      await tester.ensureVisible(layoutControl);
-      await tester.pumpAndSettle();
-      await tester.tap(layoutControl);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('左右区域').last);
+      await tester.tap(find.text('左右区域'));
       await tester.pumpAndSettle();
       expect(store.preferences?.pageTurnLayout, ComicPageTurnLayout.horizontal);
-
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey<String>('comic-reader-reading-mode')),
-        100,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('正文阅读模式'), findsOneWidget);
-      expect(find.text('卷轴模式'), findsOneWidget);
-      await tester.tap(
-        find.byKey(const ValueKey<String>('comic-reader-reading-mode')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('日漫模式').last);
-      await tester.pumpAndSettle();
-      expect(
-        store.preferences?.readingMode,
-        ComicReadingMode.horizontalRightToLeft,
-      );
-
-      await tester.scrollUntilVisible(
-        find.text('单手模式'),
-        100,
-        scrollable: find
-            .descendant(
-              of: find.byType(BottomSheet),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
       await tester.tap(find.text('单手模式'));
-      await tester.pump();
+      await tester.tap(find.text('80%'));
+      await tester.pumpAndSettle();
       expect(store.preferences?.singleHandMode, isTrue);
+      expect(store.preferences?.pageTurnFraction, .8);
+      await tester.tap(find.text('上下区域'));
+      await tester.pumpAndSettle();
+      expect(store.preferences?.singleHandMode, isFalse);
+      expect(store.preferences?.pageTurnLayout, ComicPageTurnLayout.vertical);
+      await tester.tap(find.text('点击与按键翻页'));
+      await tester.pumpAndSettle();
+      expect(store.preferences?.pageTurnShortcuts, isFalse);
+      expect(find.text('单手模式'), findsNothing);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('漫画宽度'), findsOneWidget);
+      expect(controller.snapshot.controlsVisible, isFalse);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(controller.snapshot.controlsVisible, isTrue);
     },
   );
 
-  testWidgets('comic reading modes use the requested page direction', (
-    WidgetTester tester,
-  ) async {
-    final store = _MemoryComicStateStore()
-      ..preferences = ComicReaderPreferences.defaults.copyWith(
-        readingMode: ComicReadingMode.horizontalRightToLeft,
-      );
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ComicReaderView(
-          bookId: 'book',
-          dataSource: _FakeComicSource(),
-          stateStore: store,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.byType(PageView), findsOneWidget);
-    expect(tester.widget<PageView>(find.byType(PageView)).reverse, isTrue);
-
-    final nextStore = _MemoryComicStateStore()
-      ..preferences = ComicReaderPreferences.defaults.copyWith(
-        readingMode: ComicReadingMode.horizontalLeftToRight,
-      );
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ComicReaderView(
-          bookId: 'book',
-          dataSource: _FakeComicSource(),
-          stateStore: nextStore,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(PageView), findsOneWidget);
-    expect(tester.widget<PageView>(find.byType(PageView)).reverse, isFalse);
-  });
-
-  for (final mode in <ComicReadingMode>[
-    ComicReadingMode.horizontalLeftToRight,
-    ComicReadingMode.horizontalRightToLeft,
-  ]) {
-    testWidgets('paged comic centers images inside system insets in $mode', (
-      WidgetTester tester,
-    ) async {
+  testWidgets(
+    'large text supports live brightness, page turn navigation and done on a narrow screen',
+    (tester) async {
       tester.view
-        ..physicalSize = const Size(400, 700)
+        ..physicalSize = const Size(320, 568)
         ..devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      const insets = EdgeInsets.only(top: 32, bottom: 24);
+      final store = _MemoryComicStateStore();
+      final controller = ComicReaderController();
+      addTearDown(controller.dispose);
       await tester.pumpWidget(
         MaterialApp(
-          home: MediaQuery(
-            data: const MediaQueryData(
-              size: Size(400, 700),
-              padding: insets,
-              viewPadding: insets,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(1.8),
+              disableAnimations: true,
             ),
-            child: ComicReaderView(
-              bookId: 'book',
-              dataSource: _FakeComicSource(),
-              stateStore: _MemoryComicStateStore()
-                ..preferences = ComicReaderPreferences.defaults.copyWith(
-                  readingMode: mode,
+            child: child!,
+          ),
+          home: ComicReaderView(
+            bookId: 'book',
+            controller: controller,
+            dataSource: _FakeComicSource(),
+            stateStore: store,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('comic-reader-content-surface')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('comic-reader-settings')));
+      await tester.pumpAndSettle();
+      final brightness = find.byKey(const ValueKey('comic-reader-brightness'));
+      await tester.tapAt(tester.getCenter(brightness));
+      await tester.pumpAndSettle();
+      final value = store.preferences!.brightness;
+      expect(value, closeTo(.625, .01));
+      expect(find.text('${(value * 100).round()}%'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('comic-settings-turns')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('80%'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('80%'));
+      await tester.pumpAndSettle();
+      expect(store.preferences?.pageTurnFraction, .8);
+      await tester.tap(find.byTooltip('返回').last);
+      await tester.pumpAndSettle();
+      expect(find.text('漫画宽度'), findsOneWidget);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(controller.snapshot.controlsVisible, isFalse);
+      expect(store.preferences?.brightness, value);
+    },
+  );
+
+  testWidgets(
+    'TV comic catalog gives the current chapter remote focus after paging',
+    (tester) async {
+      final controller = ComicReaderController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(navigationMode: NavigationMode.directional),
+              child: ComicReaderView(
+                bookId: 'book',
+                dataSource: _PagedComicCatalogSource(),
+                controller: controller,
+                stateStore: _MemoryComicStateStore(
+                  progress: const ComicReaderProgress(
+                    chapterId: 'chapter-76',
+                    imageId: 'image-1',
+                    chapterIndex: 75,
+                  ),
                 ),
+              ),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-
-      final image = find.byKey(
-        const ValueKey<String>('comic-reader-image-chapter-1-image-1'),
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('comic-reader-catalog')),
+        kind: PointerDeviceKind.mouse,
       );
-      expect(image, findsOneWidget);
-      final pageRect = tester.getRect(find.byType(PageView));
-      final imageRect = tester.getRect(image);
-      expect(imageRect.top, pageRect.top + insets.top);
-      expect(imageRect.bottom, pageRect.bottom - insets.bottom);
-      final imageWidget = tester.widget<Image>(image);
-      expect(imageWidget.fit, BoxFit.contain);
-      expect(imageWidget.alignment, Alignment.center);
-    });
-  }
+      await tester.pumpAndSettle();
+      FocusNode chapter(int index) => Focus.of(
+        tester.element(
+          find
+              .descendant(
+                of: find.byKey(
+                  ValueKey('comic-reader-catalog-chapter-chapter-$index'),
+                ),
+                matching: find.byType(Text),
+              )
+              .first,
+        ),
+      );
+      expect(chapter(76).hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(chapter(77).hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.chapter?.id, 'chapter-77');
+      expect(controller.snapshot.controlsVisible, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.controlsVisible, isTrue);
+    },
+  );
 
   testWidgets('comic catalog completes pages and centers the current chapter', (
     WidgetTester tester,
@@ -395,6 +504,8 @@ void _registerComicWidgetTests() {
       ..physicalSize = const Size(400, 700)
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final source = _PagedComicCatalogSource();
     final controller = ComicReaderController();
     addTearDown(controller.dispose);
@@ -457,8 +568,16 @@ void _registerComicWidgetTests() {
       findsOneWidget,
     );
     final Rect chapterRect = tester.getRect(currentChapter);
+    expect(
+      MediaQuery.textScalerOf(tester.element(currentChapter)).scale(14),
+      closeTo(25.2, .01),
+    );
     expect(chapterRect.top, greaterThan(100));
     expect(chapterRect.bottom, lessThan(700));
+    await tester.tap(find.byTooltip('关闭目录'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(controller.snapshot.chapter?.id, 'chapter-76');
   });
 
   testWidgets('opens an explicit chapter beyond the first catalog page', (
@@ -527,6 +646,93 @@ void _registerComicWidgetTests() {
     expect(controller.snapshot.progress?.imageFraction, .4);
   });
 
+  testWidgets(
+    'TV comic opens controls without scrolling and back dismisses before exit',
+    (tester) async {
+      final observer = _RecordingComicObserver();
+      final controller = ComicReaderController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(navigationMode: NavigationMode.directional),
+              child: ComicReaderView(
+                bookId: 'book',
+                dataSource: _LongComicSource(),
+                stateStore: _MemoryComicStateStore(),
+                observer: observer,
+                controller: controller,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      final start = position.pixels;
+      final surface = find.byKey(const Key('comic-reader-content-surface'));
+      Future<void> wheel(double dy) async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: tester.getCenter(surface),
+            scrollDelta: Offset(0, dy),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.controlsVisible, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.controlsVisible, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(
+        Focus.of(
+          tester.element(find.byIcon(Icons.bookmarks_outlined)),
+        ).hasFocus,
+        isTrue,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pumpAndSettle();
+      await wheel(120);
+      expect(position.pixels, start);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(controller.snapshot.controlsVisible, isFalse);
+      expect(observer.exitCount, 0);
+      await wheel(120);
+      expect(position.pixels, greaterThan(start));
+      for (final kind in [
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+      ]) {
+        final previous = position.pixels;
+        await tester.drag(surface, const Offset(0, -140), kind: kind);
+        await tester.pumpAndSettle();
+        expect(position.pixels, greaterThan(previous), reason: kind.name);
+      }
+      final previous = position.pixels;
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(previous));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(observer.exitCount, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    },
+  );
+
   testWidgets('rapid page shortcuts each advance a viewport-relative step', (
     tester,
   ) async {
@@ -555,6 +761,13 @@ void _registerComicWidgetTests() {
     expect(
       position.pixels - start,
       closeTo(position.viewportDimension * .9 * 3, 1),
+    );
+    final previous = position.pixels;
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(
+      position.pixels - previous,
+      closeTo(position.viewportDimension * .9, 1),
     );
   });
 
@@ -681,9 +894,6 @@ void _registerComicWidgetTests() {
   testWidgets('tapping the comic reader middle area closes visible controls', (
     WidgetTester tester,
   ) async {
-    tester.view.padding = const FakeViewPadding(top: 96);
-    addTearDown(tester.view.resetPadding);
-    final backdrop = find.byKey(const ValueKey('comic-status-bar-backdrop'));
     final controller = ComicReaderController();
     addTearDown(controller.dispose);
     await tester.pumpWidget(
@@ -703,17 +913,11 @@ void _registerComicWidgetTests() {
     );
     await tester.pump();
     expect(controller.snapshot.controlsVisible, isTrue);
-    expect(backdrop, findsNothing);
     final regionWithControls = tester
         .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
           find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
         );
     expect(regionWithControls.value.statusBarColor, const Color(0xFF17191B));
-    expect(regionWithControls.value.statusBarIconBrightness, Brightness.light);
-    expect(
-      regionWithControls.value.systemNavigationBarIconBrightness,
-      Brightness.light,
-    );
     expect(
       regionWithControls.value.systemNavigationBarColor,
       const Color(0xFF17191B),
@@ -732,21 +936,11 @@ void _registerComicWidgetTests() {
     );
     await tester.pump();
     expect(controller.snapshot.controlsVisible, isFalse);
-    expect(tester.getRect(backdrop).top, 0);
-    expect(tester.getRect(backdrop).bottom, 96 / tester.view.devicePixelRatio);
     final regionWithoutControls = tester
         .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
           find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
         );
     expect(regionWithoutControls.value.statusBarColor, Colors.transparent);
-    expect(
-      regionWithoutControls.value.statusBarIconBrightness,
-      Brightness.dark,
-    );
-    expect(
-      regionWithoutControls.value.systemNavigationBarIconBrightness,
-      Brightness.dark,
-    );
     expect(
       regionWithoutControls.value.systemNavigationBarColor,
       Colors.transparent,

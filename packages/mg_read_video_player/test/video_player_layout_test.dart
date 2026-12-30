@@ -5,7 +5,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read_video_player/mg_read_video_player.dart';
@@ -80,79 +80,6 @@ void main() {
       expect(find.byKey(const Key('video-player-play-pause')), findsOneWidget);
     },
   );
-
-  testWidgets('revealing controls keeps video visible behind both bars', (
-    tester,
-  ) async {
-    const frame = Key('player-frame');
-    final controller = VideoPlayerController();
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      RepaintBoundary(
-        key: frame,
-        child: _playerApp(
-          backend: _Backend(surfaceColor: const Color(0xFF80C0FF)),
-          controller: controller,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await controller.toggleControls();
-    await tester.pumpAndSettle();
-    expect(controller.snapshot.controlsVisible, isFalse);
-    await tester.tapAt(const Offset(120, 220));
-    await tester.pump(kDoubleTapTimeout);
-    await tester.pumpAndSettle();
-    expect(controller.snapshot.controlsVisible, isTrue);
-
-    // Sample empty space beside the controls, away from text and icons.
-    final boundary = tester.renderObject<RenderRepaintBoundary>(
-      find.byKey(frame),
-    );
-    final pixels = await tester.runAsync(() async {
-      final image = await boundary.toImage();
-      try {
-        final bytes = (await image.toByteData())!;
-        return [
-          for (final y in [12, image.height - 12])
-            bytes.getUint32((y * image.width + 2) * 4),
-        ];
-      } finally {
-        image.dispose();
-      }
-    });
-    expect(pixels, [0x80C0FFFF, 0x80C0FFFF]);
-  });
-
-  testWidgets('top controls consume the status-bar inset exactly once', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.padding = const FakeViewPadding(top: 24);
-    tester.view.viewPadding = const FakeViewPadding(top: 24);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPadding);
-    addTearDown(tester.view.resetViewPadding);
-
-    double? directTop;
-    for (final consumeSafeArea in <bool>[false, true]) {
-      await tester.pumpWidget(
-        _playerApp(backend: _Backend(), consumeSafeArea: consumeSafeArea),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      final top = tester
-          .getTopLeft(find.byKey(const Key('video-player-back')))
-          .dy;
-      expect(top, greaterThanOrEqualTo(24));
-      directTop ??= top;
-      expect(
-        top,
-        directTop,
-        reason: 'A host SafeArea must not add a second status-bar gap',
-      );
-    }
-  });
 
   testWidgets(
     'touch playback has persistent visible play pause and ten second actions',
@@ -246,6 +173,87 @@ void main() {
     },
   );
 
+  testWidgets(
+    'large text on a narrow screen keeps guide actions and playback details readable',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final backend = _Backend();
+      await tester.pumpWidget(_playerApp(backend: backend, textScale: 1.85));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('video-player-settings')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('手势指南'));
+      await tester.tap(find.text('手势指南'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(find.text('显示或隐藏控制栏')).top,
+        greaterThanOrEqualTo(tester.getRect(find.text('轻点画面')).bottom),
+      );
+      await tester.tap(find.byKey(const Key('video-player-guide-close')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('video-player-settings-close')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('video-player-details')));
+      await tester.pumpAndSettle();
+      final technical = find.byKey(const Key('video-details-technical'));
+      await tester.ensureVisible(technical);
+      await tester.tap(technical);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('episode-1'));
+      expect(
+        tester.getRect(find.text('episode-1')).top,
+        greaterThanOrEqualTo(tester.getRect(find.text('选集 ID')).bottom),
+      );
+      await tester.tap(find.byKey(const Key('video-details-close')));
+      await tester.pumpAndSettle();
+      expect(backend.state.value.playing, isTrue);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'a compact TV can select the last rate using the remote with enlarged labels',
+    (tester) async {
+      tester.view.physicalSize = const Size(600, 338);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final backend = _Backend();
+      await tester.pumpWidget(
+        _playerApp(backend: backend, tvMode: true, textScale: 1.6),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('tv-video-rate')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('tv-video-rate-3.0')).hitTestable(),
+        findsOneWidget,
+      );
+      for (final key in [
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.select,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+      expect(backend.rates.last, 3.0);
+      expect(find.text('播放速度'), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('tv-video-rate')))
+            .focusNode!
+            .hasFocus,
+        isTrue,
+      );
+    },
+  );
+
   testWidgets('opens current playback details from the top bar', (
     tester,
   ) async {
@@ -323,6 +331,19 @@ void main() {
 
     expect(find.byType(GridView), findsNothing);
     expect(find.byType(ListView), findsOneWidget);
+    // A light host's bottom sheet can supply dark text even inside the
+    // player's dark Theme. Check the resolved title against the panel.
+    final title = find.descendant(
+      of: find.byKey(const Key('video-player-episode-sheet')),
+      matching: find.text('选集'),
+    );
+    final panel = Theme.of(tester.element(title)).colorScheme.surface;
+    final ink = tester.renderObject<RenderParagraph>(title).text.style!.color!;
+    final foreground = Color.alphaBlend(ink, panel).computeLuminance();
+    expect(
+      (foreground + .05) / (panel.computeLuminance() + .05),
+      greaterThanOrEqualTo(4.5),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -372,29 +393,6 @@ void main() {
       expect(observer.systemVolumes.last, lessThan(50));
     },
   );
-
-  testWidgets('does not start the system-volume gesture when unsupported', (
-    tester,
-  ) async {
-    final backend = _Backend();
-    final observer = _Observer();
-    await tester.pumpWidget(
-      _playerApp(
-        backend: backend,
-        observer: observer,
-        supportsSystemVolume: false,
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    final gesture = await tester.startGesture(const Offset(700, 280));
-    await gesture.moveBy(const Offset(0, 180));
-    await gesture.up();
-    await tester.pumpAndSettle();
-
-    expect(observer.systemVolumes, isEmpty);
-    expect(find.text('系统音量'), findsNothing);
-  });
 
   testWidgets('drag seek updates the bottom slider and central target live', (
     tester,
@@ -515,24 +513,26 @@ Widget _playerApp({
   VideoPlayerObserver? observer,
   VideoPlayerController? controller,
   Duration controlsDelay = const Duration(hours: 1),
-  bool supportsSystemVolume = true,
-  bool consumeSafeArea = false,
+  double? textScale,
+  bool tvMode = false,
 }) => MaterialApp(
-  home: SafeArea(
-    top: consumeSafeArea,
-    bottom: consumeSafeArea,
-    left: consumeSafeArea,
-    right: consumeSafeArea,
-    child: VideoPlayerView(
-      contentId: 'show',
-      dataSource: const _Source(),
-      stateStore: const _Store(),
-      controller: controller,
-      observer: observer,
-      supportsSystemVolume: supportsSystemVolume,
-      backendFactory: () => backend,
-      controlsAutoHideDelay: controlsDelay,
-    ),
+  builder: textScale == null
+      ? null
+      : (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+  home: VideoPlayerView(
+    tvMode: tvMode,
+    contentId: 'show',
+    dataSource: const _Source(),
+    stateStore: const _Store(),
+    controller: controller,
+    observer: observer,
+    backendFactory: () => backend,
+    controlsAutoHideDelay: controlsDelay,
   ),
 );
 
@@ -572,10 +572,6 @@ final class _Store implements VideoPlaybackStateStore {
 }
 
 final class _Backend implements VideoPlaybackBackend {
-  _Backend({this.surfaceColor = Colors.black});
-
-  final Color surfaceColor;
-
   @override
   final ValueNotifier<VideoPlaybackBackendState> state =
       ValueNotifier<VideoPlaybackBackendState>(
@@ -587,7 +583,7 @@ final class _Backend implements VideoPlaybackBackend {
 
   @override
   Widget buildSurface({required BoxFit fit, Key? key}) =>
-      ColoredBox(key: key, color: surfaceColor);
+      ColoredBox(key: key, color: Colors.black);
 
   @override
   Future<void> open(

@@ -306,7 +306,7 @@ Widget videoPlayerControl(
         foregroundColor: Colors.white,
         disabledForegroundColor: Colors.white30,
         minimumSize: const Size.square(48),
-        backgroundColor: circular ? const Color(0x52000000) : null,
+        backgroundColor: circular ? const Color(0x78000000) : null,
         padding: const EdgeInsets.all(8),
         shape: circular
             ? const CircleBorder()

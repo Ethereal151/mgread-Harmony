@@ -82,6 +82,36 @@ void main() {
     });
   }
 
+  testWidgets('a short large-type prompt scrolls to the release link and Enter defers installation', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(520, 300));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    bool? install;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(onPressed: () async => install = await showGitHubApkUpdatePrompt(context, release), child: const Text('Show')),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Show'));
+    await tester.pumpAndSettle();
+    final link = find.byKey(const Key('github-apk-update-release-link'));
+    await tester.ensureVisible(link);
+    await tester.pumpAndSettle();
+    expect(link.hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(install, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('shows only release notes and opens this version on GitHub', (tester) async {
     Uri? openedRelease;
 
@@ -184,6 +214,36 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('large text keeps the installer hint reachable in a short landscape window', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(568, 320));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final finishDownload = Completer<void>();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: const Scaffold(),
+      ),
+    );
+    final install = showGitHubApkUpdateInstallProgress(tester.element(find.byType(Scaffold)), (onProgress) {
+      onProgress(const GitHubApkDownloadProgress(receivedBytes: 1048576, totalBytes: 4194304));
+      return finishDownload.future;
+    });
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('正在下载更新').hitTestable(), findsOneWidget);
+    final hint = find.text('校验完成后将在系统安装器中确认安装。');
+    await tester.ensureVisible(hint);
+    await tester.pumpAndSettle();
+    expect(hint.hitTestable(), findsOneWidget);
+    finishDownload.complete();
+    await tester.pumpAndSettle();
+    await install;
+  });
 
   testWidgets('download progress is full-screen, reports progress, and blocks back dismissal', (tester) async {
     final finishDownload = Completer<void>();

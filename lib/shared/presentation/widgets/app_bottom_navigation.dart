@@ -85,12 +85,9 @@ class AppBottomNavigation extends StatelessWidget implements PreferredSizeWidget
             child: DecoratedBox(
               key: const Key('app-bottom-navigation-backdrop'),
               decoration: BoxDecoration(
-                color: tokens.navigationBackdrop,
-                border: Border.all(color: tokens.divider.withValues(alpha: 0.86)),
+                color: tokens.surface.withValues(alpha: 0.86),
+                border: Border.all(color: tokens.divider, width: .65),
                 borderRadius: AppRadii.card,
-                boxShadow: <BoxShadow>[
-                  BoxShadow(color: tokens.shadow.withValues(alpha: 0.22), blurRadius: AppSpacing.comfortable, offset: const Offset(0, 3)),
-                ],
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -173,7 +170,7 @@ class _AppNavigationItem extends StatelessWidget {
         ? _dataFor(destination)
         : _AppNavigationItemData(label: extra!.label, icon: extra!.icon, opticalOffset: Offset.zero);
     final Color foreground = selected ? tokens.accent : theme.colorScheme.onSurface.withValues(alpha: 0.82);
-    final TextStyle labelStyle = (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(fontWeight: FontWeight.w400, height: 1.1);
+    final TextStyle labelStyle = (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(height: 1.1);
 
     return Semantics(
       button: true,
@@ -189,31 +186,45 @@ class _AppNavigationItem extends StatelessWidget {
           hoverColor: Colors.transparent,
           splashColor: Colors.transparent,
           highlightColor: Colors.transparent,
-          focusColor: AppMotion.disablesAnimations(context) ? Colors.transparent : tokens.focusRing.withValues(alpha: 0.16),
+          focusColor: tokens.focusRing.withValues(alpha: 0.16),
           child: TweenAnimationBuilder<Color?>(
             tween: ColorTween(end: foreground),
             duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
             curve: AppMotion.navigationCurve,
-            builder: (context, color, _) => Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Transform.translate(
-                  offset: data.opticalOffset,
-                  child: Icon(iconOverride ?? data.icon, size: AppSpacing.bottomNavigationIconSize, color: color),
+            builder: (context, color, _) {
+              final icon = Transform.translate(
+                offset: data.opticalOffset,
+                child: Icon(iconOverride ?? data.icon, size: AppSpacing.bottomNavigationIconSize, color: color),
+              );
+              final label = ExcludeSemantics(
+                child: Text(
+                  data.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: labelStyle.copyWith(color: color),
                 ),
-                const SizedBox(height: 2),
-                Flexible(
-                  child: ExcludeSemantics(
-                    child: Text(
-                      data.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: labelStyle.copyWith(color: color),
+              );
+              // 常规字号按原图形的视觉中心对齐。放大时先给文字留足一行，只有图标随剩余空间收缩。
+              final fontSize = labelStyle.fontSize ?? AppSpacing.bottomNavigationLabelSize;
+              if (MediaQuery.textScalerOf(context).scale(fontSize) > AppSpacing.bottomNavigationLabelSize) {
+                return Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: FittedBox(fit: BoxFit.scaleDown, child: icon),
                     ),
-                  ),
-                ),
-              ],
-            ),
+                    const SizedBox(height: AppSpacing.unit / 2),
+                    label,
+                  ],
+                );
+              }
+              return Stack(
+                children: [
+                  Align(alignment: const Alignment(0, AppMotion.bottomNavigationIconAlignmentY), child: icon),
+                  Align(alignment: const Alignment(0, AppMotion.bottomNavigationLabelAlignmentY), child: label),
+                ],
+              );
+            },
           ),
         ),
       ),

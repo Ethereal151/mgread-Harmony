@@ -97,8 +97,9 @@ void main() {
     expect(find.byKey(const Key('audio-rate')), findsOneWidget);
     expect(find.byKey(const Key('audio-volume')), findsOneWidget);
     expect(find.byKey(const Key('audio-timer')), findsOneWidget);
-    expect(find.byKey(const Key('audio-settings-summary')), findsOneWidget);
-    expect(find.text('音乐播放设置'), findsOneWidget);
+    expect(find.text('播放设置'), findsWidgets);
+    expect(find.text('100%'), findsOneWidget);
+    expect(find.byKey(const Key('audio-keep-screen-on-switch')), findsNothing);
     expect(find.text('0.5'), findsOneWidget);
     expect(find.text('0.75'), findsOneWidget);
     expect(find.textContaining(r'$'), findsNothing);
@@ -400,20 +401,17 @@ void main() {
       await tester.tap(find.byKey(const Key('audio-track-title')));
       await tester.pumpAndSettle();
 
-      expect(
-        find.byKey(const Key('audio-details-resource-copy')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const Key('audio-details-source-copy')),
-        findsOneWidget,
-      );
+      for (final key in [
+        'audio-details-resource-copy',
+        'audio-details-source-copy',
+        'audio-details-resource-decoded-copy',
+      ]) {
+        final size = tester.getSize(find.byKey(Key(key)));
+        expect(size.width, greaterThanOrEqualTo(44));
+        expect(size.height, greaterThanOrEqualTo(44));
+      }
       expect(
         find.byKey(const Key('audio-details-resource-decoded')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const Key('audio-details-resource-decoded-copy')),
         findsOneWidget,
       );
     },
@@ -568,7 +566,13 @@ void main() {
 
     final settings = find.byKey(const Key('audio-settings'));
     expect(settings, findsOneWidget);
-    expect(tester.getBottomRight(settings).dy, lessThanOrEqualTo(700));
+    final viewport = tester.getRect(
+      find.byKey(const Key('audio-player-scroll')),
+    );
+    expect(
+      tester.getBottomRight(settings).dy,
+      lessThanOrEqualTo(viewport.bottom),
+    );
     expect(find.byType(Scrollbar), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -595,6 +599,32 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('large text leaves the queue status and lock hint visible', (
+    tester,
+  ) async {
+    _setPortraitView(tester);
+    await tester.pumpWidget(
+      _host(
+        backend: _PresentationBackend(),
+        dataSource: const _QueueDataSource(),
+        textScale: 1.6,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final queue = find.byKey(const Key('audio-queue'));
+    await tester.ensureVisible(queue);
+    await tester.tap(queue);
+    await tester.pumpAndSettle();
+    final list = find.byKey(const Key('audio-queue-list'));
+    for (final status in ['已暂停', '需解锁后播放']) {
+      expect(
+        find.descendant(of: list, matching: find.text(status)),
+        findsOneWidget,
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   for (final size in <Size>[
     Size(390, 844),
     Size(320, 568),
@@ -617,6 +647,18 @@ void main() {
       await tester.pump();
       await tester.pump();
       if (size.width == 844 || size.width == 320) {
+        final scroll = tester.getRect(
+          find.byKey(const Key('audio-player-scroll')),
+        );
+        final shortcuts = tester.getRect(
+          find.byKey(const Key('audio-shortcuts')),
+        );
+        expect(shortcuts.bottom, lessThanOrEqualTo(scroll.bottom));
+        expect(shortcuts.height, greaterThanOrEqualTo(44));
+        expect(
+          tester.getSize(find.byKey(const Key('audio-progress-slider'))).height,
+          greaterThanOrEqualTo(44),
+        );
         await expectLater(
           find.byType(AudioPlayerView),
           matchesGoldenFile(
@@ -637,6 +679,56 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets(
+    'audio shortcuts isolate the requested action and reflect cancellation',
+    (tester) async {
+      _setPortraitView(tester);
+      final controller = AudioPlayerController();
+      addTearDown(controller.dispose);
+      final backend = _PresentationBackend();
+      await tester.pumpWidget(
+        _host(backend: backend, controller: controller, textScale: 1),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> tap(String name) async {
+        await tester.tap(find.byKey(Key('audio-$name')));
+        await tester.pumpAndSettle();
+      }
+
+      await tap('quick-timer');
+      expect(find.byKey(const Key('audio-rate')), findsNothing);
+      expect(find.byKey(const Key('audio-volume')), findsNothing);
+      expect(
+        tester.getSize(find.byKey(const Key('audio-settings-sheet'))).height,
+        lessThan(300),
+      );
+      await tap('timer-30');
+      expect(
+        controller.snapshot.sleepTimerDuration,
+        const Duration(minutes: 30),
+      );
+      await controller.setSleepTimer(null);
+      await tester.pumpAndSettle();
+      final off = find.descendant(
+        of: find.byKey(const Key('audio-timer-off')),
+        matching: find.byType(Semantics),
+      );
+      expect(tester.widget<Semantics>(off.first).properties.selected, isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      await tap('quick-rate');
+      expect(find.byKey(const Key('audio-timer')), findsNothing);
+      expect(find.byKey(const Key('audio-volume')), findsNothing);
+      await tap('rate-150');
+      await tap('settings-done');
+      expect(backend.rates.last, 1.5);
+      expect(find.byKey(const Key('audio-settings-sheet')), findsNothing);
+      expect(controller.snapshot.sleepTimerDuration, isNull);
+    },
+  );
 
   testWidgets('timer shortcut reveals timer choices on a compact phone', (
     tester,

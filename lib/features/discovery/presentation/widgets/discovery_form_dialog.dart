@@ -93,7 +93,7 @@ class _DiscoveryFormDialogState extends ConsumerState<DiscoveryFormDialog> {
         if (done.state == PluginDialogState.done) {
           await _completed(done);
         } else if (done.state == PluginDialogState.stay &&
-            ref.exists(sourceAccountProvider) &&
+            ref.container.exists(sourceAccountProvider) &&
             ref.read(sourceAccountProvider.notifier).waitForForm(pluginId, done.message)) {
           return;
         } else {
@@ -132,7 +132,7 @@ class _DiscoveryFormDialogState extends ConsumerState<DiscoveryFormDialog> {
 
   Future<void> _completed(PluginDialogReply done) async {
     final pluginId = widget.pluginId;
-    if (done.accountChanged && ref.exists(sourceAudioPlaybackServiceProvider)) {
+    if (done.accountChanged && ref.container.exists(sourceAudioPlaybackServiceProvider)) {
       final playback = ref.read(sourceAudioPlaybackServiceProvider);
       if (playback.request?.detail.pluginId == pluginId) {
         await ref.read(sourceAudioPlaybackServiceProvider.notifier).stop(sessionId: playback.sessionId);
@@ -156,7 +156,7 @@ class _DiscoveryFormDialogState extends ConsumerState<DiscoveryFormDialog> {
       if (gateway is MgReadSourceContentGateway) gateway.invalidateSourceGroups(pluginId);
       final account = ref.read(sourceAccountProvider);
       if (account?.source.id == pluginId && account?.source.account?.usesForm == true) ref.invalidate(sourceAccountProvider);
-      if (!ref.exists(discoveryPageControllerProvider)) return;
+      if (!ref.container.exists(discoveryPageControllerProvider)) return;
       final controller = ref.read(discoveryPageControllerProvider.notifier);
       if (done.accountChanged) {
         await controller.reloadAfterAccountChange(pluginId);
@@ -174,7 +174,7 @@ class _DiscoveryFormDialogState extends ConsumerState<DiscoveryFormDialog> {
       if (busy) return const Center(child: MotionCircularProgressIndicator(semanticsLabel: '正在打开网页'));
       return builder(_open);
     }
-    if (component.direct && component.toggleValue == null && !widget.inline && ref.exists(sourceAccountProvider)) {
+    if (component.direct && component.toggleValue == null && !widget.inline && ref.container.exists(sourceAccountProvider)) {
       final account = ref.watch(sourceAccountProvider);
       if (account != null && account.source.id == widget.pluginId && account.waiting && account.source.account!.usesForm) {
         return DiscoveryActionRow(
@@ -187,18 +187,18 @@ class _DiscoveryFormDialogState extends ConsumerState<DiscoveryFormDialog> {
     }
     final onTap = busy || AccountActionScope.of(context)?.loading == true ? null : _open;
     if (widget.inline) {
+      final tokens = AppThemeTokens.of(context);
       return Semantics(
         liveRegion: true,
         value: _inlineReply,
         child: TextButton.icon(
           onPressed: onTap,
           style: TextButton.styleFrom(
-            foregroundColor: Colors.white,
-            disabledForegroundColor: Colors.white70,
-            backgroundColor: Colors.white.withValues(alpha: .14),
+            foregroundColor: tokens.accent,
+            disabledForegroundColor: tokens.mutedText,
+            backgroundColor: tokens.surface,
             shape: const StadiumBorder(),
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.comfortable),
-            side: BorderSide(color: Colors.white.withValues(alpha: .24)),
           ),
           icon: Icon(_inlineReply == null ? Icons.refresh_rounded : Icons.check_rounded, size: 16),
           label: Text(busy ? '处理中…' : component.label),
@@ -281,8 +281,8 @@ class DiscoveryActionRow extends StatelessWidget {
                     Container(
                       width: 42,
                       height: 42,
-                      decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: AppRadii.surface),
-                      child: Icon(icon, color: scheme.primary, size: 22),
+                      decoration: BoxDecoration(color: scheme.surfaceContainer, borderRadius: AppRadii.surface),
+                      child: Icon(icon, color: scheme.onSurfaceVariant, size: 22),
                     ),
                     const SizedBox(width: AppSpacing.regular),
                   ],
@@ -290,19 +290,14 @@ class DiscoveryActionRow extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          title,
-                          style: icon == null
-                              ? theme.textTheme.bodyLarge
-                              : theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w500),
-                        ),
+                        Text(title, style: icon == null ? theme.textTheme.bodyLarge : theme.textTheme.titleMedium),
                         if (description != null) ...[
                           const SizedBox(height: AppSpacing.unit),
                           Text(
                             description!,
                             style: theme.textTheme.labelMedium?.copyWith(
                               color: scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w400,
+                              fontWeight: AppTypography.regular,
                               letterSpacing: 0,
                             ),
                           ),
@@ -355,6 +350,8 @@ class _FormSheet extends StatefulWidget {
 class _FormSheetState extends State<_FormSheet> {
   late final _inputs = {for (final field in widget.component.fields) field.id: TextEditingController()};
   late final _focus = {for (final field in widget.component.fields) field.id: FocusNode()};
+  final _feedbackKey = GlobalKey();
+  String? _missingField;
   Timer? _timer;
   int _remaining = 0;
   PluginDialogAction? _busy;
@@ -383,6 +380,16 @@ class _FormSheetState extends State<_FormSheet> {
     });
   }
 
+  // A short viewport can hide the result below the keyboard or the last field.
+  void _revealFeedback() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final feedback = _feedbackKey.currentContext;
+      if (feedback != null && ModalRoute.isCurrentOf(feedback) == true) {
+        Scrollable.ensureVisible(feedback, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      }
+    });
+  }
+
   Future<void> _send(PluginDialogAction action) async {
     if (_busy != null || widget.cancel.isCancelled) return;
     final request = action == PluginDialogAction.request;
@@ -394,8 +401,8 @@ class _FormSheetState extends State<_FormSheet> {
       if (value.isEmpty) {
         _focus[field.id]!.requestFocus();
         setState(() {
-          _message = '请输入${field.label}';
-          _error = true;
+          _missingField = field.id;
+          _message = null;
         });
         return;
       }
@@ -403,6 +410,7 @@ class _FormSheetState extends State<_FormSheet> {
     }
     setState(() {
       _busy = action;
+      _missingField = null;
       _message = null;
     });
     try {
@@ -429,6 +437,8 @@ class _FormSheetState extends State<_FormSheet> {
       if (request && !_error) {
         final code = fields.where((field) => field.kind == PluginDialogFieldKind.code).firstOrNull;
         if (code != null) _focus[code.id]!.requestFocus();
+      } else {
+        _revealFeedback();
       }
     } on Object {
       if (mounted && !widget.cancel.isCancelled) {
@@ -437,6 +447,7 @@ class _FormSheetState extends State<_FormSheet> {
           _error = true;
           _message = '操作未完成，请重试。';
         });
+        _revealFeedback();
       }
     }
   }
@@ -462,7 +473,7 @@ class _FormSheetState extends State<_FormSheet> {
                 padding: const EdgeInsets.only(top: AppSpacing.regular),
                 child: Text(description, style: theme.textTheme.bodyLarge),
               ),
-            for (final field in component.fields) ...[
+            for (final (index, field) in component.fields.indexed) ...[
               const SizedBox(height: 16),
               TextField(
                 key: ValueKey(field.id),
@@ -481,10 +492,16 @@ class _FormSheetState extends State<_FormSheet> {
                   _ => TextInputType.text,
                 },
                 textInputAction: field == component.fields.last ? TextInputAction.done : TextInputAction.next,
+                // The code request button is a Tab stop, but not a text input.
+                onEditingComplete: field == component.fields.last ? null : () => _focus[component.fields[index + 1].id]!.requestFocus(),
                 onSubmitted: field == component.fields.last ? (_) => _send(PluginDialogAction.submit) : null,
+                onChanged: (value) {
+                  if (_missingField == field.id && value.isNotEmpty) setState(() => _missingField = null);
+                },
                 decoration: InputDecoration(
                   labelText: field.label,
                   counterText: '',
+                  error: _missingField == field.id ? Text('请输入${field.label}') : null,
                   border: const OutlineInputBorder(borderRadius: AppRadii.surface),
                 ),
               ),
@@ -500,10 +517,14 @@ class _FormSheetState extends State<_FormSheet> {
             if (_busy != null) const Padding(padding: EdgeInsets.only(top: 14), child: MotionLinearProgressIndicator()),
             if (_message case final message?)
               Padding(
+                key: _feedbackKey,
                 padding: const EdgeInsets.only(top: 12),
                 child: Semantics(
                   liveRegion: true,
-                  child: Text(message, style: TextStyle(color: _error ? theme.colorScheme.error : theme.colorScheme.primary)),
+                  child: Text(
+                    message,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: _error ? theme.colorScheme.error : theme.colorScheme.primary),
+                  ),
                 ),
               ),
           ],

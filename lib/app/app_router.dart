@@ -108,8 +108,8 @@ final appRouterProvider = Provider<GoRouter>((Ref ref) {
             child: AccountDestination(
               sourceId: state.pathParameters['source']!,
               itemId: state.pathParameters['item']!,
-              onTextChapterRequested: callbacks.textChapter,
-              onComicChapterRequested: callbacks.comicChapter,
+              onTextChapterRequested: callbacks.bookChapter,
+              onComicChapterRequested: callbacks.bookChapter,
               onAudioChapterRequested: callbacks.audioChapter,
               onVideoEpisodeRequested: callbacks.videoEpisode,
               onNavigate: (destination) => _goToDestination(context, destination),
@@ -307,8 +307,8 @@ class SearchRoute extends GoRouteData with $SearchRoute {
       onSourceManagementRequested: () {
         const PluginCenterRoute().push(context);
       },
-      onTextChapterRequested: callbacks.textChapter,
-      onComicChapterRequested: callbacks.comicChapter,
+      onTextChapterRequested: callbacks.bookChapter,
+      onComicChapterRequested: callbacks.bookChapter,
       onAudioChapterRequested: callbacks.audioChapter,
       onVideoEpisodeRequested: callbacks.videoEpisode,
     );
@@ -344,8 +344,8 @@ class DiscoveryRoute extends GoRouteData with $DiscoveryRoute {
       onSourceManagementRequested: () {
         const PluginCenterRoute().push(context);
       },
-      onTextChapterRequested: callbacks.textChapter,
-      onComicChapterRequested: callbacks.comicChapter,
+      onTextChapterRequested: callbacks.bookChapter,
+      onComicChapterRequested: callbacks.bookChapter,
       onAudioChapterRequested: callbacks.audioChapter,
       onVideoEpisodeRequested: callbacks.videoEpisode,
     );
@@ -533,6 +533,8 @@ class PluginCenterRoute extends GoRouteData with $PluginCenterRoute {
       onSourcePressed: (String pluginId) {
         PluginSourceDetailRoute(pluginId: pluginId).push(context);
       },
+      onDiagnosticsRequested: () => const DiagnosticsRoute().push<void>(context),
+      onCacheRequested: () => const PluginCacheRoute().push<void>(context),
       onRuntimeStatusRequested: () {
         const PluginRuntimeHealthRoute().push(context);
       },
@@ -553,6 +555,7 @@ class PluginSourceVerificationRoute extends GoRouteData with $PluginSourceVerifi
   Widget build(BuildContext context, GoRouterState state) {
     return SourceVerificationPage(
       pluginId: pluginId,
+      onSourceRequested: (id) => PluginSourceDetailRoute(pluginId: id).push<void>(context),
       onBackRequested: () {
         if (context.canPop()) {
           context.pop();
@@ -571,6 +574,7 @@ class PluginRuntimeHealthRoute extends GoRouteData with $PluginRuntimeHealthRout
   @override
   Widget build(BuildContext context, GoRouterState state) {
     return PluginRuntimeHealthPage(
+      onSourceVerificationRequested: () => const PluginSourceVerificationRoute().push<void>(context),
       onBackRequested: () {
         if (context.canPop()) {
           context.pop();
@@ -592,6 +596,8 @@ class PluginSourceDetailRoute extends GoRouteData with $PluginSourceDetailRoute 
   Widget build(BuildContext context, GoRouterState state) {
     return PluginRuntimeSourceDetailPage(
       pluginId: pluginId,
+      onDiscoverSource: (id) => _openSourcePreview(context, id, search: false),
+      onSearchSource: (id) => _openSourcePreview(context, id, search: true),
       onVerificationRequested: (String pluginId) {
         PluginSourceVerificationRoute(pluginId: pluginId).push(context);
       },
@@ -645,6 +651,8 @@ class DiagnosticsRoute extends GoRouteData with $DiagnosticsRoute {
   @override
   Widget build(BuildContext context, GoRouterState state) {
     return DiagnosticsViewerPage(
+      onSourceVerificationRequested: () => const PluginSourceVerificationRoute().push<void>(context),
+      onRuntimeHealthRequested: () => const PluginRuntimeHealthRoute().push<void>(context),
       onBackRequested: () => _returnToProfile(context),
       onDestinationRequested: (AppNavigationDestination destination) {
         _goToDestination(context, destination);

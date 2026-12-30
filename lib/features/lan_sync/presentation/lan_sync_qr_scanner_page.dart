@@ -16,12 +16,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:mgread_ohos_scanner/mgread_ohos_scanner.dart';
+import 'package:mg_read/platform/platform_capabilities.dart';
 
 import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/features/lan_sync/domain/lan_pairing_payload.dart';
 import 'package:mg_read/features/lan_sync/domain/app_transfer_qr_payload.dart';
 import 'package:mg_read/features/lan_sync/domain/lan_sync_qr_payload.dart';
-import 'package:mg_read/platform/platform_capabilities.dart';
 
 enum LanSyncQrScannerPurpose {
   auto,
@@ -73,29 +73,26 @@ class LanSyncQrScannerPage extends StatefulWidget {
 
 class _LanSyncQrScannerPageState extends State<LanSyncQrScannerPage> with WidgetsBindingObserver {
   PlatformCapabilities get _capabilities => widget.capabilities ?? platformCapabilities;
-
   bool get _usesOhosScanner => _capabilities.isOhos && platformCapabilities.isOhos;
 
-  late final MobileScannerController _controller = MobileScannerController(
+  static MobileScannerController _createController() => MobileScannerController(
     autoStart: false,
     formats: const <BarcodeFormat>[BarcodeFormat.qrCode],
     detectionSpeed: DetectionSpeed.noDuplicates,
   );
+  MobileScannerController _controller = _createController();
   bool _handled = false;
   bool _isClosing = false;
   bool _isStarting = false;
   bool _shouldRun = true;
   bool _cameraUnavailable = false;
+  bool _retrying = false;
   late String _message;
 
   @override
   void initState() {
     super.initState();
     _message = widget.purpose.scanHint;
-    if (!_capabilities.supportsBarcodeScanning) {
-      _cameraUnavailable = true;
-      _message = '当前 OHOS 版本暂不支持相机扫码';
-    }
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_startScanner());
@@ -112,9 +109,6 @@ class _LanSyncQrScannerPageState extends State<LanSyncQrScannerPage> with Widget
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // The OHOS ScanKit call owns a separate system UI.  Flutter receives an
-    // inactive/resumed pair while that UI is open; restarting here would
-    // immediately open a second scanner after the user cancels the first one.
     if (_capabilities.isOhos) return;
     switch (state) {
       case AppLifecycleState.resumed:
@@ -135,14 +129,11 @@ class _LanSyncQrScannerPageState extends State<LanSyncQrScannerPage> with Widget
     _isStarting = true;
     try {
       await _controller.start();
+      // 插件可能在状态里报告权限错误，也可能在相机启动时直接抛出平台异常。
+      if (!_isClosing && _controller.value.error != null) setState(() => _cameraUnavailable = true);
       if (_isClosing || !_shouldRun) await _stopScanner();
     } on Object {
-      if (mounted) {
-        setState(() {
-          _cameraUnavailable = true;
-          _message = '无法使用相机，请检查相机权限后重试';
-        });
-      }
+      if (!_isClosing) setState(() => _cameraUnavailable = true);
     } finally {
       _isStarting = false;
     }
@@ -174,6 +165,21 @@ class _LanSyncQrScannerPageState extends State<LanSyncQrScannerPage> with Widget
     }
   }
 
+  Future<void> _retry() async {
+    if (_retrying || _isClosing || !_cameraUnavailable) return;
+    setState(() => _retrying = true);
+    // 失败的控制器可能仍处于初始化中，释放旧监听后再挂载新的取景器。
+    await _disposeControllerSafely();
+    if (_isClosing) return;
+    setState(() {
+      _controller = _createController();
+      _retrying = false;
+      _cameraUnavailable = false;
+      _message = widget.purpose.scanHint;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_startScanner()));
+  }
+
   Future<void> _stopScanner() async {
     if (_capabilities.isOhos) return;
     try {
@@ -184,7 +190,7 @@ class _LanSyncQrScannerPageState extends State<LanSyncQrScannerPage> with Widget
   }
 
   void _onDetect(BarcodeCapture capture) {
-    if (_handled) return;
+    if (_handled || _cameraUnavailable || _isClosing) return;
     for (final barcode in capture.barcodes) {
       final payload = barcode.rawValue;
       if (payload == null) continue;
@@ -216,7 +222,6 @@ class _LanSyncQrScannerPageState extends State<LanSyncQrScannerPage> with Widget
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     return MotionScaffold(
       appBar: MotionAppBarSurface(
         child: AppBar(
@@ -238,59 +243,117 @@ class _LanSyncQrScannerPageState extends State<LanSyncQrScannerPage> with Widget
           LanSyncQrScannerPurpose.appTransfer => 'App 传输二维码扫描器',
           LanSyncQrScannerPurpose.sync => '局域网同步二维码扫描器',
         },
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            if (_capabilities.isOhos)
-              ColoredBox(
-                color: colorScheme.surface,
-                child: Center(child: Text(_usesOhosScanner ? '正在打开 OHOS 系统扫码界面' : 'OHOS 原生扫码桥仅在 OHOS 宿主中运行', textAlign: TextAlign.center)),
-              )
-            else if (_cameraUnavailable)
-              ColoredBox(
-                color: colorScheme.surface,
-                child: Center(
-                  child: Text(_capabilities.supportsBarcodeScanning ? '无法使用相机，请检查相机权限' : '相机扫码能力暂未接入 OHOS', textAlign: TextAlign.center),
+        child: _capabilities.isOhos
+            ? Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _usesOhosScanner ? (_message == widget.purpose.scanHint ? '正在打开 OHOS 系统扫码界面' : _message) : 'OHOS 原生扫码桥仅在 OHOS 宿主中运行',
+                    ),
+                    if (_usesOhosScanner) TextButton(onPressed: () => unawaited(_startScanner()), child: const Text('重新扫码')),
+                  ],
                 ),
               )
-            else
-              MobileScanner(
+            : _cameraUnavailable
+            ? _CameraUnavailable(onRetry: _retrying ? null : _retry)
+            : MobileScanner(
                 key: const Key('lan-sync-qr-scanner'),
                 controller: _controller,
                 onDetect: _onDetect,
-                errorBuilder: (context, error) => ColoredBox(
-                  color: colorScheme.surface,
-                  child: const Center(child: Text('无法使用相机，请检查相机权限')),
-                ),
+                overlayBuilder: (context, constraints) => _ScanGuide(message: _message, size: constraints.biggest),
               ),
-            Center(
-              child: IgnorePointer(
-                child: Container(
-                  width: 248,
-                  height: 248,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: colorScheme.primary, width: 3),
-                    borderRadius: AppRadii.control,
-                  ),
-                ),
+      ),
+    );
+  }
+}
+
+class _CameraUnavailable extends StatelessWidget {
+  const _CameraUnavailable({required this.onRetry});
+
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(AppSpacing.comfortable),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.no_photography_outlined, color: theme.colorScheme.onSurfaceVariant, size: 36),
+              const SizedBox(height: AppSpacing.regular),
+              Text('相机暂不可用', style: theme.textTheme.titleMedium),
+              const SizedBox(height: AppSpacing.compact),
+              Text(
+                '请检查相机权限，或关闭正在使用相机的应用。',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
               ),
-            ),
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: SafeArea(
-                minimum: const EdgeInsets.all(AppSpacing.regular),
-                child: MotionCard(
-                  color: colorScheme.surface,
-                  child: Padding(
-                    padding: const EdgeInsets.all(AppSpacing.regular),
-                    child: Text(_message, textAlign: TextAlign.center),
-                  ),
-                ),
-              ),
-            ),
-          ],
+              const SizedBox(height: AppSpacing.comfortable),
+              FilledButton.tonal(onPressed: onRetry, child: const Text('重新打开相机')),
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+class _ScanGuide extends StatelessWidget {
+  const _ScanGuide({required this.message, required this.size});
+
+  final String message;
+  final Size size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.fromSize(
+    size: size,
+    child: SafeArea(
+      minimum: const EdgeInsets.all(AppSpacing.regular),
+      child: Column(
+        children: [
+          Expanded(
+            child: IgnorePointer(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 248, maxHeight: 248),
+                  child: AspectRatio(
+                    aspectRatio: 1,
+                    child: DecoratedBox(
+                      key: const Key('lan-sync-scan-frame'),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+                        borderRadius: AppRadii.control,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.compact),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: size.height * .4),
+            child: Semantics(
+              liveRegion: true,
+              child: DecoratedBox(
+                decoration: const BoxDecoration(color: Color(0xA6000000), borderRadius: AppRadii.control),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.regular, vertical: AppSpacing.compact),
+                  child: Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }

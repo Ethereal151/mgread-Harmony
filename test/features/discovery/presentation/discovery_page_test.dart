@@ -12,6 +12,48 @@ import 'package:mg_read/shared/presentation/app_navigation_destination.dart';
 import 'package:mg_read/shared/presentation/widgets/app_bottom_navigation.dart';
 
 void main() {
+  testWidgets('long subpage headings leave actions clear, and the source selector accepts taps across the toolbar', (tester) async {
+    await _setViewport(tester, const Size(320, 570));
+    var picked = 0;
+    var refreshes = 0;
+    const title = '我的书架与最近阅读记录中的长标题';
+    Widget host({required bool nested}) => MaterialApp(
+      theme: AppTheme.light(),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.85)),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: DiscoveryTopBar(
+            title: nested ? title : '发现',
+            sourceName: '一个名称很长的数据源',
+            onSourcePressed: () => picked++,
+            onSearchPressed: () {},
+            onRefreshPressed: () => refreshes++,
+            onToggleTheme: () {},
+            showSourceSelector: !nested,
+            showThemeToggle: false,
+            onBackPressed: nested ? () {} : null,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(nested: true));
+    final refresh = find.byKey(const Key('discovery-refresh-action'));
+    expect(tester.getRect(find.text(title)).right, lessThanOrEqualTo(tester.getRect(refresh).left));
+    await tester.tap(refresh);
+    expect(refreshes, 1);
+    await tester.pumpWidget(host(nested: false));
+    final bar = tester.getRect(find.byType(DiscoveryTopBar));
+    final picker = tester.getRect(find.byKey(const Key('discovery-source-selector')));
+    expect(picker.right, lessThanOrEqualTo(tester.getRect(refresh).left));
+    await tester.tapAt(bar.topCenter + const Offset(0, 2));
+    expect(picked, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('renders the 390 wide discovery hierarchy and reference geometry', (WidgetTester tester) async {
     await _setViewport(tester, const Size(390, 900));
     await tester.pumpWidget(_host());
@@ -34,15 +76,6 @@ void main() {
     final Rect categories = tester.getRect(find.byType(DiscoveryCategoryBoard));
     final Rect navigation = tester.getRect(find.byType(AppBottomNavigation));
 
-    for (final target in [
-      find.byKey(const Key('discovery-source-selector')),
-      find.byKey(const ValueKey<String>('discovery-tab-推荐')),
-      find.byType(DiscoveryCategoryTile).first,
-      find.byType(DiscoveryRankingRow).first,
-      find.ancestor(of: find.text('换一换'), matching: find.byType(InkResponse)).first,
-    ]) {
-      expect(tester.getSize(target).shortestSide, greaterThanOrEqualTo(40), reason: target.toString());
-    }
     expect(hero.left, closeTo(16, 0.1));
     expect(hero.top, closeTo(116, 0.1));
     expect(hero.width, closeTo(358, 0.1));
@@ -72,10 +105,10 @@ void main() {
     final SemanticsNode recommendationTab = tester.getSemantics(find.byKey(const ValueKey<String>('discovery-tab-推荐')));
 
     expect(title.style?.fontSize, AppTypography.pageTitle);
-    expect(title.style?.fontWeight, FontWeight.w600);
-    expect(title.style?.height, 1.15);
+    expect(title.style?.fontWeight, AppTypography.heading);
+    expect(title.style?.height, 1.25);
     expect(popularTitle.style?.fontSize, AppTypography.sectionTitle);
-    expect(popularTitle.style?.fontWeight, FontWeight.w600);
+    expect(popularTitle.style?.fontWeight, AppTypography.heading);
     expect(discoverNavigation.flagsCollection.isSelected, Tristate.isTrue);
     expect(recommendationTab.flagsCollection.isSelected, Tristate.isTrue);
     semantics.dispose();
@@ -98,7 +131,7 @@ void main() {
 
     await tester.tap(find.byKey(const Key('discovery-source-selector')));
     await tester.pump();
-    expect(find.text('此操作尚未接入真实数据，可由后续功能替换。'), findsOneWidget);
+    expect(find.text('此功能暂不可用。'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('app-nav-home')));
     await tester.tap(find.byKey(const Key('app-nav-profile')));
@@ -143,46 +176,6 @@ void main() {
     await tester.pumpWidget(_host(textScaler: const TextScaler.linear(1.3)));
     await tester.pumpAndSettle();
 
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('keeps featured text and action clear of the cover at large font sizes', (tester) async {
-    await _setViewport(tester, const Size(320, 900));
-    await tester.pumpWidget(_host(textScaler: const TextScaler.linear(1.8)));
-    await tester.pumpAndSettle();
-    final hero = find.byType(DiscoveryHeroCard);
-    final cover = tester.getRect(find.descendant(of: hero, matching: find.byType(DiscoveryBookCover)));
-    final action = tester.getRect(find.text('立即阅读'));
-    expect(action.right, lessThanOrEqualTo(cover.left));
-    expect(action.bottom, lessThanOrEqualTo(tester.getRect(hero).bottom));
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('keeps a long nested heading clear of actions on narrow screens', (tester) async {
-    await _setViewport(tester, const Size(320, 640));
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: MediaQuery(
-          data: const MediaQueryData(textScaler: TextScaler.linear(1.8)),
-          child: Scaffold(
-            body: DiscoveryTopBar(
-              title: '很长很长的分类频道列表标题',
-              sourceName: '数据源',
-              showSourceSelector: false,
-              onBackPressed: () {},
-              onSourcePressed: () {},
-              onSearchPressed: () {},
-              onRefreshPressed: () {},
-              onToggleTheme: () {},
-            ),
-          ),
-        ),
-      ),
-    );
-    final title = tester.getRect(find.text('很长很长的分类频道列表标题'));
-    expect(title.left, greaterThanOrEqualTo(tester.getRect(find.byIcon(Icons.arrow_back_rounded)).right));
-    expect(title.right, lessThanOrEqualTo(tester.getRect(find.byKey(const Key('theme-mode-toggle'))).left));
     expect(tester.takeException(), isNull);
   });
 

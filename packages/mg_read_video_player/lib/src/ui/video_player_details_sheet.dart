@@ -65,7 +65,7 @@ final class _VideoDetailsSheet extends StatelessWidget {
       closeKey: const Key('video-details-close'),
       child: SingleChildScrollView(
         key: const Key('video-details-sheet'),
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -84,11 +84,11 @@ final class _VideoDetailsSheet extends StatelessWidget {
                         style: const TextStyle(
                           color: videoPlayerForeground,
                           fontSize: 14,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: videoPlayerMedium,
                           height: 1.4,
                         ),
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 4),
                       Text(
                         _episodeLabel(snapshot),
                         key: const Key('video-details-episode'),
@@ -96,7 +96,7 @@ final class _VideoDetailsSheet extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: videoPlayerSecondary,
-                          fontSize: 11,
+                          fontSize: 12,
                           height: 1.4,
                         ),
                       ),
@@ -111,7 +111,7 @@ final class _VideoDetailsSheet extends StatelessWidget {
                     key: const Key('video-details-status'),
                     style: const TextStyle(
                       color: videoPlayerSecondary,
-                      fontSize: 10,
+                      fontSize: 12,
                       height: 1.4,
                     ),
                   ),
@@ -129,7 +129,7 @@ final class _VideoDetailsSheet extends StatelessWidget {
               copyKey: const Key('video-details-url-copy'),
               copyLabel: '复制播放 URL',
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             _DetailValueRow(
               key: const Key('video-details-headers-row'),
               icon: Icons.http_rounded,
@@ -175,7 +175,11 @@ final class _VideoDetailsSheet extends StatelessWidget {
                 collapsedIconColor: videoPlayerSecondary,
                 title: const Text(
                   '技术信息',
-                  style: TextStyle(color: videoPlayerSecondary, fontSize: 11),
+                  style: TextStyle(
+                    color: videoPlayerSecondary,
+                    fontSize: 12,
+                    fontWeight: videoPlayerRegular,
+                  ),
                 ),
                 children: [
                   _MetadataRow(label: '内容 ID', value: snapshot.contentId),
@@ -212,13 +216,13 @@ class _SectionLabel extends StatelessWidget {
   final String label;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 6),
+    padding: const EdgeInsets.only(bottom: 8),
     child: Text(
       label,
       style: const TextStyle(
-        color: videoPlayerSecondary,
-        fontSize: 10,
-        fontWeight: FontWeight.w500,
+        color: videoPlayerForeground,
+        fontSize: 13,
+        fontWeight: videoPlayerRegular,
       ),
     ),
   );
@@ -259,7 +263,7 @@ final class _DetailValueRow extends StatelessWidget {
                 label,
                 style: const TextStyle(
                   color: videoPlayerSecondary,
-                  fontSize: 10,
+                  fontSize: 12,
                   height: 1.5,
                 ),
               ),
@@ -271,7 +275,7 @@ final class _DetailValueRow extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: videoPlayerForeground,
-                  fontSize: 11,
+                  fontSize: 12,
                   height: 1.5,
                 ),
               ),
@@ -294,7 +298,7 @@ final class _DetailValueRow extends StatelessWidget {
             onPressed: value.startsWith('尚未')
                 ? null
                 : () => _copyValue(context, value, '$label已复制'),
-            icon: const Icon(Icons.copy_outlined, size: 14),
+            icon: const Icon(Icons.copy_outlined, size: 16),
           ),
         ),
       ],
@@ -307,36 +311,27 @@ final class _MetadataRow extends StatelessWidget {
   final String label, value;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 76,
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: videoPlayerSecondary,
-              fontSize: 11,
-              height: 1.4,
-            ),
-          ),
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: VideoPlayerInfoRow(
+      fontSize: 12,
+      labelEm: 6.5,
+      label: Text(
+        label,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: videoPlayerSecondary,
+          height: 1.4,
         ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            value,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: videoPlayerForeground,
-              fontSize: 11,
-              height: 1.4,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          ),
+      ),
+      value: Text(
+        value,
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: videoPlayerForeground,
+          height: 1.4,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
-      ],
+      ),
     ),
   );
 }
@@ -346,7 +341,7 @@ final class _DetailsDivider extends StatelessWidget {
   @override
   Widget build(BuildContext context) => const Padding(
     padding: EdgeInsets.symmetric(vertical: 10),
-    child: Divider(height: 1, color: Color(0x14FFFFFF)),
+    child: Divider(height: 1),
   );
 }
 

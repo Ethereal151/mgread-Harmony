@@ -254,7 +254,11 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                   return Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (!hasFailure && placeholder != null) Align(alignment: const Alignment(0, -.08), child: placeholder),
+                      if (!hasFailure && placeholder != null)
+                        Align(
+                          alignment: const Alignment(0, -.08),
+                          child: SizedBox(width: coverWidth, height: coverHeight, child: placeholder),
+                        ),
                       Padding(
                         padding: hasFailure ? const EdgeInsets.only(top: 48) : EdgeInsets.zero,
                         child: Align(

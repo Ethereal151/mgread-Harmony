@@ -67,7 +67,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
                   ),
                   children: <Widget>[
                     const _ScopeNotice(),
-                    const SizedBox(height: AppSpacing.regular),
+                    const SizedBox(height: AppSpacing.compactPagePadding),
                     if (_feedback != null) ...<Widget>[
                       _FeedbackCard(message: _feedback!, isError: _feedbackIsError),
                       const SizedBox(height: AppSpacing.regular),
@@ -76,23 +76,30 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
                       const MotionLinearProgressIndicator(key: Key('import-export-progress')),
                       const SizedBox(height: AppSpacing.regular),
                     ],
-                    if (_exportPlan == null && _importPlan == null) ...<Widget>[
-                      _ActionCard(
-                        key: const Key('prepare-export'),
-                        icon: Icons.upload_file_rounded,
-                        title: '导出到文件',
-                        description: '预览本机项目，然后选择要写入备份的数据源、书架进度和本地 TXT / EPUB 原文件。',
-                        onTap: _busy ? null : _prepareExport,
+                    if (_exportPlan == null && _importPlan == null)
+                      MotionCard(
+                        clipBehavior: Clip.antiAlias,
+                        semanticContainer: false,
+                        child: Column(
+                          children: <Widget>[
+                            _ActionRow(
+                              key: const Key('prepare-export'),
+                              icon: Icons.upload_file_outlined,
+                              title: '导出到文件',
+                              description: '预览本机项目，然后选择要写入备份的数据源、书架进度和本地 TXT / EPUB 原文件。',
+                              onTap: _busy ? null : _prepareExport,
+                            ),
+                            const Divider(height: 1, indent: AppSpacing.comfortable, endIndent: AppSpacing.comfortable),
+                            _ActionRow(
+                              key: const Key('pick-import'),
+                              icon: Icons.file_download_outlined,
+                              title: '从文件导入',
+                              description: '先检查文件内容和本机版本，再选择实际导入的项目。',
+                              onTap: _busy ? null : _pickImport,
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: AppSpacing.regular),
-                      _ActionCard(
-                        key: const Key('pick-import'),
-                        icon: Icons.download_rounded,
-                        title: '从文件导入',
-                        description: '先检查文件内容和本机版本，再选择实际导入的项目。',
-                        onTap: _busy ? null : _pickImport,
-                      ),
-                    ],
                     if (_exportPlan case final plan?) _buildExportSelection(plan),
                     if (_importPlan case final plan?) _buildImportSelection(plan),
                   ],
@@ -106,6 +113,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
   }
 
   Widget _buildExportSelection(ImportExportExportPlan plan) {
+    final secondary = Theme.of(context).listTileTheme.subtitleTextStyle;
     return _SelectionPanel(
       title: '选择导出项目',
       description: '未勾选的项目不会写入文件。不可打包的数据源不会导出。',
@@ -120,6 +128,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
               plugin.transferable
                   ? '${plugin.version} · ${_artifactLabel(plugin.artifactFormat)} · ${formatTransferBytes(plugin.bytes)}'
                   : '当前数据源无法生成可导出的 artifact',
+              style: secondary,
             ),
           ),
       ],
@@ -130,7 +139,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
             value: _selectedShelfItemIds.contains(item.identity),
             onChanged: _busy ? null : (value) => _toggleShelf(item.identity, value),
             title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(item.progress == null ? '书架项目' : '书架项目 · 包含阅读进度'),
+            subtitle: Text(item.progress == null ? '书架项目' : '书架项目 · 包含阅读进度', style: secondary),
           ),
       ],
       localDocumentRows: <Widget>[
@@ -140,7 +149,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
             value: _selectedLocalDocumentIds.contains(document.documentId),
             onChanged: _busy ? null : (value) => _toggleLocalDocument(document.documentId, value),
             title: Text(document.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(_localDocumentSubtitle(document)),
+            subtitle: Text(_localDocumentSubtitle(document), style: secondary),
           ),
         ],
       ],
@@ -166,6 +175,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
   }
 
   Widget _buildImportSelection(ImportExportImportPlan plan) {
+    final secondary = Theme.of(context).listTileTheme.subtitleTextStyle;
     return _SelectionPanel(
       title: '选择导入项目',
       description: '相同或更高版本的数据源会保留本机版本；书架冲突默认智能合并。',
@@ -176,7 +186,7 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
             value: _selectedPluginIds.contains(plugin.id),
             onChanged: !_canImportPlugin(plan, plugin.id) || _busy ? null : (value) => _togglePlugin(plugin.id, value),
             title: Text(plugin.displayName ?? plugin.id),
-            subtitle: Text('${plugin.version} · ${_pluginPlanLabel(plan.preview.pluginPlans[plugin.id])}'),
+            subtitle: Text('${plugin.version} · ${_pluginPlanLabel(plan.preview.pluginPlans[plugin.id])}', style: secondary),
           ),
       ],
       shelfRows: <Widget>[
@@ -186,23 +196,20 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
             value: _selectedShelfItemIds.contains(item.identity),
             onChanged: _busy ? null : (value) => _toggleShelf(item.identity, value),
             title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(item.progress == null ? '书架项目' : '书架项目 · 包含阅读进度'),
+            subtitle: Text(item.progress == null ? '书架项目' : '书架项目 · 包含阅读进度', style: secondary),
           ),
           if (_selectedShelfItemIds.contains(item.identity))
             if (_conflictFor(plan, item.identity) case final conflict?)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(AppSpacing.section, 0, AppSpacing.section, AppSpacing.compact),
-                child: MotionDropdownButtonFormField<LanSyncConflictChoice>(
-                  key: Key('import-conflict-${item.identity}'),
-                  initialValue: _conflictChoices[item.identity] ?? LanSyncConflictChoice.smartMerge,
-                  decoration: const InputDecoration(labelText: '书架冲突处理'),
-                  items: const <DropdownMenuItem<LanSyncConflictChoice>>[
-                    DropdownMenuItem(value: LanSyncConflictChoice.smartMerge, child: Text('智能合并')),
-                    DropdownMenuItem(value: LanSyncConflictChoice.useSender, child: Text('采用备份')),
-                    DropdownMenuItem(value: LanSyncConflictChoice.keepLocal, child: Text('保留本机')),
-                  ],
-                  onChanged: _busy ? null : (value) => _setConflictChoice(conflict.identity, value),
-                ),
+              _ConflictMenu(
+                key: Key('import-conflict-${item.identity}'),
+                label: '书架冲突处理',
+                value: _conflictChoices[item.identity] ?? LanSyncConflictChoice.smartMerge,
+                choices: const {
+                  LanSyncConflictChoice.smartMerge: '智能合并',
+                  LanSyncConflictChoice.useSender: '采用备份',
+                  LanSyncConflictChoice.keepLocal: '保留本机',
+                },
+                onChanged: _busy ? null : (value) => _setConflictChoice(conflict.identity, value),
               ),
         ],
       ],
@@ -213,23 +220,17 @@ class _ImportExportPageState extends ConsumerState<ImportExportPage> {
             value: _selectedLocalDocumentIds.contains(document.documentId),
             onChanged: _busy ? null : (value) => _toggleLocalDocument(document.documentId, value),
             title: Text(document.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(_localDocumentSubtitle(document)),
+            subtitle: Text(_localDocumentSubtitle(document), style: secondary),
           ),
           if (_selectedLocalDocumentIds.contains(document.documentId))
             if (_localConflictFor(plan, document.documentId) case final conflict?)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(AppSpacing.section, 0, AppSpacing.section, AppSpacing.compact),
-                child: MotionDropdownButtonFormField<LanSyncConflictChoice>(
-                  key: Key('import-local-document-conflict-${document.documentId}'),
-                  initialValue: _conflictChoices[document.documentId] ?? LanSyncConflictChoice.keepLocal,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: '本地书籍版本冲突', helperText: '同时保留所选版本的阅读进度和书签', helperMaxLines: 2),
-                  items: const <DropdownMenuItem<LanSyncConflictChoice>>[
-                    DropdownMenuItem(value: LanSyncConflictChoice.keepLocal, child: Text('保留本机版本')),
-                    DropdownMenuItem(value: LanSyncConflictChoice.useSender, child: Text('采用备份版本')),
-                  ],
-                  onChanged: _busy ? null : (value) => _setConflictChoice(conflict.documentId, value),
-                ),
+              _ConflictMenu(
+                key: Key('import-local-document-conflict-${document.documentId}'),
+                label: '本地书籍版本冲突',
+                description: '同时保留所选版本的阅读进度和书签',
+                value: _conflictChoices[document.documentId] ?? LanSyncConflictChoice.keepLocal,
+                choices: const {LanSyncConflictChoice.keepLocal: '保留本机版本', LanSyncConflictChoice.useSender: '采用备份版本'},
+                onChanged: _busy ? null : (value) => _setConflictChoice(conflict.documentId, value),
               ),
         ],
       ],
@@ -404,63 +405,31 @@ class _ScopeNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return DecoratedBox(
+    final theme = Theme.of(context);
+    final secondary = theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return Column(
       key: const Key('import-export-overview'),
-      decoration: BoxDecoration(
-        color: tokens.featureSurface,
-        borderRadius: AppRadii.detailCard,
-        border: Border.all(color: tokens.accent.withValues(alpha: 0.14)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.comfortable),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                SizedBox.square(
-                  dimension: 48,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(color: tokens.accent, borderRadius: AppRadii.detailControl),
-                    child: Icon(Icons.inventory_2_outlined, color: theme.colorScheme.onPrimary, size: 24),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.regular),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text('本地备份', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: AppSpacing.unit),
-                      Text('选择数据源、书架与阅读进度', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-                    ],
-                  ),
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(color: tokens.surface, borderRadius: AppRadii.pill),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: AppSpacing.regular, vertical: AppSpacing.compact),
-                    child: Text(
-                      '本地文件',
-                      style: theme.textTheme.bodySmall?.copyWith(color: tokens.accent, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.regular),
-            Text('Windows 实时开发数据源会先打包，只导出 artifact，不导出源码。', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
+            Expanded(child: Text('本地备份', style: theme.textTheme.titleLarge)),
+            Icon(Icons.folder_outlined, size: 17, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(width: AppSpacing.unit),
+            Text('本地文件', style: secondary),
           ],
         ),
-      ),
+        const SizedBox(height: AppSpacing.compact),
+        Text('选择数据源、书架与阅读进度', style: theme.textTheme.bodyLarge),
+        const SizedBox(height: AppSpacing.unit),
+        Text('Windows 实时开发数据源会先打包，只导出 artifact，不导出源码。', style: secondary),
+      ],
     );
   }
 }
 
-class _ActionCard extends StatelessWidget {
-  const _ActionCard({required this.icon, required this.title, required this.description, required this.onTap, super.key});
+class _ActionRow extends StatelessWidget {
+  const _ActionRow({required this.icon, required this.title, required this.description, required this.onTap, super.key});
   final IconData icon;
   final String title;
   final String description;
@@ -468,49 +437,19 @@ class _ActionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.surface,
-        borderRadius: AppRadii.detailCard,
-        border: Border.all(color: tokens.divider),
-        boxShadow: <BoxShadow>[BoxShadow(color: tokens.shadow.withValues(alpha: 0.07), blurRadius: 14, offset: const Offset(0, 4))],
+    final theme = Theme.of(context);
+    return MotionListTile(
+      enabled: onTap != null,
+      onTap: onTap,
+      leading: Icon(icon, color: onTap == null ? null : theme.colorScheme.primary),
+      horizontalTitleGap: AppSpacing.regular,
+      minVerticalPadding: AppSpacing.regular,
+      title: Text(title, style: theme.textTheme.titleMedium?.copyWith(color: onTap == null ? theme.disabledColor : null)),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: AppSpacing.unit),
+        child: Text(description, style: theme.listTileTheme.subtitleTextStyle),
       ),
-      child: MotionMaterial(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: AppRadii.detailCard,
-          child: Padding(
-            padding: const EdgeInsets.all(AppSpacing.comfortable),
-            child: Row(
-              children: <Widget>[
-                SizedBox.square(
-                  dimension: 44,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(color: tokens.accentSoft, borderRadius: AppRadii.detailControl),
-                    child: Icon(icon, size: 23, color: tokens.accent),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.regular),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(title, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: AppSpacing.unit),
-                      Text(description, style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.compact),
-                Icon(Icons.chevron_right_rounded, color: tokens.mutedText),
-              ],
-            ),
-          ),
-        ),
-      ),
+      trailing: const Icon(Icons.chevron_right_rounded, size: 20),
     );
   }
 }
@@ -555,7 +494,7 @@ class _SelectionPanel extends StatelessWidget {
     children: <Widget>[
       Text(title, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: AppSpacing.unit),
-      Text(description),
+      Text(description, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
       const SizedBox(height: AppSpacing.regular),
       _GroupCard(
         title: '数据源插件',
@@ -589,6 +528,87 @@ class _SelectionPanel extends StatelessWidget {
   );
 }
 
+/// 不用固定高度的下拉输入框承载长提示。菜单只修改此行的选择，提交仍由页面统一处理。
+class _ConflictMenu extends StatelessWidget {
+  const _ConflictMenu({
+    required super.key,
+    required this.label,
+    required this.value,
+    required this.choices,
+    required this.onChanged,
+    this.description,
+  });
+
+  final String label;
+  final String? description;
+  final LanSyncConflictChoice value;
+  final Map<LanSyncConflictChoice, String> choices;
+  final ValueChanged<LanSyncConflictChoice>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpacing.comfortable, 0, AppSpacing.comfortable, AppSpacing.regular),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MotionPopupMenuSurface(
+            child: PopupMenuButton<LanSyncConflictChoice>(
+              tooltip: label,
+              enabled: onChanged != null,
+              onSelected: onChanged,
+              popUpAnimationStyle: motionDisabled(context) ? AnimationStyle.noAnimation : null,
+              itemBuilder: (context) => [
+                for (final entry in choices.entries)
+                  PopupMenuItem(
+                    value: entry.key,
+                    child: Semantics(
+                      selected: entry.key == value,
+                      child: Row(
+                        children: [
+                          Expanded(child: Text(entry.value)),
+                          if (entry.key == value) Icon(Icons.check_rounded, size: 20, color: colors.primary),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+              child: Ink(
+                decoration: BoxDecoration(color: colors.surfaceContainer, borderRadius: AppRadii.control),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.regular, vertical: AppSpacing.compact),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(label, style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
+                          const SizedBox(height: AppSpacing.unit),
+                          Text(
+                            choices[value]!,
+                            style: theme.textTheme.labelLarge?.copyWith(color: onChanged == null ? theme.disabledColor : colors.onSurface),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.expand_more_rounded, color: onChanged == null ? theme.disabledColor : colors.onSurfaceVariant),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (description != null) ...[
+            const SizedBox(height: AppSpacing.unit),
+            Text(description!, style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _GroupCard extends StatelessWidget {
   const _GroupCard({
     required this.title,
@@ -610,16 +630,35 @@ class _GroupCard extends StatelessWidget {
     clipBehavior: Clip.antiAlias,
     child: Column(
       children: <Widget>[
-        MotionListTile(
-          title: Text(title, style: Theme.of(context).textTheme.titleMedium),
-          subtitle: Text('已选择 $count 项'),
-          trailing: TextButton(
-            onPressed: total == 0 || onSelectAll == null ? null : () => onSelectAll!(count != total),
-            child: Text(count == total && total > 0 ? '取消全选' : '全选'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(AppSpacing.comfortable, AppSpacing.regular, AppSpacing.compact, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleMedium),
+              Row(
+                children: [
+                  Expanded(child: Text('已选择 $count 项', style: Theme.of(context).listTileTheme.subtitleTextStyle)),
+                  TextButton(
+                    onPressed: total == 0 || onSelectAll == null ? null : () => onSelectAll!(count != total),
+                    child: Text(count == total && total > 0 ? '取消全选' : '全选'),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
         const Divider(height: 1),
-        if (rows.isEmpty) Padding(padding: const EdgeInsets.all(AppSpacing.regular), child: Text(emptyText)) else ...rows,
+        if (rows.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(AppSpacing.comfortable),
+            child: Text(
+              emptyText,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          )
+        else
+          ...rows,
       ],
     ),
   );
@@ -642,23 +681,38 @@ class _SelectionActions extends StatelessWidget {
   final VoidCallback onCancel;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: <Widget>[
-      Expanded(
-        child: OutlinedButton(onPressed: onCancel, child: const Text('取消')),
-      ),
-      const SizedBox(width: AppSpacing.compact),
-      Expanded(
-        flex: 2,
-        child: FilledButton.icon(
-          key: primaryKey,
-          onPressed: primaryEnabled ? onPrimary : null,
-          icon: Icon(primaryIcon),
-          label: Text(primaryLabel),
-        ),
-      ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final actionSize = MediaQuery.textScalerOf(context).scale(AppTypography.action);
+    final cancel = OutlinedButton(onPressed: onCancel, child: const Text('取消'));
+    final primary = FilledButton.icon(
+      key: primaryKey,
+      onPressed: primaryEnabled ? onPrimary : null,
+      icon: Icon(primaryIcon),
+      label: Text(primaryLabel),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 为图标、按钮内边距及两段文字预留实际缩放后的宽度。
+        if (constraints.maxWidth < (primaryLabel.length + 2) * actionSize + 136) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              cancel,
+              const SizedBox(height: AppSpacing.compact),
+              primary,
+            ],
+          );
+        }
+        return Row(
+          children: [
+            cancel,
+            const SizedBox(width: AppSpacing.compact),
+            Expanded(child: primary),
+          ],
+        );
+      },
+    );
+  }
 }
 
 class _FeedbackCard extends StatelessWidget {
@@ -672,9 +726,11 @@ class _FeedbackCard extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       child: MotionCard(
-        color: isError ? tokens.warning.withValues(alpha: 0.12) : tokens.accentSoft,
         child: MotionListTile(
-          leading: Icon(isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded),
+          leading: Icon(
+            isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
+            color: isError ? tokens.notification : tokens.success,
+          ),
           title: Text(message),
         ),
       ),

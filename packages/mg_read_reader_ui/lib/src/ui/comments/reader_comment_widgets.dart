@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../../api/contracts.dart';
 import '../../api/models.dart';
 import '../reader_theme.dart';
+import '../settings/reader_settings_controls.dart';
+import '../settings/reader_settings_tokens.dart';
 import 'reader_comment_strings.dart';
 
 class ReaderParagraphCommentButton extends StatelessWidget {
@@ -98,7 +100,8 @@ class ReaderParagraphCommentButton extends StatelessWidget {
                                       ? palette.accent
                                       : palette.secondaryText,
                                   fontSize: 9.5,
-                                  fontWeight: FontWeight.w700,
+                                  fontFamily: readerPackageFontFamily,
+                                  fontWeight: ReaderSettingsTokens.medium,
                                   height: 1,
                                 ),
                               ),
@@ -136,6 +139,7 @@ Future<void> showReaderCommentsSheet({
         : null,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
+    barrierColor: ReaderSettingsTokens.sheetBarrier(palette),
     builder: motionOverlayBuilder(context, (BuildContext context) {
       onSheetBuilt?.call(context);
       return MotionTheme(
@@ -353,97 +357,94 @@ class _ReaderCommentsSheetState extends State<ReaderCommentsSheet> {
   Widget build(BuildContext context) {
     final ReaderPalette palette = widget.palette;
     final MediaQueryData mediaQuery = MediaQuery.of(context);
-    return MediaQuery(
-      data: mediaQuery.copyWith(
-        textScaler: mediaQuery.textScaler.clamp(maxScaleFactor: 1.3),
-      ),
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640, maxHeight: 620),
-          child: ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            child: MotionMaterial(
-              color: palette.panel,
-              child: SafeArea(
-                top: false,
-                child: SizedBox(
-                  height: MediaQuery.sizeOf(context).height * .78,
-                  child: Column(
-                    children: <Widget>[
-                      const SizedBox(height: 8),
-                      Container(
-                        width: 34,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: palette.divider,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 620),
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(ReaderSettingsTokens.sheetRadius),
+          ),
+          child: MotionMaterial(
+            color: palette.panel,
+            child: SafeArea(
+              top: false,
+              child: SizedBox(
+                height: mediaQuery.size.height * .78,
+                child: Column(
+                  children: <Widget>[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: 34,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: palette.divider,
+                        borderRadius: BorderRadius.circular(2),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 8, 2),
-                        child: Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                _total > 0
-                                    ? '${widget.title} · ${ReaderCommentStrings.compactCount(_total)}'
-                                    : widget.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: palette.text,
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 8, 2),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              _total > 0
+                                  ? '${widget.title} · ${ReaderCommentStrings.compactCount(_total)}'
+                                  : widget.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReaderSettingsTokens.titleStyle.copyWith(
+                                color: palette.text,
                               ),
                             ),
-                            MotionIconButtonSurface(
-                              child: IconButton(
-                                tooltip: ReaderCommentStrings.close,
-                                onPressed: () => Navigator.of(context).pop(),
-                                icon: const Icon(Icons.close_rounded, size: 20),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: SegmentedButton<ReaderCommentSort>(
-                            style: ButtonStyle(
-                              minimumSize: const WidgetStatePropertyAll<Size>(
-                                Size(76, 48),
-                              ),
-                              textStyle:
-                                  const WidgetStatePropertyAll<TextStyle>(
-                                    TextStyle(fontSize: 13),
-                                  ),
-                            ),
-                            segments: const <ButtonSegment<ReaderCommentSort>>[
-                              ButtonSegment<ReaderCommentSort>(
-                                value: ReaderCommentSort.hot,
-                                label: Text(ReaderCommentStrings.hot),
-                              ),
-                              ButtonSegment<ReaderCommentSort>(
-                                value: ReaderCommentSort.newest,
-                                label: Text(ReaderCommentStrings.newest),
-                              ),
-                            ],
-                            selected: <ReaderCommentSort>{_sort},
-                            showSelectedIcon: false,
-                            onSelectionChanged:
-                                (Set<ReaderCommentSort> value) =>
-                                    _selectSort(value.single),
                           ),
+                          MotionIconButtonSurface(
+                            child: IconButton(
+                              color: palette.secondaryText,
+                              tooltip: ReaderCommentStrings.close,
+                              onPressed: () => Navigator.of(context).pop(),
+                              icon: const Icon(Icons.close_rounded, size: 20),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: SizedBox(
+                          width: (mediaQuery.textScaler.scale(13) * 6 + 24)
+                              .clamp(148.0, 240.0),
+                          child:
+                              ReaderSettingsSegmentedControl<ReaderCommentSort>(
+                                values: const [
+                                  ReaderCommentSort.hot,
+                                  ReaderCommentSort.newest,
+                                ],
+                                selected: _sort,
+                                labelFor: (value) =>
+                                    value == ReaderCommentSort.hot
+                                    ? ReaderCommentStrings.hot
+                                    : ReaderCommentStrings.newest,
+                                onSelected: _selectSort,
+                                palette: palette,
+                              ),
                         ),
                       ),
-                      Divider(height: 1, color: palette.divider),
-                      Expanded(child: _buildBody()),
-                    ],
-                  ),
+                    ),
+                    Divider(height: 1, thickness: .5, color: palette.divider),
+                    Expanded(
+                      child: _comments.isEmpty
+                          ? Center(
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.all(12),
+                                child: _buildBody(),
+                              ),
+                            )
+                          : _buildBody(),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -469,7 +470,10 @@ class _ReaderCommentsSheetState extends State<ReaderCommentsSheet> {
             const SizedBox(height: 12),
             Text(
               ReaderCommentStrings.loading,
-              style: TextStyle(color: widget.palette.secondaryText),
+              style: TextStyle(
+                color: widget.palette.secondaryText,
+                fontWeight: ReaderSettingsTokens.regular,
+              ),
             ),
           ],
         ),
@@ -491,7 +495,10 @@ class _ReaderCommentsSheetState extends State<ReaderCommentsSheet> {
             const SizedBox(height: 10),
             Text(
               ReaderCommentStrings.empty,
-              style: TextStyle(color: widget.palette.secondaryText),
+              style: TextStyle(
+                color: widget.palette.secondaryText,
+                fontWeight: ReaderSettingsTokens.regular,
+              ),
             ),
           ],
         ),
@@ -501,7 +508,8 @@ class _ReaderCommentsSheetState extends State<ReaderCommentsSheet> {
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
       itemCount: _comments.length + footerCount,
-      separatorBuilder: (_, _) => Divider(color: widget.palette.divider),
+      separatorBuilder: (_, _) =>
+          Divider(thickness: .5, color: widget.palette.divider),
       itemBuilder: (BuildContext context, int index) {
         if (index == _comments.length) return _buildFooter();
         return _ReaderCommentTile(
@@ -516,7 +524,7 @@ class _ReaderCommentsSheetState extends State<ReaderCommentsSheet> {
     if (_error != null) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 14),
-        child: OutlinedButton(
+        child: TextButton(
           onPressed: _loadMore,
           child: const Text(ReaderCommentStrings.retry),
         ),
@@ -524,7 +532,7 @@ class _ReaderCommentsSheetState extends State<ReaderCommentsSheet> {
     }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
-      child: OutlinedButton(
+      child: TextButton(
         onPressed: _loadingMore ? null : _loadMore,
         child: Text(
           _loadingMore
@@ -549,29 +557,39 @@ class _ReaderCommentTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  comment.authorName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.text,
-                    fontWeight: FontWeight.w600,
-                  ),
+              Text(
+                comment.authorName,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: palette.text,
+                  fontWeight: ReaderSettingsTokens.medium,
                 ),
               ),
               Text(
                 _dateLabel(comment.createdAt),
-                style: TextStyle(color: palette.secondaryText, fontSize: 12),
+                style: TextStyle(
+                  color: palette.secondaryText,
+                  fontSize: 12,
+                  fontWeight: ReaderSettingsTokens.regular,
+                ),
               ),
             ],
           ),
           const SizedBox(height: 5),
           Text(
             comment.content,
-            style: TextStyle(color: palette.text, fontSize: 14, height: 1.5),
+            style: TextStyle(
+              color: palette.text,
+              fontSize: 14,
+              height: 1.65,
+              fontWeight: ReaderSettingsTokens.regular,
+            ),
           ),
           const SizedBox(height: 6),
           Row(
@@ -583,9 +601,15 @@ class _ReaderCommentTile extends StatelessWidget {
                 color: palette.secondaryText,
               ),
               const SizedBox(width: 4),
-              Text(
-                '${ReaderCommentStrings.compactCount(comment.likeCount)} ${ReaderCommentStrings.likes}',
-                style: TextStyle(color: palette.secondaryText, fontSize: 12),
+              Flexible(
+                child: Text(
+                  '${ReaderCommentStrings.compactCount(comment.likeCount)} ${ReaderCommentStrings.likes}',
+                  style: TextStyle(
+                    color: palette.secondaryText,
+                    fontSize: 12,
+                    fontWeight: ReaderSettingsTokens.regular,
+                  ),
+                ),
               ),
             ],
           ),

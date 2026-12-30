@@ -7,6 +7,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:mg_read/shared/presentation/widgets/app_action_row.dart';
+import 'package:mg_read/shared/presentation/widgets/app_status_panel.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mg_read_motion/mg_read_motion.dart';
@@ -159,7 +161,22 @@ final class _SourceVideoDownloadsPageState extends ConsumerState<SourceVideoDown
                 child: FutureBuilder<void>(
                   future: cache.ready,
                   builder: (context, snapshot) {
-                    if (snapshot.hasError) return const Center(child: Text('暂时无法读取视频缓存。'));
+                    if (snapshot.hasError) {
+                      return Center(
+                        child: SingleChildScrollView(
+                          child: AppStatusPanel(
+                            icon: Icons.cloud_off_rounded,
+                            title: '暂时无法读取视频缓存。',
+                            isError: true,
+                            action: FilledButton.tonalIcon(
+                              onPressed: () => setState(() {}),
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('重新加载'),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
                     if (snapshot.connectionState != ConnectionState.done) {
                       return const Center(child: MotionCircularProgressIndicator(semanticsLabel: '正在读取视频下载'));
                     }
@@ -177,23 +194,26 @@ final class _SourceVideoDownloadsPageState extends ConsumerState<SourceVideoDown
   Widget _buildList(SourceVideoCache cache) {
     final entries = cache.entries;
     if (entries.isEmpty) {
-      return _EmptyDownloads(canStreamTorrent: widget.onPlayTorrent != null);
+      final play = widget.onPlayTorrent;
+      return _EmptyDownloads(onImport: play == null ? null : () => showTorrentVideoImport(context, onPlay: play));
     }
     final completedEntries = entries.where((entry) => entry.status == SourceVideoCacheStatus.completed).toList();
     final totalBytes = completedEntries.fold(0, (total, entry) => total + entry.receivedBytes);
-    final ordered = [...entries.where((entry) => entry.status != SourceVideoCacheStatus.completed), ...completedEntries];
+    final pending = entries.where((entry) => entry.status != SourceVideoCacheStatus.completed).toList();
+    final ordered = [...pending, ...completedEntries];
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(
         AppDetailMetrics.horizontalPadding,
-        AppSpacing.regular,
+        AppSpacing.compact,
         AppDetailMetrics.horizontalPadding,
         AppSpacing.section,
       ),
-      itemCount: ordered.length + 1,
-      separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.regular),
+      itemCount: ordered.length,
+      separatorBuilder: (context, index) => index + 1 == pending.length
+          ? const SizedBox(height: AppSpacing.regular)
+          : Divider(height: 1, thickness: .5, color: AppThemeTokens.of(context).divider),
       itemBuilder: (context, index) {
-        if (index == 0) return _DownloadSummary(completed: completedEntries.length, totalBytes: totalBytes);
-        final entry = ordered[index - 1];
+        final entry = ordered[index];
         final completed = entry.status == SourceVideoCacheStatus.completed;
         final failed = entry.status == SourceVideoCacheStatus.failed;
         final torrent = entry.key.pluginId == torrentVideoDownloadSource;
@@ -202,17 +222,24 @@ final class _SourceVideoDownloadsPageState extends ConsumerState<SourceVideoDown
         final exporting = _exporting == entry.key;
         final changing = _changingTransfers.contains(entry.key);
         final pause = torrent && !completed && !failed && !entry.paused;
-        return _DownloadCard(
+        return Column(
           key: ValueKey(entry.key),
-          entry: entry,
-          stats: pause && entry.status == SourceVideoCacheStatus.downloading ? cache.torrentStats(entry.key) : null,
-          canPlay: canPlay && play != null,
-          opening: _openingPlayer == entry.key,
-          exporting: exporting,
-          onPlay: canPlay && play != null && _openingPlayer == null && !changing ? () => _play(play, entry) : null,
-          onExport: completed && canExportSourceVideo && _exporting == null ? () => _export(cache, entry.key) : null,
-          onTransfer: changing || _openingPlayer == entry.key ? null : () => _changeTransfer(cache, entry, pause: pause),
-          onRemove: exporting || changing ? null : () => _remove(cache, entry),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (index == 0 && pending.isNotEmpty) _DownloadSection(title: '下载任务 · ${pending.length}'),
+            if (index == pending.length) _DownloadSection(title: '${completedEntries.length} 集已下载', size: totalBytes),
+            _DownloadCard(
+              entry: entry,
+              stats: pause && entry.status == SourceVideoCacheStatus.downloading ? cache.torrentStats(entry.key) : null,
+              canPlay: canPlay && play != null,
+              opening: _openingPlayer == entry.key,
+              exporting: exporting,
+              onPlay: canPlay && play != null && _openingPlayer == null && !changing ? () => _play(play, entry) : null,
+              onExport: completed && canExportSourceVideo && _exporting == null ? () => _export(cache, entry.key) : null,
+              onTransfer: changing || _openingPlayer == entry.key ? null : () => _changeTransfer(cache, entry, pause: pause),
+              onRemove: exporting || changing || _openingPlayer == entry.key ? null : () => _remove(cache, entry),
+            ),
+          ],
         );
       },
     );
@@ -283,22 +310,39 @@ final class _SourceVideoDownloadsPageState extends ConsumerState<SourceVideoDown
   }
 
   Future<void> _remove(SourceVideoCache cache, SourceVideoCacheEntry entry) async {
-    if (entry.status == SourceVideoCacheStatus.completed) {
+    // 菜单展开时任务仍在下载。若已完成，必须按删除离线文件的流程重新确认。
+    final current = cache.entryOf(entry.key);
+    if (current == null || _changingTransfers.contains(entry.key) || _exporting == entry.key || _openingPlayer == entry.key) return;
+    if (current.status == SourceVideoCacheStatus.completed) {
       final confirmed = await showDialog<bool>(
         context: context,
         animationStyle: AppMotion.overlayStyle(context),
         builder: _downloadDialogBuilder(
           context,
           (context) => MotionAlertDialog(
+            scrollable: true,
             title: const Text('删除此集缓存？'),
+            content: Text(
+              [
+                current.title,
+                if (current.episodeTitle.isNotEmpty && current.episodeTitle != current.title) current.episodeTitle,
+              ].join(' · '),
+            ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+              TextButton(autofocus: true, onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).colorScheme.error,
+                  foregroundColor: Theme.of(context).colorScheme.onError,
+                ),
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('删除'),
+              ),
             ],
           ),
         ),
       );
-      if (!mounted || confirmed != true) return;
+      if (!mounted || confirmed != true || !identical(cache.entryOf(entry.key), current)) return;
     }
     try {
       await cache.remove(entry.key);
@@ -311,64 +355,41 @@ final class _SourceVideoDownloadsPageState extends ConsumerState<SourceVideoDown
 }
 
 final class _EmptyDownloads extends StatelessWidget {
-  const _EmptyDownloads({required this.canStreamTorrent});
-
-  final bool canStreamTorrent;
+  const _EmptyDownloads({required this.onImport});
+  final VoidCallback? onImport;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final tokens = AppThemeTokens.of(context);
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(AppSpacing.section),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(color: tokens.accentSoft, shape: BoxShape.circle),
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.regular),
-                child: Icon(Icons.download_rounded, size: 32, color: tokens.accent),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.regular),
-            Text('暂无下载的视频', style: theme.textTheme.titleMedium, textAlign: TextAlign.center),
-            const SizedBox(height: AppSpacing.compact),
-            Text(
-              canStreamTorrent ? '点右上角「＋」打开磁力链接或 BT 种子，选择「提前缓存」。\n也可以在播放器内选择「下载缓存」。' : '在播放器内选择「下载缓存」即可下载当前选集。',
-              style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      child: AppStatusPanel(
+        icon: Icons.download_rounded,
+        title: '暂无下载的视频',
+        description: '在播放器中选择「下载缓存」，即可离线观看。',
+        action: onImport == null
+            ? null
+            : FilledButton.tonalIcon(onPressed: onImport, icon: const Icon(Icons.add_rounded, size: 20), label: const Text('添加磁力链接或种子')),
       ),
-    );
-  }
+    ),
+  );
 }
 
-final class _DownloadSummary extends StatelessWidget {
-  const _DownloadSummary({required this.completed, required this.totalBytes});
-
-  final int completed;
-  final int totalBytes;
+class _DownloadSection extends StatelessWidget {
+  const _DownloadSection({required this.title, this.size});
+  final String title;
+  final int? size;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        spacing: AppSpacing.regular,
-        runSpacing: AppSpacing.unit,
+      padding: const EdgeInsets.only(top: AppSpacing.regular, bottom: AppSpacing.unit),
+      child: Row(
         children: [
-          Text('$completed 集已下载', style: theme.textTheme.labelLarge),
-          if (completed > 0)
-            Text(
-              '占用 ${formatStorageBytes(totalBytes)}',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-            ),
+          Expanded(
+            child: Semantics(header: true, child: Text(title, style: theme.textTheme.labelLarge)),
+          ),
+          if (size != null)
+            Text('占用 ${formatStorageBytes(size!)}', style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
         ],
       ),
     );
@@ -388,7 +409,6 @@ final class _DownloadCard extends StatelessWidget {
     required this.onExport,
     required this.onTransfer,
     required this.onRemove,
-    super.key,
   });
 
   final SourceVideoCacheEntry entry;
@@ -408,90 +428,107 @@ final class _DownloadCard extends StatelessWidget {
     final completed = entry.status == SourceVideoCacheStatus.completed;
     final failed = entry.status == SourceVideoCacheStatus.failed;
     final torrent = entry.key.pluginId == torrentVideoDownloadSource;
-    final managed = completed || failed || entry.paused;
     final subtitle = entry.episodeTitle.trim().replaceFirst(RegExp('^(?:播放\\s*)?${RegExp.escape(entry.title)}(?=\\s*第)'), '').trim();
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.surface,
-        border: Border.all(color: tokens.divider),
-        borderRadius: AppRadii.card,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.regular),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (!torrent || entry.coverBytes != null || entry.coverFile != null) ...[
-              _DownloadCover(entry: entry),
-              const SizedBox(width: AppSpacing.regular),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+    final withCover = !torrent || entry.coverBytes != null || entry.coverFile != null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.regular),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (withCover) ...[_DownloadCover(entry: entry), const SizedBox(width: AppSpacing.regular)],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(entry.title, style: theme.textTheme.titleMedium, maxLines: 2, overflow: TextOverflow.ellipsis),
+                if (subtitle.isNotEmpty && subtitle != entry.title) ...[
+                  const SizedBox(height: AppSpacing.unit),
                   Text(
-                    entry.title,
-                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                    subtitle,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (subtitle.isNotEmpty && subtitle != entry.title) ...[
-                    const SizedBox(height: AppSpacing.unit),
-                    Text(
-                      subtitle,
-                      style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                  const SizedBox(height: AppSpacing.compact),
-                  _DownloadStatus(entry: entry, stats: stats),
-                  const SizedBox(height: AppSpacing.unit),
+                ],
+                const SizedBox(height: AppSpacing.compact),
+                _DownloadStatus(entry: entry, stats: stats),
+                if (canPlay || failed || torrent || exporting)
                   Wrap(
                     spacing: AppSpacing.compact,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (canPlay)
-                        FilledButton.icon(
-                          icon: const Icon(Icons.play_arrow_rounded),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(padding: const EdgeInsetsDirectional.only(end: AppSpacing.compact)),
+                          icon: const Icon(Icons.play_circle_outline_rounded, size: 20),
                           label: Text(opening ? '正在打开' : (completed ? '离线播放' : '继续观看')),
                           onPressed: onPlay,
                         ),
-                      if (failed)
-                        FilledButton.tonalIcon(icon: const Icon(Icons.refresh_rounded), label: const Text('重试下载'), onPressed: onTransfer)
-                      else if (torrent && !completed)
-                        TextButton(onPressed: onTransfer, child: Text(entry.paused ? '继续下载' : '暂停下载')),
-                      if (managed)
-                        MotionPopupMenuSurface(
-                          child: PopupMenuButton<_DownloadCardAction>(
-                            tooltip: '更多操作',
-                            icon: const Icon(Icons.more_horiz_rounded),
-                            popUpAnimationStyle: AppMotion.overlayStyle(context),
-                            enabled: onRemove != null,
-                            onSelected: (action) => switch (action) {
-                              _DownloadCardAction.export => onExport?.call(),
-                              _DownloadCardAction.remove => onRemove?.call(),
-                            },
-                            itemBuilder: (context) => [
-                              if (completed && canExportSourceVideo)
-                                PopupMenuItem(value: _DownloadCardAction.export, enabled: onExport != null, child: const Text('导出视频')),
-                              PopupMenuItem(
-                                value: _DownloadCardAction.remove,
-                                child: Text(completed ? '删除缓存' : '移除任务', style: TextStyle(color: theme.colorScheme.error)),
-                              ),
-                            ],
+                      if (failed || (torrent && !completed))
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: failed ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+                            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
                           ),
-                        )
-                      else
-                        TextButton(onPressed: onRemove, child: const Text('取消下载')),
+                          icon: Icon(
+                            failed
+                                ? Icons.refresh_rounded
+                                : entry.paused
+                                ? Icons.download_rounded
+                                : Icons.pause_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            failed
+                                ? '重试下载'
+                                : entry.paused
+                                ? '继续下载'
+                                : '暂停下载',
+                          ),
+                          onPressed: onTransfer,
+                        ),
                       if (exporting) const Text('正在导出…'),
                     ],
                   ),
+              ],
+            ),
+          ),
+          if (completed || failed || torrent)
+            MotionPopupMenuSurface(
+              child: PopupMenuButton<_DownloadCardAction>(
+                tooltip: '更多操作',
+                icon: Icon(Icons.more_horiz_rounded, color: tokens.mutedText),
+                popUpAnimationStyle: AppMotion.overlayStyle(context),
+                enabled: onRemove != null,
+                onSelected: (action) => switch (action) {
+                  _DownloadCardAction.export => onExport?.call(),
+                  _DownloadCardAction.remove => onRemove?.call(),
+                },
+                itemBuilder: (context) => [
+                  if (completed && canExportSourceVideo)
+                    PopupMenuItem(
+                      value: _DownloadCardAction.export,
+                      enabled: onExport != null,
+                      child: AppMenuLabel(Icons.ios_share_rounded, '导出视频', enabled: onExport != null),
+                    ),
+                  PopupMenuItem(
+                    value: _DownloadCardAction.remove,
+                    child: AppMenuLabel(
+                      Icons.delete_outline_rounded,
+                      completed
+                          ? '删除缓存'
+                          : failed || entry.paused
+                          ? '移除任务'
+                          : '取消下载',
+                      destructive: true,
+                    ),
+                  ),
                 ],
               ),
-            ),
-          ],
-        ),
+            )
+          else
+            TextButton(onPressed: onRemove, child: const Text('取消下载')),
+        ],
       ),
     );
   }
@@ -557,9 +594,8 @@ final class _DownloadStatus extends StatelessWidget {
       children: [
         Text(
           status,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: entry.status == SourceVideoCacheStatus.failed ? colors.error : colors.onSurfaceVariant),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: entry.status == SourceVideoCacheStatus.failed ? colors.error : colors.onSurfaceVariant),
         ),
         if (stats case final transfer?) ...[
           const SizedBox(height: AppSpacing.unit),

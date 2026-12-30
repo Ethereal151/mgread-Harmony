@@ -13,8 +13,8 @@
 | macOS bundled Node/npm | `26.10.0` / `11.19.1` |
 | OHOS bundled Node | `26.10.0` |
 | Windows/macOS Bun | `1.4.4`；官方 `@oven` 分发包，SHA-512 固定 |
-| TypeScript | `5.9.3` |
-| `@types/node` | `24.13.3` |
+| TypeScript | `6.0.3` |
+| `@types/node` | `24.19.5` |
 | protocol marker | `1.2` |
 
 OHOS Flutter/Hvigor builds use the repository-pinned Flutter

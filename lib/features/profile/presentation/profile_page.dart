@@ -126,15 +126,13 @@ class _ProfilePageState extends State<ProfilePage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               widget.accountHeader!,
-              const SizedBox(height: AppSpacing.comfortable),
-              const _ProfileSectionTitle(title: '常用功能'),
-              const SizedBox(height: AppSpacing.comfortable / 2),
+              const SizedBox(height: AppSpacing.regular),
               overview,
             ],
           );
     final settings = [
       ..._settingsGroup('使用偏好', ProfileSettingsCatalog.preferences),
-      const SizedBox(height: AppSpacing.comfortable),
+      const SizedBox(height: AppSpacing.section),
       ..._settingsGroup('内容与设备', ProfileSettingsCatalog.management),
     ];
     final support = _settingsGroup('系统与支持', [ProfileSettingsCatalog.advanced, ...ProfileSettingsCatalog.support(widget.appVersion)]);
@@ -201,7 +199,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                     crossAxisAlignment: CrossAxisAlignment.stretch,
                                     children: [
                                       summary,
-                                      const SizedBox(height: AppSpacing.comfortable),
+                                      const SizedBox(height: AppSpacing.section),
                                       ...support,
                                     ],
                                   ),
@@ -215,9 +213,9 @@ class _ProfilePageState extends State<ProfilePage> {
                             )
                           else ...[
                             summary,
-                            const SizedBox(height: AppSpacing.comfortable),
+                            const SizedBox(height: AppSpacing.section),
                             ...settings,
-                            const SizedBox(height: AppSpacing.comfortable),
+                            const SizedBox(height: AppSpacing.section),
                             ...support,
                           ],
                         ],
@@ -239,7 +237,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   List<Widget> _settingsGroup(String title, List<ProfileSettingsItemViewData> items) => [
     _ProfileSectionTitle(title: title),
-    const SizedBox(height: AppSpacing.comfortable / 2),
+    const SizedBox(height: AppSpacing.unit),
     ProfileSettingsList(items: items, onItemPressed: _handleSettingsItemPressed),
   ];
 
@@ -257,7 +255,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   void _showUnavailableMessage() {
     setState(() {
-      _actionFeedback = '此操作尚未接入真实数据，可由后续功能替换。';
+      _actionFeedback = '此功能暂不可用。';
     });
   }
 
@@ -303,7 +301,6 @@ class ProfileTopBar extends StatelessWidget {
       child: Row(
         children: <Widget>[
           const Expanded(child: AppPageTitle(title: '我的')),
-          if (onToggleTheme == null) const _ProfileTopBarDecoration(),
           if (onToggleTheme != null) ...<Widget>[
             _ProfileTopBarAction(
               key: const Key('theme-mode-toggle'),
@@ -321,25 +318,6 @@ class ProfileTopBar extends StatelessWidget {
             ),
           ?tvRemoteShortcut,
         ],
-      ),
-    );
-  }
-}
-
-/// Keeps the reference header silhouette when no app theme callback is given.
-class _ProfileTopBarDecoration extends StatelessWidget {
-  const _ProfileTopBarDecoration();
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    return ExcludeSemantics(
-      child: SizedBox(
-        width: AppSpacing.topBarActionSize,
-        height: AppSpacing.topBarActionSize,
-        child: Center(
-          child: Icon(Icons.dark_mode_outlined, size: AppSpacing.topBarActionIconSize, color: theme.colorScheme.onSurface),
-        ),
       ),
     );
   }
@@ -366,10 +344,10 @@ class _ProfileTopBarAction extends StatelessWidget {
           child: InkResponse(
             onTap: onPressed,
             excludeFromSemantics: true,
-            radius: AppSpacing.topBarActionSize / 2,
+            radius: AppSpacing.minimumTouchTarget / 2,
             child: SizedBox(
-              width: AppSpacing.topBarActionSize,
-              height: AppSpacing.topBarActionSize,
+              width: AppSpacing.minimumTouchTarget,
+              height: AppSpacing.minimumTouchTarget,
               child: Center(
                 child: Icon(icon, size: AppSpacing.topBarActionIconSize, color: theme.colorScheme.onSurface),
               ),
@@ -389,12 +367,14 @@ class _ProfileSectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
     return Semantics(
       header: true,
-      child: Text(
-        title,
-        style: theme.textTheme.labelLarge?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w600, height: 1.2),
+      child: Row(
+        children: [
+          Text(title, style: theme.textTheme.bodyMedium?.copyWith(color: AppThemeTokens.of(context).accent)),
+          const SizedBox(width: AppSpacing.regular),
+          Expanded(child: Divider(height: 1, color: AppThemeTokens.of(context).divider)),
+        ],
       ),
     );
   }
@@ -413,11 +393,7 @@ class _ProfileActionFeedback extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: tokens.accentSoft,
-          borderRadius: AppRadii.control,
-          border: Border.all(color: tokens.accent),
-        ),
+        decoration: BoxDecoration(color: tokens.mutedSurface, borderRadius: AppRadii.control),
         child: Padding(
           padding: const EdgeInsets.only(
             left: AppSpacing.regular,
@@ -429,9 +405,7 @@ class _ProfileActionFeedback extends StatelessWidget {
             children: <Widget>[
               Icon(Icons.info_outline_rounded, color: tokens.accent),
               const SizedBox(width: AppSpacing.compact),
-              Expanded(
-                child: Text(message, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onPrimaryContainer)),
-              ),
+              Expanded(child: Text(message, style: theme.textTheme.bodyMedium)),
               MotionIconButtonSurface(
                 child: IconButton(tooltip: '关闭提示', onPressed: onDismiss, icon: const Icon(Icons.close_rounded)),
               ),

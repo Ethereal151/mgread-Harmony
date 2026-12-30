@@ -26,81 +26,23 @@ class LibrarySectionNavigation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppThemeTokens tokens = AppThemeTokens.of(context);
-    return _SegmentTrack(
-      color: tokens.mutedSurface.withValues(alpha: 0.78),
-      border: Border.all(color: tokens.divider),
-      children: <Widget>[
-        _SectionButton(label: '最近阅读', section: LibraryHomeSection.recentUpdates, selected: selected, onSelected: onSelected),
-        _SectionButton(label: '书架', section: LibraryHomeSection.shelf, selected: selected, onSelected: onSelected),
-      ],
-    );
-  }
-}
-
-/// The track is inset vertically so each segment retains its full touch area.
-class _SegmentTrack extends StatelessWidget {
-  const _SegmentTrack({required this.color, required this.children, this.border});
-
-  final Color color;
-  final Border? border;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
     return Stack(
-      children: <Widget>[
+      children: [
         Positioned.fill(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: (AppSpacing.compactTouchTarget - AppSpacing.sectionControlHeight) / 2),
-            child: DecoratedBox(
-              decoration: BoxDecoration(color: color, borderRadius: AppRadii.pill, border: border),
-            ),
+          top: AppSpacing.unit,
+          bottom: AppSpacing.unit,
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: tokens.mutedSurface, borderRadius: AppRadii.pill),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2),
-          child: Row(mainAxisSize: MainAxisSize.min, children: children),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            _SectionButton(label: '最近阅读', section: LibraryHomeSection.recentUpdates, selected: selected, onSelected: onSelected),
+            _SectionButton(label: '书架', section: LibraryHomeSection.shelf, selected: selected, onSelected: onSelected),
+          ],
         ),
       ],
-    );
-  }
-}
-
-class _SegmentLabel extends StatelessWidget {
-  const _SegmentLabel({
-    required this.selected,
-    required this.color,
-    required this.child,
-    this.minWidth = AppSpacing.compactTouchTarget,
-    this.border,
-    this.shadow,
-  });
-
-  final bool selected;
-  final Color color;
-  final double minWidth;
-  final Border? border;
-  final List<BoxShadow>? shadow;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    const labelHeight = AppSpacing.sectionControlHeight - AppSpacing.unit;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: (AppSpacing.compactTouchTarget - labelHeight) / 2),
-      child: AnimatedContainer(
-        duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
-        constraints: BoxConstraints(minWidth: minWidth, minHeight: labelHeight),
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? color : Colors.transparent,
-          borderRadius: AppRadii.pill,
-          border: border,
-          boxShadow: selected ? shadow : null,
-        ),
-        child: child,
-      ),
     );
   }
 }
@@ -122,22 +64,37 @@ class _SectionButton extends StatelessWidget {
     return Semantics(
       button: true,
       selected: isSelected,
+      label: label,
       child: MotionMaterial(
         color: Colors.transparent,
         child: InkWell(
           onTap: () => onSelected(section),
           borderRadius: AppRadii.pill,
-          child: _SegmentLabel(
-            selected: isSelected,
-            color: tokens.surface,
-            minWidth: AppSpacing.minimumTouchTarget,
-            shadow: <BoxShadow>[BoxShadow(color: tokens.shadow.withValues(alpha: 0.08), blurRadius: 6, offset: const Offset(0, 2))],
-            child: Text(
-              label,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                height: 1.1,
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                color: isSelected ? tokens.accent : tokens.mutedText,
+          child: AnimatedContainer(
+            duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
+            margin: const EdgeInsets.symmetric(vertical: AppSpacing.compact, horizontal: AppSpacing.unit),
+            constraints: const BoxConstraints(
+              minWidth: AppSpacing.minimumTouchTarget - AppSpacing.compact,
+              minHeight: AppSpacing.sectionControlHeight,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
+            decoration: BoxDecoration(
+              color: isSelected ? tokens.surface : Colors.transparent,
+              borderRadius: AppRadii.pill,
+              boxShadow: isSelected
+                  ? <BoxShadow>[BoxShadow(color: tokens.shadow.withValues(alpha: 0.07), blurRadius: 2, offset: const Offset(0, 1))]
+                  : null,
+            ),
+            child: Center(
+              widthFactor: 1,
+              child: ExcludeSemantics(
+                child: Text(
+                  label,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: isSelected ? AppTypography.medium : AppTypography.regular,
+                    color: isSelected ? tokens.accent : tokens.mutedText,
+                  ),
+                ),
               ),
             ),
           ),
@@ -160,26 +117,29 @@ class LibraryStatusFilterBar extends StatelessWidget {
     return Semantics(
       container: true,
       label: '书籍状态筛选',
-      child: LayoutBuilder(
+      child: ConstrainedBox(
         key: const Key('library-status-filter-bar'),
-        builder: (BuildContext context, BoxConstraints constraints) {
-          return SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: constraints.maxWidth),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: _SegmentTrack(
-                  color: AppThemeTokens.of(context).mutedSurface.withValues(alpha: 0.62),
-                  children: <Widget>[
-                    for (final LibraryStatusFilter filter in LibraryStatusFilter.values)
-                      _FilterChip(filter: filter, selected: filter == selected, onSelected: onSelected),
-                  ],
+        constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget),
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (final LibraryStatusFilter filter in LibraryStatusFilter.values)
+                        _FilterChip(filter: filter, selected: filter == selected, onSelected: onSelected),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -208,17 +168,21 @@ class _FilterChip extends StatelessWidget {
         child: InkWell(
           onTap: () => onSelected(filter),
           borderRadius: AppRadii.pill,
-          child: _SegmentLabel(
-            selected: selected,
-            color: tokens.accentSoft,
-            border: Border.all(color: selected ? tokens.accent.withValues(alpha: 0.22) : Colors.transparent),
-            child: ExcludeSemantics(
-              child: Text(
-                label,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  height: 1,
-                  color: selected ? tokens.accent : tokens.mutedText,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: AppSpacing.minimumTouchTarget, minHeight: AppSpacing.minimumTouchTarget),
+            child: Center(
+              widthFactor: 1,
+              child: Ink(
+                decoration: BoxDecoration(color: selected ? tokens.accentSoft : Colors.transparent, borderRadius: AppRadii.pill),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
+                child: ExcludeSemantics(
+                  child: Text(
+                    label,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: selected ? AppTypography.medium : AppTypography.regular,
+                      color: selected ? tokens.accent : tokens.mutedText,
+                    ),
+                  ),
                 ),
               ),
             ),

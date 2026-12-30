@@ -13,6 +13,8 @@ class _SourcePickerList extends StatefulWidget {
     required this.pinnedSourceIds,
     required this.query,
     required this.hasAnySources,
+    this.onAdd,
+    this.onLocateCurrent,
     required this.onClearQuery,
     required this.onSourcePressed,
     required this.onPinPressed,
@@ -25,6 +27,8 @@ class _SourcePickerList extends StatefulWidget {
   final List<String> pinnedSourceIds;
   final String query;
   final bool hasAnySources;
+  final VoidCallback? onAdd;
+  final VoidCallback? onLocateCurrent;
   final VoidCallback onClearQuery;
   final ValueChanged<String> onSourcePressed;
   final Future<void> Function(String sourceId) onPinPressed;
@@ -120,8 +124,35 @@ class _SourcePickerListState extends State<_SourcePickerList> {
     final onWebViewAction = widget.onWebViewAction;
     final asSliver = widget.asSliver;
     if (sources.isEmpty) {
-      final empty = _SourcePickerEmptyState(query: query, hasAnySources: hasAnySources, onClearQuery: onClearQuery);
+      final empty = _SourcePickerEmptyState(
+        query: query,
+        hasAnySources: hasAnySources,
+        onClearQuery: onClearQuery,
+        onAdd: widget.onAdd,
+        onLocateCurrent: widget.onLocateCurrent,
+      );
       return asSliver ? SliverToBoxAdapter(child: empty) : SingleChildScrollView(child: empty);
+    }
+    Widget row(PluginSourceDescriptor source) => Padding(
+      key: ValueKey('source-${source.id}'),
+      padding: EdgeInsets.only(bottom: asSliver ? AppSpacing.compact : AppSpacing.unit),
+      child: _SourcePickerRow(
+        source: source,
+        selected: source.id == selectedSourceId,
+        pinned: pinnedSourceIds.contains(source.id),
+        onPressed: () => onSourcePressed(source.id),
+        onPinPressed: () => asSliver ? _pin(source.id) : widget.onPinPressed(source.id),
+        onWebViewAction: (action) => onWebViewAction(source.id, action),
+      ),
+    );
+    if (!asSliver) {
+      return _MobileSourceList(
+        itemCount: sources.length,
+        selectedIndex: sources.indexWhere((source) => source.id == selectedSourceId),
+        onLocateCurrent: widget.onLocateCurrent,
+        searching: query.trim().isNotEmpty,
+        itemBuilder: (_, index) => row(sources[index]),
+      );
     }
     final pinned = sources.where((source) => pinnedSourceIds.contains(source.id)).toList(growable: false);
     final others = sources.where((source) => !pinnedSourceIds.contains(source.id)).toList(growable: false);
@@ -151,39 +182,19 @@ class _SourcePickerListState extends State<_SourcePickerList> {
           key: entryKey(entry),
           child: _SourcePickerSectionLabel(label: label, count: count),
         ),
-        _SourceItemEntry(:final source) => Padding(
-          key: entryKey(entry),
-          padding: EdgeInsets.only(bottom: asSliver ? AppSpacing.compact : 4),
-          child: _SourcePickerRow(
-            source: source,
-            selected: source.id == selectedSourceId,
-            pinned: pinnedSourceIds.contains(source.id),
-            onPressed: () => onSourcePressed(source.id),
-            onPinPressed: () => _pin(source.id),
-            onWebViewAction: (action) => onWebViewAction(source.id, action),
-          ),
-        ),
+        _SourceItemEntry(:final source) => row(source),
       };
     }
 
     const padding = EdgeInsets.fromLTRB(AppSpacing.comfortable, AppSpacing.compact, AppSpacing.comfortable, AppSpacing.regular);
-    if (asSliver) {
-      return SliverPadding(
-        padding: padding,
-        sliver: SliverList.builder(
-          key: const Key('discovery-source-picker-list'),
-          itemCount: entries.length,
-          itemBuilder: buildEntry,
-          findChildIndexCallback: findEntry,
-        ),
-      );
-    }
-    return ListView.builder(
-      key: const Key('discovery-source-picker-list'),
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      itemCount: entries.length,
-      itemBuilder: buildEntry,
-      findChildIndexCallback: findEntry,
+    return SliverPadding(
+      padding: padding,
+      sliver: SliverList.builder(
+        key: const Key('discovery-source-picker-list'),
+        itemCount: entries.length,
+        itemBuilder: buildEntry,
+        findChildIndexCallback: findEntry,
+      ),
     );
   }
 }
@@ -221,10 +232,10 @@ class _SourcePickerSectionLabel extends StatelessWidget {
         children: <Widget>[
           Text(
             label,
-            style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, fontWeight: FontWeight.w600),
+            style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, fontWeight: AppTypography.medium),
           ),
           const SizedBox(width: AppSpacing.unit),
-          Text('$count', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText.withValues(alpha: 0.72))),
+          Text('$count', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
         ],
       ),
     );
@@ -232,10 +243,18 @@ class _SourcePickerSectionLabel extends StatelessWidget {
 }
 
 class _SourcePickerEmptyState extends StatelessWidget {
-  const _SourcePickerEmptyState({required this.query, required this.hasAnySources, required this.onClearQuery});
+  const _SourcePickerEmptyState({
+    required this.query,
+    required this.hasAnySources,
+    required this.onClearQuery,
+    this.onAdd,
+    this.onLocateCurrent,
+  });
 
   final String query;
   final bool hasAnySources;
+  final VoidCallback? onAdd;
+  final VoidCallback? onLocateCurrent;
   final VoidCallback onClearQuery;
 
   @override
@@ -274,7 +293,22 @@ class _SourcePickerEmptyState extends StatelessWidget {
             ),
             if (hasQuery) ...<Widget>[
               const SizedBox(height: AppSpacing.regular),
-              TextButton.icon(onPressed: onClearQuery, icon: const Icon(Icons.close_rounded, size: 18), label: const Text('清除搜索')),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: AppSpacing.compact,
+                children: [
+                  TextButton.icon(onPressed: onClearQuery, icon: const Icon(Icons.close_rounded, size: 18), label: const Text('清除搜索')),
+                  if (onLocateCurrent != null) _LocateCurrentButton(icon: Icons.my_location_rounded, onPressed: onLocateCurrent!),
+                ],
+              ),
+            ] else if (onAdd != null) ...[
+              const SizedBox(height: AppSpacing.regular),
+              FilledButton.tonalIcon(
+                key: const Key('discovery-source-picker-add'),
+                onPressed: onAdd,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('添加数据源'),
+              ),
             ],
           ],
         ),
@@ -293,14 +327,10 @@ class _AllSourcesPickerRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = AppThemeTokens.of(context);
-    final selectedColor = Color.alphaBlend(
-      tokens.accent.withValues(alpha: theme.brightness == Brightness.dark ? 0.14 : 0.07),
-      tokens.surface,
-    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
       child: MotionMaterial(
-        color: selected ? selectedColor : theme.colorScheme.surface,
+        color: selected ? tokens.accentSoft : tokens.surface,
         borderRadius: AppRadii.control,
         child: InkWell(
           key: const Key('discovery-source-picker-all'),
@@ -309,10 +339,6 @@ class _AllSourcesPickerRow extends StatelessWidget {
           child: Container(
             constraints: const BoxConstraints(minHeight: 50),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              borderRadius: AppRadii.control,
-              border: Border.all(color: selected ? tokens.accent.withValues(alpha: 0.58) : tokens.divider),
-            ),
             child: Row(
               children: <Widget>[
                 DecoratedBox(
@@ -328,7 +354,7 @@ class _AllSourcesPickerRow extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Text('全部数据源', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                      Text('全部数据源', style: theme.textTheme.titleSmall),
                       const SizedBox(height: 2),
                       Text('并行搜索并合并重复结果', style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText)),
                     ],
@@ -365,102 +391,63 @@ class _SourcePickerRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = AppThemeTokens.of(context);
-    final selectedColor = Color.alphaBlend(
-      tokens.accent.withValues(alpha: theme.brightness == Brightness.dark ? 0.14 : 0.065),
-      tokens.surface,
-    );
     if (TvModeScope.isEnabled(context)) return _TvSourcePickerRow(owner: this);
+    final summary = _sourceSummary(source);
     FocusNode? menuFocus;
     return Semantics(
       button: true,
       selected: selected,
-      label: '${selected ? '当前数据源' : '选择数据源'}，${pinned ? '已置顶' : '未置顶'}，${source.displayName}',
+      label: '${selected ? '当前数据源' : '选择数据源'}，${pinned ? '常用，' : ''}${source.displayName}',
       child: GestureDetector(
         onLongPressStart: (details) => _showSourcePickerActions(context, details.globalPosition, pinned, onPinPressed, onWebViewAction),
         onSecondaryTapUp: (details) => _showSourcePickerActions(context, details.globalPosition, pinned, onPinPressed, onWebViewAction),
         child: MotionMaterial(
-          color: selected ? selectedColor : theme.colorScheme.surface,
+          color: selected ? tokens.accentSoft : tokens.surface,
           borderRadius: AppRadii.control,
           child: InkWell(
             key: ValueKey<String>('discovery-source-picker-${source.id}'),
             onTap: onPressed,
             borderRadius: AppRadii.control,
             child: Container(
-              constraints: const BoxConstraints(minHeight: 50),
-              padding: const EdgeInsets.only(left: 9),
-              decoration: BoxDecoration(
-                borderRadius: AppRadii.control,
-                border: Border.all(color: selected ? tokens.accent.withValues(alpha: 0.62) : tokens.divider),
-              ),
+              constraints: const BoxConstraints(minHeight: 54),
+              padding: const EdgeInsets.only(left: 10),
               child: Row(
                 children: <Widget>[
-                  SourceIcon(sourceId: source.id, displayName: source.displayName, iconUrl: source.iconUrl, size: 34, borderRadius: 8),
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      SourceIcon(sourceId: source.id, displayName: source.displayName, iconUrl: source.iconUrl, size: 34, borderRadius: 8),
+                      if (pinned)
+                        Positioned(
+                          right: -4,
+                          bottom: -4,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(color: selected ? tokens.accentSoft : tokens.surface, shape: BoxShape.circle),
+                            child: Padding(
+                              padding: const EdgeInsets.all(1),
+                              child: Icon(Icons.star_rounded, color: tokens.accent, size: 14),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                   const SizedBox(width: 9),
                   Expanded(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Flexible(
-                              child: Text(
-                                source.displayName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600, height: 1.2),
-                              ),
-                            ),
-                            if (selected) ...[const SizedBox(width: 3), Icon(Icons.check_rounded, color: tokens.accent, size: 16)],
-                            if (source.r18) ...[const SizedBox(width: 5), const SourceRatingBadge()],
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          _sourceSummary(source),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, height: 1.2),
-                        ),
+                        _SourceTitle(source: source, selected: selected),
+                        if (summary.isNotEmpty && summary != '--') ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(color: tokens.mutedText, height: 1.3),
+                          ),
+                        ],
                       ],
-                    ),
-                  ),
-                  if (source.contentKinds.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 4),
-                      child: SizedBox(
-                        width: source.contentKinds.length > 2 ? 32 : 15,
-                        child: Wrap(
-                          spacing: 2,
-                          runSpacing: 2,
-                          children: [
-                            for (final kind in source.contentKinds.toSet())
-                              Icon(
-                                kind.icon,
-                                semanticLabel: kind.label,
-                                size: 15,
-                                color: switch (kind) {
-                                  PluginContentKind.novel => tokens.accent,
-                                  PluginContentKind.manga => tokens.dataSourceAccent,
-                                  PluginContentKind.video => tokens.warning,
-                                  PluginContentKind.audio => tokens.success,
-                                },
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  MotionIconButtonSurface(
-                    child: IconButton(
-                      key: ValueKey<String>('discovery-source-picker-pin-${source.id}'),
-                      tooltip: pinned ? '取消置顶' : '置顶',
-                      onPressed: () => unawaited(onPinPressed()),
-                      visualDensity: VisualDensity.compact,
-                      icon: Icon(
-                        pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                        size: 19,
-                        color: pinned ? tokens.accent : tokens.mutedText,
-                      ),
                     ),
                   ),
                   MotionPopupMenuSurface(
@@ -468,7 +455,7 @@ class _SourcePickerRow extends StatelessWidget {
                       popUpAnimationStyle: motionDisabled(context) ? AnimationStyle.noAnimation : null,
                       key: ValueKey<String>('discovery-source-picker-actions-${source.id}'),
                       tooltip: '更多操作',
-                      style: IconButton.styleFrom(visualDensity: VisualDensity.compact),
+                      position: PopupMenuPosition.under,
                       onOpened: () => menuFocus = FocusManager.instance.primaryFocus,
                       onSelected: (action) => _handleSourcePickerAction(action, onPinPressed, onWebViewAction, returnFocus: menuFocus),
                       icon: Icon(Icons.more_vert_rounded, size: 20, color: tokens.mutedText),
@@ -481,6 +468,76 @@ class _SourcePickerRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 名称和标签共用第一行，独立分级不参与省略，第二行全部留给简介。
+class _SourceTitle extends StatelessWidget {
+  const _SourceTitle({required this.source, required this.selected});
+
+  final PluginSourceDescriptor source;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = AppThemeTokens.of(context);
+    final types = source.contentKinds.toSet().map((kind) => kind.label).toList();
+    final unit = MediaQuery.textScalerOf(context).scale(AppTypography.caption);
+    return Row(
+      children: [
+        Flexible(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final available = constraints.maxWidth - (selected ? 19 : 0);
+              final fullLabel = types.join('·');
+              final maxWidth = (available * .6).clamp(0.0, double.infinity);
+              final compact = types.length > 1 && unit * fullLabel.length + 12 > maxWidth;
+              final label = compact ? '${types.first} +${types.length - 1}' : fullLabel;
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      source.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(height: 1.3),
+                    ),
+                  ),
+                  if (selected) ...[const SizedBox(width: 3), Icon(Icons.check_rounded, color: tokens.accent, size: 16)],
+                  if (types.isNotEmpty) ...[
+                    const SizedBox(width: 5),
+                    Container(
+                      constraints: BoxConstraints(maxWidth: maxWidth),
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: selected ? tokens.accent.withValues(alpha: .12) : tokens.mutedSurface,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        label,
+                        key: ValueKey('source-types-${source.id}'),
+                        semanticsLabel: fullLabel,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          height: 1.1,
+                          letterSpacing: 0,
+                          color: selected ? tokens.accent : tokens.mutedText,
+                          fontWeight: AppTypography.medium,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+        ),
+        if (source.r18) ...[const SizedBox(width: 5), const SourceRatingBadge()],
+      ],
     );
   }
 }
@@ -506,7 +563,7 @@ class _SourceStatusBadge extends StatelessWidget {
             const SizedBox(width: 3),
             Text(
               label,
-              style: theme.textTheme.bodySmall?.copyWith(color: tokens.accent, fontWeight: FontWeight.w700, height: 1),
+              style: theme.textTheme.bodySmall?.copyWith(color: tokens.accent, fontWeight: AppTypography.medium, height: 1),
             ),
           ],
         ),
@@ -535,23 +592,16 @@ Future<void> _showSourcePickerActions(
 }
 
 List<PopupMenuEntry<_SourcePickerAction>> _sourcePickerActionItems(bool pinned) {
+  PopupMenuItem<_SourcePickerAction> item(_SourcePickerAction action, IconData icon, String label) {
+    return PopupMenuItem<_SourcePickerAction>(value: action, child: AppMenuLabel(icon, label));
+  }
+
   return <PopupMenuEntry<_SourcePickerAction>>[
-    PopupMenuItem<_SourcePickerAction>(
-      value: _SourcePickerAction.togglePin,
-      child: MotionListTile(leading: Icon(pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined), title: Text(pinned ? '取消置顶' : '置顶')),
-    ),
-    const PopupMenuItem<_SourcePickerAction>(
-      value: _SourcePickerAction.enterDebug,
-      child: MotionListTile(leading: Icon(Icons.open_in_browser_rounded), title: Text('进入 WebView 调试')),
-    ),
-    const PopupMenuItem<_SourcePickerAction>(
-      value: _SourcePickerAction.exitDebug,
-      child: MotionListTile(leading: Icon(Icons.close_rounded), title: Text('退出 WebView 调试')),
-    ),
-    const PopupMenuItem<_SourcePickerAction>(
-      value: _SourcePickerAction.show,
-      child: MotionListTile(leading: Icon(Icons.visibility_rounded), title: Text('显示 WebView')),
-    ),
+    item(_SourcePickerAction.togglePin, pinned ? Icons.star_rounded : Icons.star_border_rounded, pinned ? '移出常用' : '加入常用'),
+    const PopupMenuDivider(height: 8),
+    item(_SourcePickerAction.enterDebug, Icons.open_in_browser_rounded, '进入 WebView 调试'),
+    item(_SourcePickerAction.exitDebug, Icons.close_rounded, '退出 WebView 调试'),
+    item(_SourcePickerAction.show, Icons.visibility_outlined, '显示 WebView'),
   ];
 }
 

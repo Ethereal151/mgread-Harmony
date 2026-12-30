@@ -11,6 +11,7 @@ import 'package:mg_read/features/lan_sync/application/app_transfer_controller.da
 import 'package:mg_read/features/lan_sync/domain/app_transfer_qr_payload.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 
+import 'lan_sync_overview_widgets.dart';
 import 'lan_sync_qr_code.dart';
 
 class AppTransferRoleChooser extends StatelessWidget {
@@ -23,14 +24,14 @@ class AppTransferRoleChooser extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final cards = <Widget>[
-        _AppRoleCard(
+        LanSyncActionTile(
           key: const Key('app-transfer-send'),
           icon: Icons.mobile_friendly_rounded,
           title: '发送 App',
           description: '把本机安装包提供给相同平台的设备',
           onTap: onSend,
         ),
-        _AppRoleCard(
+        LanSyncActionTile(
           key: const Key('app-transfer-receive'),
           icon: Icons.system_update_alt_rounded,
           title: '获取 App',
@@ -152,48 +153,74 @@ class AppVersionComparisonCard extends StatelessWidget {
   final String remoteLabel;
 
   @override
-  Widget build(BuildContext context) => MotionCard(
-    key: const Key('app-transfer-version-comparison'),
-    child: Padding(
-      padding: const EdgeInsets.all(AppSpacing.regular),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Text('核对 App 版本', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: AppSpacing.compact),
-          _VersionRow(label: localLabel, value: local),
-          const SizedBox(height: AppSpacing.unit),
-          _VersionRow(label: remoteLabel, value: remote),
-          if (pairingCode != null) ...<Widget>[
-            const Divider(height: AppSpacing.section),
-            const Text('两台设备应显示相同确认码', textAlign: TextAlign.center),
-            const SizedBox(height: AppSpacing.compact),
-            SelectableText(
-              pairingCode!,
-              key: const Key('app-transfer-pairing-code'),
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700, letterSpacing: 5),
+  Widget build(BuildContext context) {
+    final samePlatform = local?.platform == remote?.platform && local != null;
+    return MotionMaterial(
+      key: const Key('app-transfer-version-comparison'),
+      color: AppThemeTokens.of(context).mutedSurface,
+      borderRadius: AppRadii.detailControl,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.regular),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: AppSpacing.compact,
+              children: [
+                Text('核对 App 版本', style: Theme.of(context).textTheme.titleSmall),
+                if (samePlatform)
+                  Text(
+                    local!.platform.name.toUpperCase(),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: AppThemeTokens.of(context).mutedText),
+                  ),
+              ],
             ),
+            const SizedBox(height: AppSpacing.regular),
+            _VersionRow(label: localLabel, value: local, showPlatform: !samePlatform),
+            const SizedBox(height: AppSpacing.compact),
+            _VersionRow(label: remoteLabel, value: remote, showPlatform: !samePlatform),
+            if (pairingCode != null) ...<Widget>[
+              const Divider(height: AppSpacing.section),
+              const Text('两台设备应显示相同确认码', textAlign: TextAlign.center),
+              const SizedBox(height: AppSpacing.compact),
+              SelectableText(
+                pairingCode!,
+                key: const Key('app-transfer-pairing-code'),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineMedium?.copyWith(letterSpacing: 5),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _VersionRow extends StatelessWidget {
-  const _VersionRow({required this.label, required this.value});
+  const _VersionRow({required this.label, required this.value, required this.showPlatform});
   final String label;
   final AppVersionInfo? value;
+  final bool showPlatform;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: <Widget>[
-      SizedBox(width: 84, child: Text(label, style: Theme.of(context).textTheme.bodySmall)),
-      Expanded(child: Text(value?.displayVersion ?? '--', style: Theme.of(context).textTheme.titleSmall)),
-      Text(value?.platform.name.toUpperCase() ?? '', style: Theme.of(context).textTheme.labelSmall),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final secondary = theme.textTheme.bodyMedium?.copyWith(color: AppThemeTokens.of(context).mutedText);
+    // A dialog can be narrower than the platform and build number combined.
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: AppSpacing.compact,
+      runSpacing: AppSpacing.unit,
+      children: [
+        Text(showPlatform && value != null ? '$label · ${value!.platform.name.toUpperCase()}' : label, style: secondary),
+        Text(value?.displayVersion ?? '--', style: theme.textTheme.titleSmall),
+      ],
+    );
+  }
 }
 
 class _AppStatusCard extends StatelessWidget {
@@ -244,41 +271,5 @@ class _AppHint extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MotionCard(
     child: MotionListTile(leading: const Icon(Icons.info_outline_rounded), title: Text(message)),
-  );
-}
-
-class _AppRoleCard extends StatelessWidget {
-  const _AppRoleCard({required this.icon, required this.title, required this.description, required this.onTap, super.key});
-  final IconData icon;
-  final String title;
-  final String description;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => MotionCard(
-    color: AppThemeTokens.of(context).featureSurface,
-    child: InkWell(
-      borderRadius: AppRadii.detailControl,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.regular),
-        child: Row(
-          children: <Widget>[
-            Icon(icon, color: AppThemeTokens.of(context).dataSourceAccent, size: 30),
-            const SizedBox(width: AppSpacing.regular),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                  const SizedBox(height: AppSpacing.unit),
-                  Text(description, style: Theme.of(context).textTheme.bodySmall),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
   );
 }

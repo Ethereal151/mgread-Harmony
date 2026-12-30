@@ -43,13 +43,14 @@ class _TvContentDetail extends StatelessWidget {
       excludedId: content.id,
     ).where((candidate) => candidate.contentKind == content.contentKind).toList();
     final labels = <String>{...content.categories, ...content.tags, ..._displayAttributes(content.attributes).map((value) => value.value)};
-    void play(PluginChapterSummary chapter, PluginChaptersResult chapters) => unawaited(
+    void play(PluginChapterSummary chapter, PluginChaptersResult chapters, {bool resume = false}) => unawaited(
       _openTextChapter(
         context,
         gateway: body.gateway,
         detail: detail,
         firstCatalogPage: chapters,
         chapter: chapter,
+        resume: resume,
         onTextChapterRequested: body.onTextChapterRequested,
         onComicChapterRequested: body.onComicChapterRequested,
         onAudioChapterRequested: body.onAudioChapterRequested,
@@ -102,7 +103,7 @@ class _TvContentDetail extends StatelessWidget {
                 autofocus: canPlay,
                 backgroundColor: canPlay ? theme.colorScheme.onSurface : tokens.mutedSurface,
                 padding: actionPadding,
-                onPressed: canPlay ? () => play(catalog.items.first, catalog) : null,
+                onPressed: canPlay ? () => play(catalog.items.first, catalog, resume: true) : null,
                 child: actionLabel(
                   audio ? Icons.play_arrow_rounded : Icons.menu_book_rounded,
                   body.isRefreshing
@@ -269,7 +270,7 @@ class _TvDetailSummary extends StatelessWidget {
             textAlign: align,
             maxLines: compact ? 2 : 3,
             overflow: TextOverflow.ellipsis,
-            style: (stacked ? text.headlineSmall : text.titleLarge)?.copyWith(fontWeight: FontWeight.w700),
+            style: stacked ? text.headlineSmall : text.titleLarge,
           ),
           const SizedBox(height: 8),
           Text(
@@ -321,9 +322,7 @@ class _TvDetailEpisodes extends StatelessWidget {
       final video = videoTitle != null;
       final scaler = MediaQuery.textScalerOf(context);
       final theme = Theme.of(context).textTheme;
-      final title = (constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint ? theme.titleMedium : theme.bodyLarge)?.copyWith(
-        fontWeight: FontWeight.w500,
-      );
+      final title = constraints.maxWidth >= AppSpacing.compactLayoutBreakpoint ? theme.titleMedium : theme.bodyLarge;
       final fontSize = scaler.scale(title?.fontSize ?? AppTypography.itemTitle);
       const gap = AppSpacing.regular;
       // Keep room for twelve full-width characters inside the focus ring.
@@ -358,7 +357,7 @@ class _TvDetailEpisodes extends StatelessWidget {
                               textAlign: TextAlign.center,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: theme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                              style: theme.titleMedium,
                             ),
                           ),
                         )

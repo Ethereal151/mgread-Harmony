@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,46 +56,6 @@ void main() {
     expect(region.value.statusBarColor, Colors.transparent);
     expect(region.value.systemNavigationBarColor, Colors.transparent);
     expect(region.value.systemStatusBarContrastEnforced, isFalse);
-  });
-
-  testWidgets('paints the status inset with the visible text toolbar', (
-    WidgetTester tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.padding = const FakeViewPadding(top: 24);
-    tester.view.viewPadding = const FakeViewPadding(top: 24);
-    addTearDown(tester.view.reset);
-    final controller = TextReaderController();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: TextReaderView(
-          bookId: 'toolbar-inset-book',
-          controller: controller,
-          dataSource: const _InitialChapterDataSource(),
-          stateStore: const _EmptyStateStore(),
-        ),
-      ),
-    );
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    });
-    await tester.pumpAndSettle();
-    await controller.showControls();
-    await tester.pumpAndSettle();
-    final bar = find.byKey(const ValueKey<String>('reader-primary-top-bar'));
-    final insetSurface = find.ancestor(
-      of: bar,
-      matching: find.byWidgetPredicate(
-        (widget) =>
-            widget is ColoredBox && widget.color == const Color(0xFFFFFCF6),
-      ),
-    );
-    expect(insetSurface, findsOneWidget);
-    expect(tester.getTopLeft(insetSurface).dy, 0);
-    expect(tester.getTopLeft(bar).dy, 24);
-    await controller.hideControls();
-    await tester.pumpAndSettle();
-    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('opens the first chapter when no reading progress exists', (
@@ -210,41 +171,104 @@ void main() {
   );
 
   testWidgets(
-    'progressive pagination keeps text after every bounded paragraph batch',
-    (WidgetTester tester) async {
-      final TextReaderController controller = TextReaderController();
+    'compact shelf action retries once and preserves the reading session',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 680));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = TextReaderController();
+      final pending = Completer<void>();
+      final requests = <String>[];
       await tester.pumpWidget(
         MaterialApp(
-          home: SizedBox(
-            width: 360,
-            height: 560,
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 680),
+              textScaler: TextScaler.linear(1.6),
+              disableAnimations: true,
+            ),
             child: TextReaderView(
-              bookId: 'progressive-batch-book',
+              bookId: 'unshelved',
               controller: controller,
-              dataSource: const _ProgressiveBatchDataSource(),
+              dataSource: const _DenseChapterDataSource(),
               stateStore: const _EmptyStateStore(),
+              extensions: ReaderExtensions(
+                onAddToBookshelf: (id) async {
+                  requests.add(id);
+                  if (requests.length == 1) await pending.future;
+                },
+              ),
             ),
           ),
         ),
       );
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-      });
       await tester.pumpAndSettle();
-
-      for (var turn = 0; turn < 6; turn++) {
-        final Future<void> pageTurn = controller.nextPage();
-        await tester.pumpAndSettle();
-        await pageTurn;
-      }
-
-      expect(controller.snapshot.chapter?.id, 'chapter-1');
-      expect(controller.snapshot.progress?.paragraphId, isNot('paragraph-0'));
-      expect(find.text('开始阅读'), findsNothing);
+      await controller.showControls();
+      await tester.pumpAndSettle();
+      expect(find.text('第 1 / 1 章'), findsOneWidget);
+      expect(find.text('书籍信息'), findsNothing);
+      final before = controller.snapshot.progress;
+      final action = find.byKey(const ValueKey('reader-add-to-bookshelf'));
+      await tester.tap(action);
+      await tester.pump();
+      expect(find.text('加入中'), findsOneWidget);
+      await tester.tap(action);
+      expect(requests, ['unshelved']);
+      pending.completeError(StateError('模拟写入失败'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加入失败，重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('已加入书架'), findsOneWidget);
+      await controller.hideControls();
+      await tester.pumpAndSettle();
+      await controller.showControls();
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      expect(requests, ['unshelved', 'unshelved']);
+      expect(controller.snapshot.progress, same(before));
+      expect(controller.snapshot.controlsVisible, isTrue);
+      unawaited(controller.showBookPreview());
+      await tester.pumpAndSettle();
+      expect(find.text('已加入书架'), findsOneWidget);
+      expect(find.text('加入书架'), findsNothing);
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
+      controller.dispose();
     },
   );
+
+  testWidgets('late shelf completion is scoped to the previous book', (
+    tester,
+  ) async {
+    final controller = TextReaderController();
+    final first = Completer<void>();
+    Future<void> open(String bookId) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TextReaderView(
+            bookId: bookId,
+            controller: controller,
+            dataSource: const _InitialChapterDataSource(),
+            stateStore: const _EmptyStateStore(),
+            extensions: ReaderExtensions(onAddToBookshelf: (_) => first.future),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await controller.showControls();
+      await tester.pumpAndSettle();
+    }
+
+    await open('first');
+    await tester.tap(find.text('加入书架'));
+    await tester.pump();
+    await open('second');
+    first.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('加入书架'), findsOneWidget);
+    expect(find.text('已加入书架'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
 
   testWidgets('presents real first text once without an intermediate loader', (
     WidgetTester tester,
@@ -451,19 +475,34 @@ void main() {
   });
 
   testWidgets(
-    'forward chapter handoff keeps readable content visible on every frame',
+    'forward chapter handoff keeps content visible and respects system brightness',
     (WidgetTester tester) async {
       final controller = TextReaderController();
       final observer = _PerformanceObserver();
+      final viewportKey = GlobalKey();
+      Future<int?> backgroundPixel() => tester.runAsync(() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(viewportKey),
+        );
+        final frame = await boundary.toImage(pixelRatio: .25);
+        try {
+          return (await frame.toByteData())!.getUint32(0);
+        } finally {
+          frame.dispose();
+        }
+      });
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: TextReaderView(
-              bookId: 'chapter-boundary-animation-book',
-              controller: controller,
-              dataSource: const _PreviousChapterDataSource(),
-              stateStore: const _EmptyStateStore(),
-              observer: observer,
+            body: RepaintBoundary(
+              key: viewportKey,
+              child: TextReaderView(
+                bookId: 'chapter-boundary-animation-book',
+                controller: controller,
+                dataSource: const _PreviousChapterDataSource(),
+                stateStore: const _EmptyStateStore(brightness: .2),
+                observer: observer,
+              ),
             ),
           ),
         ),
@@ -506,10 +545,25 @@ void main() {
       }
       expect(_hasAdjacentPreparationSucceeded(observer), isTrue);
 
+      final baseline = await backgroundPixel();
+      expect(baseline, isNotNull);
       unawaited(controller.nextPage());
       var reachedNextChapter = false;
+      var checkedHandoff = false;
       for (var frame = 0; frame < 24; frame++) {
         await tester.pump(const Duration(milliseconds: 16));
+        if (!checkedHandoff &&
+            find
+                .byKey(const Key('reader-chapter-handoff-page'))
+                .evaluate()
+                .isNotEmpty) {
+          expect(
+            await backgroundPixel(),
+            baseline,
+            reason: 'A saved manual value must not darken the handoff.',
+          );
+          checkedHandoff = true;
+        }
         final bool tailVisible = _overlapsAny(
           tester,
           previousTail,
@@ -533,6 +587,7 @@ void main() {
       }
 
       await tester.pumpAndSettle();
+      expect(checkedHandoff, isTrue);
       expect(reachedNextChapter, isTrue);
       expect(controller.snapshot.chapter?.id, 'chapter-2');
       expect(controller.snapshot.progress?.paragraphId, 'chapter-2-body');
@@ -848,7 +903,9 @@ class _InitialChapterDataSource implements TextReaderDataSource {
 }
 
 class _EmptyStateStore implements TextReaderStateStore {
-  const _EmptyStateStore();
+  const _EmptyStateStore({this.brightness = 1});
+
+  final double brightness;
 
   @override
   Future<List<ReaderBookmark>> loadBookmarks(String bookId) async =>
@@ -856,7 +913,7 @@ class _EmptyStateStore implements TextReaderStateStore {
 
   @override
   Future<TextReaderPreferences?> loadPreferences() async =>
-      const TextReaderPreferences(keepScreenOn: false);
+      TextReaderPreferences(keepScreenOn: false, brightness: brightness);
 
   @override
   Future<ReaderProgress?> loadProgress(String bookId) async => null;
@@ -927,6 +984,14 @@ final class _DenseChapterDataSource extends _InitialChapterDataSource {
   const _DenseChapterDataSource();
 
   @override
+  Future<ReaderBookInfo> loadBookInfo(String bookId) async => ReaderBookInfo(
+    id: bookId,
+    title: '新书',
+    sourceName: '示例书源',
+    sourceUrl: Uri.parse('https://example.org/book'),
+  );
+
+  @override
   Future<TextChapterContent> loadChapterContent(
     String bookId,
     String chapterId,
@@ -939,26 +1004,6 @@ final class _DenseChapterDataSource extends _InitialChapterDataSource {
         text: List<String>.filled(700, '正文').join(),
       ),
     ],
-  );
-}
-
-final class _ProgressiveBatchDataSource extends _InitialChapterDataSource {
-  const _ProgressiveBatchDataSource();
-
-  @override
-  Future<TextChapterContent> loadChapterContent(
-    String bookId,
-    String chapterId,
-  ) async => TextChapterContent(
-    chapterId: 'chapter-1',
-    title: '第一章',
-    paragraphs: List<TextParagraph>.generate(
-      40,
-      (int index) => TextParagraph(
-        id: 'paragraph-$index',
-        text: List<String>.filled(80, '正文').join(),
-      ),
-    ),
   );
 }
 

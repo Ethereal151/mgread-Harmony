@@ -59,9 +59,7 @@ class _RecommendationsSectionState extends State<_RecommendationsSection> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            Expanded(
-              child: Text('猜你喜欢', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-            ),
+            Expanded(child: Text('猜你喜欢', style: theme.textTheme.titleMedium)),
             Semantics(
               button: true,
               label: '换一换推荐内容',
@@ -75,7 +73,7 @@ class _RecommendationsSectionState extends State<_RecommendationsSection> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Text('换一换', style: theme.textTheme.bodyMedium),
+                      Text('换一换', style: theme.textTheme.bodyMedium?.copyWith(color: tokens.mutedText)),
                       const SizedBox(width: 4),
                       Icon(Icons.refresh_rounded, size: 18, color: tokens.mutedText),
                     ],
@@ -143,7 +141,6 @@ class _RecommendationCard extends StatelessWidget {
           child: SizedBox(
             width: 96,
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 DiscoveryBookCover(
@@ -165,14 +162,16 @@ class _RecommendationCard extends StatelessWidget {
                   softWrap: false,
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  content.author ?? '作者未知',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  softWrap: false,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppThemeTokens.of(context).mutedText),
-                ),
+                if (content.author?.trim() case final author? when author.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    author,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppThemeTokens.of(context).mutedText),
+                  ),
+                ],
               ],
             ),
           ),
@@ -186,11 +185,6 @@ class _DetailTag extends StatelessWidget {
   const _DetailTag({required this.label});
   final String label;
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(color: AppThemeTokens.of(context).mutedSurface, borderRadius: AppRadii.pill),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
-      child: Text(label, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppThemeTokens.of(context).mutedText)),
-    ),
-  );
+  Widget build(BuildContext context) =>
+      Text(label, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: AppThemeTokens.of(context).mutedText));
 }

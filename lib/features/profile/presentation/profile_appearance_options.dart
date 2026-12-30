@@ -1,8 +1,8 @@
 part of 'profile_general_setting_page.dart';
 
-/// 外观选项使用同一选择样式与可伸缩命中区；所有状态经显式回调写回设置。
-class _AppearanceChoiceGroup extends StatelessWidget {
-  const _AppearanceChoiceGroup({required this.keyPrefix, required this.value, required this.options, required this.onChanged, super.key});
+/// 外观与音频偏好共用选择样式与可伸缩命中区；所有状态经显式回调写回设置。
+class _PreferenceChoiceGroup extends StatelessWidget {
+  const _PreferenceChoiceGroup({required this.keyPrefix, required this.value, required this.options, required this.onChanged, super.key});
 
   final String keyPrefix;
   final String value;
@@ -33,61 +33,70 @@ class _AppearanceChoiceGroup extends StatelessWidget {
         ],
       );
     }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 同行用独立的图标和文字两行。宽度不足时切换为带文字的整行按钮。
+        final longest = options.fold<int>(0, (length, option) => option.$2.length > length ? option.$2.length : length);
+        final labelWidth = MediaQuery.textScalerOf(context).scale(AppTypography.body) * longest;
+        final vertical = constraints.maxWidth / options.length < labelWidth + AppSpacing.comfortable;
+        final choices = [for (final (id, name, icon) in options) _option(context, id, name, icon, vertical: vertical)];
+        if (vertical) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: choices);
+        }
+        return Row(children: [for (final choice in choices) Expanded(child: choice)]);
+      },
+    );
+  }
+
+  Widget _option(BuildContext context, String id, String name, IconData icon, {required bool vertical}) {
+    final selected = value == id;
     final tokens = AppThemeTokens.of(context);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < options.length; i++) ...[
-          if (i > 0) const SizedBox(width: AppSpacing.compact),
-          Expanded(
-            child: Semantics(
-              selected: value == options[i].$1,
-              child: AnimatedContainer(
-                duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
-                curve: AppMotion.navigationCurve,
-                decoration: ShapeDecoration(
-                  color: value == options[i].$1 ? tokens.accentSoft : tokens.mutedSurface,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: AppRadii.detailControl,
-                    side: BorderSide(color: value == options[i].$1 ? tokens.accent : tokens.divider),
+    final color = selected ? tokens.accent : tokens.mutedText;
+    final leading = Icon(icon, color: color, size: AppSpacing.section);
+    final label = Text(
+      name,
+      textAlign: TextAlign.center,
+      style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: color),
+    );
+    return Semantics(
+      selected: selected,
+      button: true,
+      inMutuallyExclusiveGroup: true,
+      child: InkWell(
+        key: Key('$keyPrefix-$id'),
+        borderRadius: AppRadii.control,
+        onTap: () => onChanged(id),
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.compact),
+          child: vertical
+              ? ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: AppSpacing.minimumTouchTarget - AppSpacing.comfortable),
+                  child: Row(
+                    children: [
+                      leading,
+                      const SizedBox(width: AppSpacing.regular),
+                      Expanded(child: Text(name, style: label.style)),
+                      if (selected) Icon(Icons.check_rounded, color: color),
+                    ],
                   ),
-                ),
-                child: MotionMaterial(
-                  color: Colors.transparent,
-                  borderRadius: AppRadii.detailControl,
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: Key('$keyPrefix-${options[i].$1}'),
-                    onTap: () => onChanged(options[i].$1),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit, vertical: AppSpacing.regular),
-                      child: Column(
-                        children: [
-                          AnimatedScale(
-                            scale: value == options[i].$1 ? 1.08 : 1,
-                            duration: AppMotion.effectiveDuration(context, AppMotion.micro),
-                            curve: AppMotion.navigationCurve,
-                            child: Icon(options[i].$3, color: value == options[i].$1 ? tokens.accent : tokens.mutedText),
-                          ),
-                          const SizedBox(height: AppSpacing.compact),
-                          Text(
-                            options[i].$2,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: value == options[i].$1 ? tokens.accent : null,
-                              fontWeight: value == options[i].$1 ? FontWeight.w700 : FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
+                )
+              : Column(
+                  children: [
+                    leading,
+                    const SizedBox(height: AppSpacing.compact),
+                    label,
+                    const SizedBox(height: AppSpacing.compact),
+                    AnimatedContainer(
+                      duration: AppMotion.effectiveDuration(context, AppMotion.navigationSelection),
+                      curve: AppMotion.navigationCurve,
+                      width: selected ? AppSpacing.section : 0,
+                      height: 2,
+                      decoration: BoxDecoration(color: tokens.accent, borderRadius: AppRadii.pill),
                     ),
-                  ),
+                  ],
                 ),
-              ),
-            ),
-          ),
-        ],
-      ],
+        ),
+      ),
     );
   }
 }
@@ -98,5 +107,5 @@ class _AppearanceFieldLabel extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) => Text(text, style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600));
+  Widget build(BuildContext context) => Semantics(header: true, child: Text(text, style: Theme.of(context).textTheme.titleMedium));
 }

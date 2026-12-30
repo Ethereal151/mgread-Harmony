@@ -46,79 +46,98 @@ class _ShelfActionBarState extends State<_ShelfActionBar> {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
-    final bool isPrivate = widget.shelfState == SourceDetailShelfState.private;
-    final shape = RoundedRectangleBorder(borderRadius: AppRadii.control);
-    ButtonStyle style(Color foreground, Color border) => OutlinedButton.styleFrom(
-      minimumSize: const Size.fromHeight(50),
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.unit),
-      foregroundColor: _isRunning ? tokens.mutedText : foreground,
-      side: BorderSide(color: _isRunning ? tokens.divider : border),
-      shape: shape,
+    final colors = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        TextButton.icon(
+          key: const Key('source-detail-refresh-action'),
+          onPressed: _isRunning ? null : () => _run(SourceShelfAction.refresh),
+          icon: _isRefreshing
+              ? const SizedBox.square(dimension: 18, child: MotionCircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.refresh_rounded),
+          label: Text(_isRefreshing ? '刷新中' : '刷新'),
+          style: TextButton.styleFrom(foregroundColor: tokens.mutedText, minimumSize: const Size(0, AppSpacing.minimumTouchTarget)),
+        ),
+        const SizedBox(width: AppSpacing.compact),
+        Expanded(
+          child: OutlinedButton.icon(
+            key: const Key('source-detail-start-reading'),
+            onPressed: _isRunning || !widget.canStartReading ? null : _startReading,
+            icon: const Icon(Icons.menu_book_rounded),
+            label: const Text('开始阅读'),
+            style:
+                OutlinedButton.styleFrom(
+                  foregroundColor: colors.onPrimaryContainer,
+                  backgroundColor: tokens.accentSoft,
+                  disabledBackgroundColor: tokens.mutedSurface,
+                  minimumSize: const Size(0, AppSpacing.minimumTouchTarget),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
+                  shape: const RoundedRectangleBorder(borderRadius: AppRadii.control),
+                ).copyWith(
+                  side: WidgetStateBorderSide.resolveWith(
+                    (states) => states.contains(WidgetState.focused) ? BorderSide(color: tokens.focusRing, width: 3) : BorderSide.none,
+                  ),
+                ),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.compact),
+        MotionIconButtonSurface(
+          child: IconButton(
+            key: const Key('source-detail-shelf-menu'),
+            tooltip: '更多书架操作',
+            onPressed: _isRunning ? null : _showShelfMenu,
+            icon: const Icon(Icons.more_horiz_rounded),
+          ),
+        ),
+      ],
     );
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        const int columnCount = 3;
-        final actionWidth = (constraints.maxWidth - AppSpacing.compact * (columnCount - 1)) / columnCount;
-        return Wrap(
-          spacing: AppSpacing.compact,
-          runSpacing: AppSpacing.compact,
-          children: <Widget>[
-            SizedBox(
-              width: actionWidth,
-              child: OutlinedButton.icon(
-                key: const Key('source-detail-refresh-action'),
-                onPressed: _isRunning ? null : () => _run(SourceShelfAction.refresh),
-                icon: _isRefreshing
-                    ? const SizedBox.square(dimension: 18, child: MotionCircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.refresh_rounded),
-                label: Text(_isRefreshing ? '刷新中' : '刷新'),
-                style: style(tokens.accent, tokens.accent),
-              ),
-            ),
-            SizedBox(
-              width: actionWidth,
-              child: OutlinedButton.icon(
+  }
+
+  Future<void> _showShelfMenu() async {
+    final isPrivate = widget.shelfState == SourceDetailShelfState.private;
+    final action = await showModalBottomSheet<SourceShelfAction>(
+      context: context,
+      enableDrag: !motionDisabled(context),
+      sheetAnimationStyle: AppMotion.overlayStyle(context),
+      showDragHandle: true,
+      builder: motionOverlayBuilder(
+        context,
+        (context) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              MotionListTile(
                 key: const Key('source-detail-privacy-action'),
-                onPressed: _isRunning ? null : () => _run(isPrivate ? SourceShelfAction.cancelPrivate : SourceShelfAction.setPrivate),
-                icon: Icon(isPrivate ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                label: Text(isPrivate ? '取消隐私' : '隐私'),
-                style: style(tokens.mutedText, tokens.divider),
+                leading: Icon(isPrivate ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                title: Text(isPrivate ? '取消隐私' : '设为隐私'),
+                onTap: () => Navigator.pop(context, isPrivate ? SourceShelfAction.cancelPrivate : SourceShelfAction.setPrivate),
               ),
-            ),
-            SizedBox(
-              width: actionWidth,
-              child: OutlinedButton.icon(
+              MotionListTile(
                 key: const Key('source-detail-cover-blur-action'),
-                onPressed: _isRunning ? null : () => _run(SourceShelfAction.toggleCoverBlur),
-                icon: Icon(_isCoverBlurred ? Icons.blur_off_rounded : Icons.blur_on_rounded),
-                label: Text(_isCoverBlurred ? '取消模糊' : '模糊封面'),
-                style: style(tokens.mutedText, tokens.divider),
+                leading: Icon(_isCoverBlurred ? Icons.blur_off_rounded : Icons.blur_on_rounded),
+                title: Text(_isCoverBlurred ? '取消模糊' : '模糊封面'),
+                onTap: () => Navigator.pop(context, SourceShelfAction.toggleCoverBlur),
               ),
-            ),
-            SizedBox(
-              width: actionWidth,
-              child: OutlinedButton.icon(
+              const Divider(height: 1),
+              MotionListTile(
                 key: const Key('source-detail-delete-action'),
-                onPressed: _isRunning ? null : () => _confirmDelete(context),
-                icon: const Icon(Icons.delete_outline_rounded),
-                label: const Text('删除'),
-                style: style(Theme.of(context).colorScheme.error, Theme.of(context).colorScheme.error.withValues(alpha: .58)),
+                leading: const Icon(Icons.playlist_remove_rounded),
+                title: const Text('移出'),
+                textColor: Theme.of(context).colorScheme.error,
+                iconColor: Theme.of(context).colorScheme.error,
+                onTap: () => Navigator.pop(context, SourceShelfAction.delete),
               ),
-            ),
-            SizedBox(
-              width: actionWidth,
-              child: OutlinedButton.icon(
-                key: const Key('source-detail-start-reading'),
-                onPressed: _isRunning || !widget.canStartReading ? null : _startReading,
-                icon: const Icon(Icons.menu_book_rounded),
-                label: const Text('开始阅读'),
-                style: style(tokens.accent, tokens.accent),
-              ),
-            ),
-          ],
-        );
-      },
+            ],
+          ),
+        ),
+      ),
     );
+    if (action == null || !mounted || _isRunning) return;
+    if (action == SourceShelfAction.delete) {
+      await _confirmDelete(context);
+    } else {
+      await _run(action);
+    }
   }
 
   Future<void> _startReading() async {

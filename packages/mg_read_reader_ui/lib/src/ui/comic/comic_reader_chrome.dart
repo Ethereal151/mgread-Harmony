@@ -41,19 +41,25 @@ extension _ComicReaderChrome on _ComicReaderViewState {
 
   Widget _buildReadingSurface(ReaderPalette palette) {
     if (!_loading && _failure == null && _window.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              ComicReaderStrings.noChapters,
-              style: TextStyle(color: palette.secondaryText),
+      return ColoredBox(
+        color: _comicReaderChromeColor,
+        child: Center(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ReaderPanelMessage(
+                  palette: palette,
+                  icon: Icons.collections_bookmark_outlined,
+                  title: ComicReaderStrings.noChapters,
+                ),
+                FilledButton.tonal(
+                  onPressed: () => unawaited(_requestExit()),
+                  child: const Text(ComicReaderStrings.back),
+                ),
+              ],
             ),
-            TextButton(
-              onPressed: () => unawaited(_requestExit()),
-              child: const Text(ComicReaderStrings.back),
-            ),
-          ],
+          ),
         ),
       );
     }
@@ -100,7 +106,7 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                           leadingScrollOffset:
                               _topPadding + _entryStarts[index],
                         ),
-                        _ComicBoundaryEntry() => _buildBoundary(entry, palette),
+                        _ComicBoundaryEntry() => _buildBoundary(entry),
                       };
                     },
                     childCount: entries.length,
@@ -133,7 +139,7 @@ extension _ComicReaderChrome on _ComicReaderViewState {
             child: _buildImageTile(entry, palette, pageMode: true),
           ),
           _ComicBoundaryEntry() => SizedBox.expand(
-            child: Center(child: _buildBoundary(entry, palette)),
+            child: Center(child: _buildBoundary(entry)),
           ),
           _ComicHeaderEntry() => const SizedBox.shrink(),
         };
@@ -191,10 +197,9 @@ extension _ComicReaderChrome on _ComicReaderViewState {
             entry.chapter.info.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            style: ReaderSettingsTokens.titleStyle.copyWith(
               color: const Color(0xFF242424),
               fontSize: 15,
-              fontWeight: FontWeight.w600,
             ),
           ),
         ),
@@ -218,17 +223,21 @@ extension _ComicReaderChrome on _ComicReaderViewState {
     );
   }
 
-  Widget _buildBoundary(_ComicBoundaryEntry entry, ReaderPalette palette) {
+  Widget _buildBoundary(_ComicBoundaryEntry entry) {
+    // The page stays white even when the toolbar and sheets are dark.
+    const pageAccent = Color(0xFF32618A);
+    final actionStyle = TextButton.styleFrom(foregroundColor: pageAccent);
     return SizedBox(
       height: _ComicReaderViewState._boundaryExtent,
       child: Center(
         child: entry.atEnd
-            ? Text(
+            ? const Text(
                 ComicReaderStrings.endOfBook,
-                style: TextStyle(color: palette.secondaryText),
+                style: TextStyle(color: Color(0xFF60666D)),
               )
             : entry.failure != null
             ? TextButton.icon(
+                style: actionStyle,
                 onPressed: () => unawaited(_loadNextAdjacent(entry.index)),
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text(ComicReaderStrings.retry),
@@ -237,9 +246,13 @@ extension _ComicReaderChrome on _ComicReaderViewState {
             ? const SizedBox(
                 width: 24,
                 height: 24,
-                child: MotionCircularProgressIndicator(strokeWidth: 2),
+                child: MotionCircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: pageAccent,
+                ),
               )
             : TextButton(
+                style: actionStyle,
                 onPressed: () => unawaited(_loadNextAdjacent(entry.index)),
                 child: const Text(ComicReaderStrings.loadMore),
               ),
@@ -262,7 +275,7 @@ extension _ComicReaderChrome on _ComicReaderViewState {
               alignment: Alignment.topCenter,
               child: SizedBox(
                 width: double.infinity,
-                child: ColoredBox(
+                child: MotionMaterial(
                   color: _comicReaderChromeColor,
                   child: SafeArea(
                     bottom: false,
@@ -275,12 +288,6 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                           ),
                           height: 54,
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          decoration: const BoxDecoration(
-                            color: _comicReaderChromeColor,
-                            border: Border(
-                              bottom: BorderSide(color: Color(0x243A3D40)),
-                            ),
-                          ),
                           child: Row(
                             children: <Widget>[
                               _chromeButton(
@@ -297,10 +304,11 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                                   _currentChapter?.title ?? _book?.title ?? '',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: palette.text,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                                  style: ReaderSettingsTokens.titleStyle
+                                      .copyWith(
+                                        color: palette.text,
+                                        fontSize: 16,
+                                      ),
                                 ),
                               ),
                               _chromeButton(
@@ -321,6 +329,17 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                                         : null,
                                     key: _comicOverflowMenuKey,
                                     tooltip: ComicReaderStrings.more,
+                                    position: PopupMenuPosition.under,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 192,
+                                      maxWidth: 280,
+                                    ),
+                                    color: _comicReaderChromeColor,
+                                    surfaceTintColor: Colors.transparent,
+                                    elevation: 2,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(16),
+                                    ),
                                     icon: const Icon(Icons.more_vert_rounded),
                                     onSelected: (_ComicOverflowAction action) {
                                       switch (action) {
@@ -340,18 +359,13 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                                               enabled:
                                                   !_loading &&
                                                   _currentChapter != null,
-                                              child: const Row(
-                                                children: <Widget>[
-                                                  Icon(
-                                                    Icons.refresh_rounded,
-                                                    size: 20,
-                                                  ),
-                                                  SizedBox(width: 12),
-                                                  Text(
-                                                    ComicReaderStrings
-                                                        .reloadChapter,
-                                                  ),
-                                                ],
+                                              child: ReaderMenuEntry(
+                                                palette: palette,
+                                                icon: const Icon(
+                                                  Icons.refresh_rounded,
+                                                ),
+                                                label: ComicReaderStrings
+                                                    .reloadChapter,
                                               ),
                                             ),
                                           if (widget.bookRefreshCapability !=
@@ -360,26 +374,22 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                                               value: _ComicOverflowAction
                                                   .refreshBook,
                                               enabled: !_bookRefreshLoading,
-                                              child: Row(
-                                                children: <Widget>[
-                                                  _bookRefreshLoading
-                                                      ? const SizedBox.square(
-                                                          dimension: 20,
-                                                          child:
-                                                              MotionCircularProgressIndicator(
-                                                                strokeWidth: 2,
-                                                              ),
-                                                        )
-                                                      : const Icon(
-                                                          Icons.sync_rounded,
-                                                          size: 20,
-                                                        ),
-                                                  const SizedBox(width: 12),
-                                                  const Text(
-                                                    ComicReaderStrings
-                                                        .refreshBook,
-                                                  ),
-                                                ],
+                                              child: ReaderMenuEntry(
+                                                palette: palette,
+                                                icon: _bookRefreshLoading
+                                                    ? const SizedBox.square(
+                                                        dimension: 20,
+                                                        child:
+                                                            MotionCircularProgressIndicator(
+                                                              strokeWidth: 2,
+                                                            ),
+                                                      )
+                                                    : const Icon(
+                                                        Icons.sync_rounded,
+                                                        size: 20,
+                                                      ),
+                                                label: ComicReaderStrings
+                                                    .refreshBook,
                                               ),
                                             ),
                                         ],
@@ -391,6 +401,12 @@ extension _ComicReaderChrome on _ComicReaderViewState {
                         ReaderSourceStrip(
                           key: const ValueKey<String>(
                             'comic-reader-source-strip',
+                          ),
+                          shelfAction: _bookshelfAction.button(
+                            bookId: widget.bookId,
+                            palette: palette,
+                            onAdd: widget.onAddToBookshelf,
+                            onFailure: _reportFailure,
                           ),
                           sourceName: _book?.sourceName,
                           sourceUrl: _book?.sourceUrl?.toString(),
@@ -418,18 +434,12 @@ extension _ComicReaderChrome on _ComicReaderViewState {
               alignment: Alignment.bottomCenter,
               child: SizedBox(
                 width: double.infinity,
-                child: ColoredBox(
+                child: MotionMaterial(
                   color: _comicReaderChromeColor,
                   child: SafeArea(
                     top: false,
-                    child: Container(
+                    child: SizedBox(
                       height: 70,
-                      decoration: const BoxDecoration(
-                        color: _comicReaderChromeColor,
-                        border: Border(
-                          top: BorderSide(color: Color(0x243A3D40)),
-                        ),
-                      ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         children: <Widget>[
@@ -529,7 +539,13 @@ extension _ComicReaderChrome on _ComicReaderViewState {
             children: <Widget>[
               Icon(icon, size: 22),
               const SizedBox(height: 3),
-              Text(label, style: const TextStyle(fontSize: 11)),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: ReaderSettingsTokens.regular,
+                ),
+              ),
             ],
           ),
         ),
@@ -539,7 +555,7 @@ extension _ComicReaderChrome on _ComicReaderViewState {
 
   Widget _buildLoadingOverlay(ReaderPalette palette) {
     return ColoredBox(
-      color: const Color(0xFF101112),
+      color: palette.background,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -562,43 +578,57 @@ extension _ComicReaderChrome on _ComicReaderViewState {
   Widget _buildFailureOverlay(ReaderPalette palette) {
     final ReaderFailure? failure = _failure;
     return ColoredBox(
-      color: const Color(0xFF101112),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.broken_image_outlined, color: palette.secondaryText),
-            const SizedBox(height: 12),
-            Text(
-              failure?.message ?? ComicReaderStrings.chapterFailed,
-              style: TextStyle(color: palette.text),
-            ),
-            if (failure?.location case final String location) ...<Widget>[
-              const SizedBox(height: 6),
-              Text(
-                '发生位置：$location',
-                key: const Key('comic-reader-status-location'),
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: palette.secondaryText),
+      color: palette.background,
+      child: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ReaderPanelMessage(
+                    palette: palette,
+                    icon: Icons.broken_image_outlined,
+                    title: failure?.message ?? ComicReaderStrings.chapterFailed,
+                  ),
+                  if (failure?.location case final String location) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Text(
+                      '发生位置：$location',
+                      key: const Key('comic-reader-status-location'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.secondaryText,
+                      ),
+                    ),
+                  ],
+                  if (failure?.code case final String code) ...<Widget>[
+                    const SizedBox(height: 3),
+                    Text(
+                      '诊断编号：$code',
+                      key: const Key('comic-reader-status-code'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.secondaryText,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: _currentChapter == null
+                        ? () => unawaited(_restart())
+                        : () => unawaited(_refreshCurrentChapter()),
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text(ComicReaderStrings.retry),
+                  ),
+                ],
               ),
-            ],
-            if (failure?.code case final String code) ...<Widget>[
-              const SizedBox(height: 3),
-              Text(
-                '诊断编号：$code',
-                key: const Key('comic-reader-status-code'),
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: palette.secondaryText),
-              ),
-            ],
-            const SizedBox(height: 10),
-            FilledButton.tonal(
-              onPressed: _currentChapter == null
-                  ? () => unawaited(_restart())
-                  : () => unawaited(_refreshCurrentChapter()),
-              child: const Text(ComicReaderStrings.retry),
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -616,7 +646,6 @@ extension _ComicReaderChrome on _ComicReaderViewState {
           decoration: BoxDecoration(
             color: palette.panel.withValues(alpha: .96),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: palette.divider),
           ),
           child: Row(
             children: <Widget>[
@@ -657,47 +686,6 @@ extension _ComicReaderChrome on _ComicReaderViewState {
         ),
       ),
     );
-  }
-
-  void _handleKeyEvent(KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return;
-    if (event.logicalKey == LogicalKeyboardKey.escape) {
-      unawaited(_requestExit());
-      return;
-    }
-    if (!_preferences.pageTurnShortcuts ||
-        _settingsVisible ||
-        _controlsVisible ||
-        (_isPageMode
-            ? !_pageController.hasClients
-            : !_scrollController.hasClients)) {
-      return;
-    }
-    final double delta = switch (event.logicalKey) {
-      LogicalKeyboardKey.arrowDown => 72,
-      LogicalKeyboardKey.arrowUp => -72,
-      LogicalKeyboardKey.arrowRight => _pageTurnDistance,
-      LogicalKeyboardKey.space when !HardwareKeyboard.instance.isShiftPressed =>
-        _pageTurnDistance,
-      LogicalKeyboardKey.enter => _pageTurnDistance,
-      LogicalKeyboardKey.pageDown => _pageTurnDistance,
-      LogicalKeyboardKey.arrowLeft => -_pageTurnDistance,
-      LogicalKeyboardKey.space => -_pageTurnDistance,
-      LogicalKeyboardKey.pageUp => -_pageTurnDistance,
-      LogicalKeyboardKey.audioVolumeDown => _pageTurnDistance,
-      LogicalKeyboardKey.audioVolumeUp => -_pageTurnDistance,
-      _ => 0,
-    };
-    if (delta == 0) return;
-    if (_isPageMode) {
-      final reverse =
-          _preferences.readingMode == ComicReadingMode.horizontalRightToLeft &&
-          (event.logicalKey == LogicalKeyboardKey.arrowRight ||
-              event.logicalKey == LogicalKeyboardKey.arrowLeft);
-      _turnPage((reverse ? -delta : delta).sign.toInt(), animate: false);
-    } else {
-      _scrollBy(delta);
-    }
   }
 
   Future<void> _addBookmark() async {

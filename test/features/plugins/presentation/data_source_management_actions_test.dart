@@ -117,21 +117,21 @@ void main() {
     await tester.pumpWidget(_host(_Gateway(), catalog: catalog, sourceTransfers: gateway));
     await tester.pumpAndSettle();
 
-    await _openTools(tester);
-    expect(find.byKey(const Key('data-source-check-updates')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('data-source-check-updates')));
+    expect(find.byKey(const Key('data-source-update')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('data-source-update')));
     await _pumpUntilVisible(tester, find.byKey(const Key('source-updates-confirm-overwrite')));
 
     expect(catalog.readCount, 1);
-    expect(find.text('发现 1 个数据源更新'), findsOneWidget);
-    expect(find.text('起点中文网  v1.0.0 → v1.1.0'), findsOneWidget);
+    expect(find.text('更新 1 个数据源？'), findsOneWidget);
+    final review = find.bySubtype<AlertDialog>();
+    expect(find.descendant(of: review, matching: find.text('起点中文网')), findsOneWidget);
+    expect(find.text('v1.0.0 → v1.1.0'), findsOneWidget);
     expect(gateway.importCalls, 0);
     await tester.tap(find.text('暂不更新'));
     await tester.pumpAndSettle();
     expect(gateway.importCalls, 0);
 
-    await _openTools(tester);
-    await tester.tap(find.byKey(const Key('data-source-check-updates')));
+    await tester.tap(find.byKey(const Key('data-source-update')));
     await _pumpUntilVisible(tester, find.byKey(const Key('source-updates-confirm-overwrite')));
     await tester.tap(find.byKey(const Key('source-updates-confirm-overwrite')));
     await _pumpUntilVisible(tester, find.text('数据源更新完成'));
@@ -142,6 +142,69 @@ void main() {
     expect(find.text('数据源更新完成'), findsOneWidget);
     expect(find.textContaining('已更新'), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('live update rows survive collapsing, a broken download and a slow installation on a narrow screen', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final first = StreamController<List<int>>();
+    final second = StreamController<List<int>>();
+    final gateway = _SourceTransferGateway(action: PluginTransferPlanAction.upgrade, receiverVersion: '1.0.0')
+      ..installation = Completer<void>();
+    final catalog = _CatalogReader(
+      SourceCollection([
+        for (final (index, stream) in [first.stream, second.stream].indexed)
+          SourceCollectionPlugin(
+            id: dataSourceManagementFixture.plugins[index].id,
+            name: dataSourceManagementFixture.plugins[index].displayName,
+            version: '1.1.0',
+            format: 'singleFile',
+            byteLength: 4,
+            checksum: '00000000',
+            openBytes: () => stream,
+          ),
+      ]),
+    );
+    await tester.pumpWidget(_host(_Gateway(), textScale: 1.5, catalog: catalog, sourceTransfers: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('data-source-update')));
+    await _pumpUntilVisible(tester, find.byKey(const Key('source-updates-confirm-overwrite')));
+    await tester.tap(find.byKey(const Key('source-updates-confirm-overwrite')));
+    await _pumpUntilVisible(tester, find.text('收起'));
+    first.add([1, 2]);
+    second.add([1]);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('下载中 50%'), findsOneWidget);
+    expect(find.text('下载中 25%'), findsOneWidget);
+    expect(gateway.importCalls, 0);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/source_install_progress_narrow.png'));
+    await tester.tap(find.text('收起'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('source-install-dialog')), findsNothing);
+    expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-update'))).onPressed, isNull);
+    await tester.tap(find.text('查看进度'));
+    await tester.pumpAndSettle();
+    second.addError(const SourceCollectionImportException('插件校验失败'));
+    unawaited(second.close());
+    await _pumpUntilVisible(tester, find.text('插件校验失败'));
+    first.add([3, 4]);
+    unawaited(first.close());
+    await _pumpUntilVisible(tester, find.text('安装中'));
+    expect(gateway.importCalls, 1);
+    expect(gateway.importedIds, ['org.mgread.qidian']);
+    expect(find.text('已更新'), findsNothing);
+    gateway.installation!.complete();
+    await _pumpUntilVisible(tester, find.text('数据源更新部分失败'));
+    await tester.pumpAndSettle();
+    expect(find.text('已更新'), findsOneWidget);
+    expect(find.text('插件校验失败'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.text('查看结果'), findsNothing);
+    expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-update'))).onPressed, isNotNull);
     expect(tester.takeException(), isNull);
   });
 
@@ -156,19 +219,21 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await _openTools(tester);
-    await tester.tap(find.byKey(const Key('data-source-check-updates')));
+    await tester.tap(find.byKey(const Key('data-source-update')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(catalog.readCount, 1);
     expect(find.text('正在检查数据源更新'), findsWidgets);
     expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-add'))).onPressed, isNull);
+    expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-update'))).onPressed, isNull);
     await _openTools(tester, settling: false);
-    expect(tester.widget<ListTile>(find.byKey(const Key('data-source-check-updates'))).onTap, isNull);
-    expect(tester.widget<ListTile>(find.byKey(const Key('data-source-clear-all'))).onTap, isNull);
+    await _revealRemoval(tester);
+    await _expectToolEnabled(tester, 'data-source-clear-all', false);
     catalog.pending!.complete(catalog.collection);
     await tester.pumpAndSettle();
-    expect(tester.widget<ListTile>(find.byKey(const Key('data-source-check-updates'))).onTap, isNotNull);
+    Navigator.of(tester.element(find.text('数据源工具'))).pop();
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-update'))).onPressed, isNotNull);
     expect(tester.takeException(), isNull);
   });
 
@@ -198,8 +263,7 @@ void main() {
     await tester.pumpWidget(_host(_Gateway(), catalog: catalog, sourceTransfers: gateway));
     await tester.pumpAndSettle();
 
-    await _openTools(tester);
-    await tester.tap(find.byKey(const Key('data-source-check-updates')));
+    await tester.tap(find.byKey(const Key('data-source-update')));
     await tester.pumpAndSettle();
 
     expect(catalog.readCount, 1);
@@ -220,19 +284,48 @@ void main() {
     await tester.pumpWidget(_host(_Gateway(), catalog: catalog, sourceTransfers: gateway));
     await tester.pumpAndSettle();
 
-    await _openTools(tester);
-    await tester.tap(find.byKey(const Key('data-source-check-updates')));
+    await tester.tap(find.byKey(const Key('data-source-update')));
     await _pumpUntilVisible(tester, find.text('检查更新失败，请检查网络后重试。'));
 
     expect(gateway.importCalls, 0);
     await tester.pumpAndSettle();
     gateway.planFailure = null;
     await tester.tap(find.text('重新检查'));
-    await _pumpUntilVisible(tester, find.text('发现 1 个数据源更新'));
+    await _pumpUntilVisible(tester, find.text('更新 1 个数据源？'));
     expect(catalog.readCount, 2);
     expect(gateway.importCalls, 0);
     await tester.pump(const Duration(seconds: 1));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('online shortcut opens the catalog directly without installing anything on cancel', (tester) async {
+    final catalog = _CatalogReader(_catalog('1.1.0'));
+    final transfers = _SourceTransferGateway(action: PluginTransferPlanAction.upgrade, receiverVersion: '1.0.0');
+    await tester.pumpWidget(_host(_Gateway(), catalog: catalog, sourceTransfers: transfers));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('data-source-online')));
+    await _pumpUntilVisible(tester, find.byKey(const Key('source-collection-search')));
+    // 选择期间导入锁持有，列表的未定进度动画会一直播放。
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(catalog.readCount, 1);
+    expect(find.byKey(const Key('data-source-add-node')), findsNothing);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(transfers.importCalls, 0);
+    expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-online'))).onPressed, isNotNull);
+  });
+
+  testWidgets('cache and issue shortcuts close the tools sheet before navigating', (tester) async {
+    final destinations = <String>[];
+    await tester.pumpWidget(_host(_Gateway(), onLogs: () => destinations.add('logs'), onCache: () => destinations.add('cache')));
+    await tester.pumpAndSettle();
+    for (final key in ['data-source-diagnostics', 'data-source-cache']) {
+      await _openTools(tester);
+      await tester.tap(find.byKey(Key(key)));
+      await tester.pumpAndSettle();
+      expect(find.text('数据源工具'), findsNothing);
+    }
+    expect(destinations, ['logs', 'cache']);
   });
 
   testWidgets('tools route to diagnostics and help after closing the sheet', (tester) async {
@@ -255,6 +348,7 @@ void main() {
     await tester.pumpWidget(_host(gateway));
     await tester.pumpAndSettle();
     await _openTools(tester);
+    await _revealRemoval(tester);
     await tester.tap(find.byKey(const Key('data-source-clear-all')));
     await tester.pumpAndSettle();
     expect(find.textContaining('将删除 6 个'), findsOneWidget);
@@ -263,6 +357,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.removals, 0);
     await _openTools(tester);
+    await _revealRemoval(tester);
     await tester.tap(find.byKey(const Key('data-source-clear-all')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('data-source-clear-all-confirm')));
@@ -285,7 +380,7 @@ void main() {
     await tester.tap(find.byKey(const Key('data-source-add')));
     await tester.pumpAndSettle();
     expect(gateway.imports, 0);
-    Navigator.of(tester.element(find.text('本地安装包（Node）'))).pop();
+    Navigator.of(tester.element(find.text('普通安装包'))).pop();
     await tester.pumpAndSettle();
     expect(gateway.imports, 0);
     await tester.tap(find.byKey(const Key('data-source-add')));
@@ -296,12 +391,13 @@ void main() {
     expect(gateway.imports, 1);
     expect(tester.widget<FilledButton>(find.byKey(const Key('data-source-add'))).onPressed, isNull);
     await _openTools(tester, settling: false);
-    expect(tester.widget<ListTile>(find.byKey(const Key('data-source-clear-all'))).onTap, isNull);
-    expect(tester.widget<ListTile>(find.byKey(const Key('data-source-verify-all'))).onTap, isNull);
+    await _revealRemoval(tester);
+    await _expectToolEnabled(tester, 'data-source-clear-all', false);
+    await _expectToolEnabled(tester, 'data-source-verify-all', false);
     gateway.importing.complete(false);
     await tester.pumpAndSettle();
-    expect(tester.widget<ListTile>(find.byKey(const Key('data-source-clear-all'))).onTap, isNotNull);
-    expect(tester.widget<ListTile>(find.byKey(const Key('data-source-verify-all'))).onTap, isNotNull);
+    await _expectToolEnabled(tester, 'data-source-clear-all', true);
+    await _expectToolEnabled(tester, 'data-source-verify-all', true);
     Navigator.of(tester.element(find.text('数据源工具'))).pop();
     await tester.pumpAndSettle();
     expect(find.text('数据源已添加。'), findsNothing);
@@ -391,6 +487,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(tester.takeException(), isNull);
     await _openTools(tester);
+    await _revealRemoval(tester);
     await tester.ensureVisible(find.byKey(const Key('data-source-clear-all')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('data-source-clear-all')).hitTestable(), findsOneWidget);
@@ -416,6 +513,25 @@ void main() {
   });
 }
 
+Future<void> _revealRemoval(WidgetTester tester) async {
+  expect(find.byKey(const Key('data-source-clear-all')), findsNothing);
+  final section = find.byKey(const Key('data-source-remove-section'));
+  await tester.ensureVisible(section);
+  await tester.pump();
+  await tester.tap(section);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.ensureVisible(find.byKey(const Key('data-source-clear-all')));
+  await tester.pump();
+}
+
+Future<void> _expectToolEnabled(WidgetTester tester, String key, bool enabled) async {
+  final action = find.byKey(Key(key));
+  await tester.ensureVisible(action);
+  await tester.pump();
+  expect(tester.getSemantics(action), isSemantics(isEnabled: enabled, hasTapAction: enabled));
+}
+
 Future<void> _openTools(WidgetTester tester, {bool settling = true}) async {
   await tester.tap(find.byKey(const Key('data-source-more')));
   if (settling) {
@@ -428,6 +544,8 @@ Future<void> _openTools(WidgetTester tester, {bool settling = true}) async {
 
 Future<void> _pumpUntilVisible(WidgetTester tester, Finder finder) async {
   for (var attempt = 0; attempt < 40; attempt++) {
+    // The catalog and the Runtime fake both deliver bytes on the event queue.
+    if (attempt > 0) await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump(const Duration(milliseconds: 100));
     if (finder.evaluate().isNotEmpty) return;
   }
@@ -437,6 +555,8 @@ Future<void> _pumpUntilVisible(WidgetTester tester, Finder finder) async {
 Widget _host(
   _Gateway gateway, {
   VoidCallback? onDiagnostics,
+  VoidCallback? onLogs,
+  VoidCallback? onCache,
   double textScale = 1,
   OnlineSourceCatalogReader? catalog,
   SourcePluginTransferGateway? sourceTransfers,
@@ -454,6 +574,7 @@ Widget _host(
     if (sourceTransfers != null) sourcePluginTransferGatewayProvider.overrideWithValue(sourceTransfers),
   ],
   child: MaterialApp(
+    debugShowCheckedModeBanner: false,
     theme: tv ? appTvTheme(AppTheme.light()) : AppTheme.light(),
     builder: (context, child) => MediaQuery(
       data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
@@ -464,6 +585,8 @@ Widget _host(
       onDestinationRequested: (_) {},
       onVerifyAllRequested: () {},
       onRuntimeStatusRequested: onDiagnostics,
+      onDiagnosticsRequested: onLogs,
+      onCacheRequested: onCache,
     ),
   ),
 );
@@ -556,14 +679,18 @@ SourceCollection _catalog(String version) => SourceCollection(<SourceCollectionP
 
 class _SourceTransferGateway implements SourcePluginTransferGateway {
   @override
-  Future<void> stageUpdates(List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})> artifacts) async =>
-      fail('Manual updates must use the confirmed import flow.');
+  Future<List<PluginTransferImportResult>?> installUpdates(
+    List<({PluginTransferArtifact artifact, Stream<List<int>> bytes})> artifacts, {
+    required bool Function() canActivate,
+  }) async => fail('Manual updates must use the confirmed import flow.');
   _SourceTransferGateway({required this.action, required this.receiverVersion, this.planFailure});
 
   final PluginTransferPlanAction action;
   final String receiverVersion;
   Object? planFailure;
   int importCalls = 0;
+  Completer<void>? installation;
+  final importedIds = <String>[];
   Set<String> forceUpgradePluginIds = const <String>{};
 
   @override
@@ -582,6 +709,11 @@ class _SourceTransferGateway implements SourcePluginTransferGateway {
   }) async {
     importCalls++;
     this.forceUpgradePluginIds = forceUpgradePluginIds;
+    for (final input in artifacts) {
+      importedIds.add(input.artifact.pluginId);
+      await input.bytes.drain<void>();
+    }
+    await installation?.future;
     return <PluginTransferImportResult>[
       for (final item in artifacts)
         PluginTransferImportResult(

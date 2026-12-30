@@ -27,11 +27,15 @@ Future<double?> showVideoPlayerRatePicker(BuildContext context, double rate) =>
         title: '播放速度',
         closeKey: const Key('video-player-rate-close'),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
           child: VideoPlayerRateChoices(
             rate: rate,
             focusCurrentRate: true,
-            onSelected: (value) => Navigator.pop(context, value),
+            onSelected: (value) {
+              if (ModalRoute.of(context)?.isCurrent == true) {
+                Navigator.pop(context, value);
+              }
+            },
           ),
         ),
       ),
@@ -62,6 +66,10 @@ final class VideoPlayerRateChoices extends StatelessWidget {
             .clamp(1, 4);
         final width =
             (constraints.maxWidth - (columns - 1) * spacing) / columns;
+        // In static mode the chip's border occupies space inside its row.
+        // Reserve both insets without shrinking the actual touch target.
+        const selection = BorderSide(color: videoPlayerSelectionMark);
+        final inset = motionDisabled(context) ? selection.strokeInset : 0.0;
         return Wrap(
           spacing: spacing,
           runSpacing: pointer ? 6 : 0,
@@ -76,9 +84,11 @@ final class VideoPlayerRateChoices extends StatelessWidget {
                   ),
                   chipAnimationStyle: motionChipAnimationStyle(context),
                   label: SizedBox(
-                    width: width,
+                    width: rate == option
+                        ? (width - 2 * inset).clamp(0.0, width)
+                        : width,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      padding: const EdgeInsets.symmetric(vertical: 5),
                       child: Text(
                         videoPlayerRateLabel(option),
                         textAlign: TextAlign.center,
@@ -87,16 +97,11 @@ final class VideoPlayerRateChoices extends StatelessWidget {
                   ),
                   selected: rate == option,
                   showCheckmark: false,
-                  selectedColor: videoPlayerAccent.withValues(alpha: .18),
-                  backgroundColor: const Color(0x0AFFFFFF),
-                  side: BorderSide(
-                    color: rate == option
-                        ? videoPlayerAccent.withValues(alpha: .65)
-                        : const Color(0x14FFFFFF),
-                    width: .5,
-                  ),
+                  selectedColor: videoPlayerSelectedSurface,
+                  backgroundColor: videoPlayerControlSurface,
+                  side: rate == option ? selection : BorderSide.none,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(5),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   visualDensity: pointer
                       ? VisualDensity.compact
@@ -107,11 +112,13 @@ final class VideoPlayerRateChoices extends StatelessWidget {
                   padding: EdgeInsets.zero,
                   labelPadding: EdgeInsets.zero,
                   labelStyle: TextStyle(
-                    color: rate == option ? Colors.white : videoPlayerSecondary,
+                    color: rate == option
+                        ? videoPlayerForeground
+                        : videoPlayerSecondary,
                     fontSize: labelSize,
                     fontWeight: rate == option
-                        ? FontWeight.w700
-                        : FontWeight.w500,
+                        ? videoPlayerMedium
+                        : videoPlayerRegular,
                   ),
                   onSelected: (_) => onSelected(option),
                 ),

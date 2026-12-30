@@ -71,8 +71,14 @@ extension _TextReaderRootWidgets on _TextReaderViewState {
                         _buildControlsInteractionLock(),
                       if (_content != null)
                         ExcludeFocus(
-                          excluding: !_controlsVisible,
-                          child: _buildChrome(),
+                          excluding:
+                              !_controlsVisible || _readerSettingsVisible,
+                          // Keep in-flight toolbar actions alive, but leave the
+                          // page unobstructed for the live settings preview.
+                          child: Offstage(
+                            offstage: _readerSettingsVisible,
+                            child: _buildChrome(),
+                          ),
                         ),
                       if (_readerSettingsVisible)
                         _buildSettingsInteractionLock(),
@@ -214,7 +220,8 @@ final class _ReaderLayoutDebugBadge extends StatelessWidget {
             color: Colors.white,
             fontSize: 11,
             height: 1.15,
-            fontWeight: FontWeight.w600,
+            fontFamily: readerPackageFontFamily,
+            fontWeight: ReaderSettingsTokens.medium,
           ),
         ),
       ),

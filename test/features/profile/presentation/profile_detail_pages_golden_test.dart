@@ -6,6 +6,7 @@ import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/profile/presentation/about_page.dart';
 import 'package:mg_read/features/profile/presentation/feedback_page.dart';
+import 'package:mg_read/features/profile/presentation/edit_profile_page.dart';
 import 'package:mg_read/features/profile/presentation/network_proxy_settings_page.dart';
 
 import '../../../core/settings/settings_testkit.dart';
@@ -20,19 +21,53 @@ void main() {
   });
 
   testWidgets('matches the compact light about reference baseline', (WidgetTester tester) async {
-    await _setViewport(tester);
+    await _setViewport(tester, height: 844);
     await tester.pumpWidget(_host(themeMode: ThemeMode.light, child: _aboutPage()));
     await settleProfileGoldenAssets(tester);
 
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/about_compact_light.png'));
   });
 
-  testWidgets('matches the compact light feedback reference baseline', (WidgetTester tester) async {
+  testWidgets('matches the night about page', (tester) async {
+    await _setViewport(tester, height: 844);
+    await tester.pumpWidget(_host(themeMode: ThemeMode.dark, child: _aboutPage()));
+    await settleProfileGoldenAssets(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/about_compact_dark.png'));
+  });
+
+  testWidgets('shows the live local profile preview', (tester) async {
+    final settings = AppSettingsManager(store: FakeSettingsStore(), registry: AppSettingKeys.registry);
+    await settings.initialize();
+    addTearDown(settings.close);
     await _setViewport(tester);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        child: _host(
+          themeMode: ThemeMode.light,
+          child: EditProfilePage(onBackRequested: () {}),
+        ),
+      ),
+    );
+    await settleProfileGoldenAssets(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/edit_profile_compact_light.png'));
+  });
+
+  testWidgets('matches the compact light feedback reference baseline', (WidgetTester tester) async {
+    await _setViewport(tester, height: 844);
     await tester.pumpWidget(_host(themeMode: ThemeMode.light, child: _feedbackPage()));
     await tester.pumpAndSettle();
 
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/feedback_compact_light.png'));
+  });
+
+  testWidgets('shows feedback preparation in dark mode', (tester) async {
+    await _setViewport(tester, height: 844);
+    await tester.pumpWidget(_host(themeMode: ThemeMode.dark, child: _feedbackPage()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('feedback-preparation')));
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/feedback_compact_dark_problem.png'));
   });
 
   testWidgets('matches the compact light network proxy reference baseline', (WidgetTester tester) async {
@@ -108,8 +143,8 @@ Widget _host({required ThemeMode themeMode, required Widget child}) {
   );
 }
 
-Future<void> _setViewport(WidgetTester tester) async {
-  tester.view.physicalSize = const Size(390, 900);
+Future<void> _setViewport(WidgetTester tester, {double height = 900}) async {
+  tester.view.physicalSize = Size(390, height);
   tester.view.devicePixelRatio = 1;
   addTearDown(() {
     tester.view.resetPhysicalSize();

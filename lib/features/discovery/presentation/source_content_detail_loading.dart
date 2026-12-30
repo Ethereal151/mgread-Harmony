@@ -47,7 +47,7 @@ class _SourceDetailLoadingView extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const _DetailShimmerBlock(width: 112, height: 174, borderRadius: AppRadii.discoveryCover),
+                const _DetailShimmerBlock(width: 109, height: 150, borderRadius: AppRadii.discoveryCover),
                 const SizedBox(width: AppSpacing.comfortable),
                 Expanded(
                   child: Column(
@@ -58,12 +58,7 @@ class _SourceDetailLoadingView extends StatelessWidget {
                         const SizedBox(height: AppSpacing.regular),
                         const _DetailShimmerBlock(height: 16, widthFactor: .46),
                       ] else ...<Widget>[
-                        Text(
-                          content.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700, height: 1.15),
-                        ),
+                        Text(content.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleLarge),
                         const SizedBox(height: AppSpacing.regular),
                         Text(
                           content.author ?? '作者未知',
@@ -75,11 +70,7 @@ class _SourceDetailLoadingView extends StatelessWidget {
                       const SizedBox(height: AppSpacing.regular),
                       const _DetailShimmerBlock(height: 18, widthFactor: .68),
                       const SizedBox(height: AppSpacing.regular),
-                      Divider(color: tokens.divider, height: 1),
-                      const SizedBox(height: AppSpacing.regular),
-                      const _DetailShimmerBlock(height: 32),
-                      const SizedBox(height: AppSpacing.regular),
-                      Divider(color: tokens.divider, height: 1),
+                      const _DetailShimmerBlock(height: 48, borderRadius: AppRadii.control),
                     ],
                   ),
                 ),
@@ -106,7 +97,7 @@ class _SourceDetailLoadingView extends StatelessWidget {
                   icon: const Icon(Icons.library_add_outlined),
                   label: const Text('加入书架'),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(54),
+                    minimumSize: const Size.fromHeight(AppSpacing.minimumTouchTarget),
                     disabledForegroundColor: tokens.mutedText,
                     side: BorderSide(color: tokens.divider),
                     shape: RoundedRectangleBorder(borderRadius: AppRadii.control),
@@ -119,7 +110,7 @@ class _SourceDetailLoadingView extends StatelessWidget {
                   key: const Key('source-detail-start-reading'),
                   onPressed: null,
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(54),
+                    minimumSize: const Size.fromHeight(AppSpacing.minimumTouchTarget),
                     disabledBackgroundColor: tokens.mutedSurface,
                     disabledForegroundColor: tokens.mutedText,
                     shape: RoundedRectangleBorder(borderRadius: AppRadii.control),
@@ -130,15 +121,11 @@ class _SourceDetailLoadingView extends StatelessWidget {
             ],
           ),
         const SizedBox(height: AppSpacing.section),
-        Divider(color: tokens.divider, height: 1),
-        const SizedBox(height: AppSpacing.comfortable),
-        Text('简介', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+        const _DetailShimmerBlock(height: 16, widthFactor: .42),
         const SizedBox(height: AppSpacing.compact),
         const _DetailShimmerBlock(height: 68),
         const SizedBox(height: AppSpacing.section),
-        Divider(color: tokens.divider, height: 1),
-        const SizedBox(height: AppSpacing.comfortable),
-        Text('目录', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+        Text('目录', style: theme.textTheme.titleLarge),
         const SizedBox(height: AppSpacing.compact),
         const _DetailShimmerBlock(height: 12, widthFactor: .22),
         const SizedBox(height: AppSpacing.comfortable),

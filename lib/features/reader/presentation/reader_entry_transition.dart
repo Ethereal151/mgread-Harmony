@@ -193,11 +193,17 @@ class _ReaderEntryTransitionState extends State<ReaderEntryTransition> with Tick
     _entryCoverImage = coverBytes == null || coverBytes.isEmpty ? null : MemoryImage(Uint8List.fromList(coverBytes));
     _boundRequest = switch (widget.request) {
       NovelReaderLaunchRequest request => request.withObserver(
-        _ReaderEntryObserver(delegate: request.observer, firstContentHandler: _presentFirstContent, failureHandler: _presentInitialFailure),
+        _ReaderEntryObserver(
+          delegate: request.observer,
+          exitHandler: _bindExit<ReaderProgress>(request.observer?.onExitRequested),
+          firstContentHandler: _presentFirstContent,
+          failureHandler: _presentInitialFailure,
+        ),
       ),
       ComicReaderLaunchRequest request => request.withObserver(
         _ComicEntryObserver(
           delegate: request.observer,
+          exitHandler: _bindExit<ComicReaderProgress>(request.observer?.onExitRequested),
           sessionStartedHandler: _handleComicSessionStarted,
           chapterReadyHandler: _markComicChapterReady,
           firstContentHandler: _presentComicContent,
@@ -336,6 +342,21 @@ class _ReaderEntryTransitionState extends State<ReaderEntryTransition> with Tick
     }
   }
 
+  // The cover, system back and reader controls share one in-flight request.
+  // An observer can leave the reader open, so a later retry must still work.
+  Future<void> Function(T?) _bindExit<T>(FutureOr<void> Function(T?)? notify) {
+    var pending = false;
+    return (progress) async {
+      if (pending || notify == null || !mounted || ModalRoute.isCurrentOf(context) == false) return;
+      pending = true;
+      try {
+        await notify(progress);
+      } finally {
+        pending = false;
+      }
+    };
+  }
+
   void _requestExit() {
     switch (_boundRequest) {
       case NovelReaderLaunchRequest request:
@@ -353,13 +374,7 @@ class _ReaderEntryTransitionState extends State<ReaderEntryTransition> with Tick
 
   @override
   void dispose() {
-    final ReaderLaunchRequest request = _boundRequest;
-    if (request case NovelReaderLaunchRequest(dataSource: final DisposableReaderDataSource dataSource)) {
-      unawaited(dataSource.dispose().onError((Object _, StackTrace _) {}));
-    }
-    if (request case ComicReaderLaunchRequest(dataSource: final DisposableReaderDataSource dataSource)) {
-      unawaited(dataSource.dispose().onError((Object _, StackTrace _) {}));
-    }
+    unawaited(_boundRequest.disposeDataSource());
     _immersiveLease.release();
     _entryController.dispose();
     _handoffController.dispose();
@@ -470,7 +485,6 @@ class _ReaderEntryCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final AppThemeTokens tokens = AppThemeTokens.of(context);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final Size size = constraints.biggest;
@@ -511,13 +525,13 @@ class _ReaderEntryCover extends StatelessWidget {
                         key: const Key('reader-entry-back'),
                         tooltip: '返回',
                         onPressed: onExit,
-                        icon: Icon(Icons.arrow_back_rounded, color: tokens.surface.withValues(alpha: .92)),
+                        style: IconButton.styleFrom(backgroundColor: Colors.black45),
+                        icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
                       ),
                     ),
                   ),
                 ),
-                if (failed != null || onOpen != null)
-                  _ReaderEntryStatus(failed: failed, onRetry: onRetry, onOpen: onOpen, foreground: tokens.surface.withValues(alpha: .94)),
+                if (failed != null || onOpen != null) _ReaderEntryStatus(failed: failed, onRetry: onRetry, onOpen: onOpen),
               ],
             ),
           ),
@@ -578,45 +592,59 @@ class _ReaderEntryArtwork extends StatelessWidget {
 }
 
 class _ReaderEntryStatus extends StatelessWidget {
-  const _ReaderEntryStatus({required this.failed, required this.onRetry, required this.onOpen, required this.foreground});
+  const _ReaderEntryStatus({required this.failed, required this.onRetry, required this.onOpen});
 
   final ReaderFailure? failed;
   final VoidCallback? onRetry;
   final VoidCallback? onOpen;
-  final Color foreground;
 
   @override
   Widget build(BuildContext context) {
-    final TextTheme textTheme = Theme.of(context).textTheme;
     final bool hasFailure = failed != null;
     return SafeArea(
-      child: Align(
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(AppSpacing.regular, kToolbarHeight, AppSpacing.regular, AppSpacing.regular),
         alignment: const Alignment(0, .56),
-        child: Semantics(
-          key: hasFailure ? const Key('reader-entry-status') : null,
-          liveRegion: true,
-          label: hasFailure ? '正文暂时无法打开：${failed!.message}' : null,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (hasFailure) ...<Widget>[
-                Icon(Icons.refresh_rounded, color: foreground),
-                const SizedBox(height: 12),
-                Text('正文暂时无法打开', style: textTheme.bodyMedium?.copyWith(color: foreground)),
-                const SizedBox(height: 12),
-              ],
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: <Widget>[
-                  if (onRetry != null)
-                    FilledButton.tonal(key: const Key('reader-entry-retry'), onPressed: onRetry, child: const Text('重试')),
-                  if (onOpen != null)
-                    FilledButton.tonal(key: const Key('reader-entry-open-comic'), onPressed: onOpen, child: const Text('进入阅读')),
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: hasFailure ? Colors.black54 : null, borderRadius: AppRadii.detailControl),
+          child: SingleChildScrollView(
+            padding: hasFailure
+                ? const EdgeInsets.symmetric(horizontal: AppSpacing.section, vertical: AppSpacing.regular)
+                : EdgeInsets.zero,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasFailure) ...[
+                  Semantics(
+                    key: const Key('reader-entry-status'),
+                    liveRegion: true,
+                    child: Text(
+                      '正文暂时无法打开',
+                      semanticsLabel: '正文暂时无法打开：${failed!.message}',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(color: Colors.white),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.compact),
                 ],
-              ),
-            ],
+                Wrap(
+                  spacing: AppSpacing.compact,
+                  runSpacing: AppSpacing.compact,
+                  alignment: WrapAlignment.center,
+                  children: <Widget>[
+                    if (onRetry != null)
+                      FilledButton.tonalIcon(
+                        key: const Key('reader-entry-retry'),
+                        onPressed: onRetry,
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('重试'),
+                      ),
+                    if (onOpen != null)
+                      FilledButton.tonal(key: const Key('reader-entry-open-comic'), onPressed: onOpen, child: const Text('进入阅读')),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -625,9 +653,15 @@ class _ReaderEntryStatus extends StatelessWidget {
 }
 
 final class _ReaderEntryObserver extends ReaderObserver {
-  const _ReaderEntryObserver({required this.delegate, required this.firstContentHandler, required this.failureHandler});
+  const _ReaderEntryObserver({
+    required this.delegate,
+    required this.exitHandler,
+    required this.firstContentHandler,
+    required this.failureHandler,
+  });
 
   final ReaderObserver? delegate;
+  final Future<void> Function(ReaderProgress?) exitHandler;
   final void Function(ReaderFirstContentPresentation presentation) firstContentHandler;
   final void Function(ReaderFailure failure) failureHandler;
 
@@ -669,14 +703,13 @@ final class _ReaderEntryObserver extends ReaderObserver {
   }
 
   @override
-  Future<void> onExitRequested(ReaderProgress? progress) async {
-    await delegate?.onExitRequested(progress);
-  }
+  Future<void> onExitRequested(ReaderProgress? progress) => exitHandler(progress);
 }
 
 final class _ComicEntryObserver extends ComicReaderObserver {
   const _ComicEntryObserver({
     required this.delegate,
+    required this.exitHandler,
     required this.sessionStartedHandler,
     required this.chapterReadyHandler,
     required this.firstContentHandler,
@@ -684,6 +717,7 @@ final class _ComicEntryObserver extends ComicReaderObserver {
     required this.imageFailureHandler,
   });
   final ComicReaderObserver? delegate;
+  final Future<void> Function(ComicReaderProgress?) exitHandler;
   final VoidCallback sessionStartedHandler;
   final VoidCallback chapterReadyHandler;
   final void Function(ComicFirstContentPresentation) firstContentHandler;
@@ -723,5 +757,5 @@ final class _ComicEntryObserver extends ComicReaderObserver {
   }
 
   @override
-  Future<void> onExitRequested(ComicReaderProgress? progress) async => delegate?.onExitRequested(progress);
+  Future<void> onExitRequested(ComicReaderProgress? progress) => exitHandler(progress);
 }

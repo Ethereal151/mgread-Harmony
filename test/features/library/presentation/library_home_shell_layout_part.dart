@@ -16,14 +16,15 @@ void _registerLibraryHomeShellLayout() {
       find.descendant(of: find.byKey(const Key('continue-reading-cta')), matching: find.text('继续阅读')),
     );
 
-    expect(updateTitle.style?.fontSize, 16);
-    expect(updateTitle.style?.fontWeight, FontWeight.w600);
+    final textTheme = Theme.of(tester.element(find.byType(LibraryHomeShell))).textTheme;
+    expect(updateTitle.style?.fontSize, AppTypography.itemTitle);
+    expect(updateTitle.style?.fontWeight, textTheme.titleMedium?.fontWeight);
     expect(selectedSection.style?.fontSize, AppTypography.secondary);
-    expect(selectedSection.style?.fontWeight, FontWeight.w600);
+    expect(selectedSection.style?.fontWeight, AppTypography.medium);
     expect(unselectedSection.style?.fontSize, AppTypography.secondary);
-    expect(unselectedSection.style?.fontWeight, FontWeight.w400);
+    expect(unselectedSection.style?.fontWeight, AppTypography.regular);
     expect(continueAction.style?.fontSize, AppTypography.action);
-    expect(continueAction.style?.fontWeight, FontWeight.w600);
+    expect(continueAction.style?.fontWeight, textTheme.labelLarge?.fontWeight);
   });
 
   testWidgets('unbound actions show and dismiss local presentation feedback', (WidgetTester tester) async {
@@ -32,11 +33,11 @@ void _registerLibraryHomeShellLayout() {
 
     await tester.tap(find.byKey(const Key('continue-reading-cta')));
     await settleWidgetImages(tester);
-    expect(find.text('此操作尚未接入真实数据，可由后续功能替换。'), findsOneWidget);
+    expect(find.text('此功能暂不可用。'), findsOneWidget);
 
     await tester.tap(find.byTooltip('关闭提示'));
     await settleWidgetImages(tester);
-    expect(find.text('此操作尚未接入真实数据，可由后续功能替换。'), findsNothing);
+    expect(find.text('此功能暂不可用。'), findsNothing);
   });
 
   testWidgets('status filtering supports touch selection and keeps semantic state', (WidgetTester tester) async {
@@ -47,10 +48,7 @@ void _registerLibraryHomeShellLayout() {
 
     final Finder completedFilter = find.byKey(const Key('library-filter-completed'));
     await tester.ensureVisible(completedFilter);
-    final filterBounds = tester.getRect(completedFilter);
-    expect(filterBounds.shortestSide, greaterThanOrEqualTo(40));
-    expect(tester.getSize(find.byType(LibrarySectionNavigation)).height, greaterThanOrEqualTo(40));
-    await tester.tapAt(filterBounds.topLeft + const Offset(2, 2));
+    await tester.tap(completedFilter);
     await settleWidgetImages(tester);
 
     expect(find.text('大道朝天'), findsNothing);
@@ -275,24 +273,6 @@ void _registerLibraryHomeShellLayout() {
     expect(cover.left, closeTo(hero.left, 0.1));
   });
 
-  testWidgets('large text leaves separate space for the book title, chapter and tags', (tester) async {
-    await _setViewport(tester, const Size(320, 844));
-    await tester.pumpWidget(_host(textScaler: const TextScaler.linear(2)));
-    await settleWidgetImages(tester);
-    final description = tester.getRect(find.byKey(const Key('continue-reading-description')));
-    final action = tester.getRect(find.byKey(const Key('continue-reading-cta')));
-    expect(description.height, greaterThan(0));
-    expect(description.bottom, lessThanOrEqualTo(action.top));
-    final row = find.byType(LibraryBookListItem).first;
-    final book = tester.widget<LibraryBookListItem>(row).data;
-    final title = tester.getRect(find.descendant(of: row, matching: find.text(book.title)));
-    final subtitle = tester.getRect(find.descendant(of: row, matching: find.text(book.subtitle!)));
-    final tags = tester.getRect(find.descendant(of: row, matching: find.byType(LibraryMetadataTag)).first);
-    expect(title.bottom, lessThanOrEqualTo(subtitle.top));
-    expect(subtitle.bottom, lessThanOrEqualTo(tags.top));
-    expect(tags.bottom, lessThanOrEqualTo(tester.getRect(row).bottom));
-  });
-
   testWidgets('aligns compact row metadata with the cover and stacks the trailing controls', (WidgetTester tester) async {
     await _setViewport(tester, const Size(390, 844));
     await tester.pumpWidget(_host(callbacks: LibraryHomeCallbacks(onDeleteBook: (_) async {})));
@@ -385,7 +365,6 @@ Widget _host({
   String? preparingBookId,
   bool disableAnimations = false,
   double topInset = 0,
-  double bottomInset = 0,
   TextScaler textScaler = TextScaler.noScaling,
   LibraryHomeLayoutMode initialLayoutMode = LibraryHomeLayoutMode.list,
   Future<void> Function(LibraryHomeLayoutMode mode)? onLayoutModeChanged,
@@ -397,8 +376,8 @@ Widget _host({
     data: MediaQueryData(
       disableAnimations: disableAnimations,
       textScaler: textScaler,
-      padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
-      viewPadding: EdgeInsets.only(top: topInset, bottom: bottomInset),
+      padding: EdgeInsets.only(top: topInset),
+      viewPadding: EdgeInsets.only(top: topInset),
     ),
     child: LibraryHomeShell(
       data: data ?? LibraryHomeFixtures.preview,

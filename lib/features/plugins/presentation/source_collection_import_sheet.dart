@@ -53,36 +53,21 @@ Future<bool> showSourceUpdatesConfirmationDialog(BuildContext context, List<Sour
             ],
           )
         : SourceManagementDialog(
-            title: Text('发现 ${updates.length} 个数据源更新'),
-            content: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.55),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    const Text('确认后将覆盖已安装版本并更新数据源。'),
-                    const SizedBox(height: AppSpacing.compact),
-                    for (final update in updates)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
-                        child: SourceManagementInfo(
-                          child: Text(
-                            '${update.plugin.name}  v${_displayVersion(update.plan.receiverVersion ?? '--')} → v${_displayVersion(update.plugin.version)}',
-                            style: Theme.of(dialogContext).textTheme.bodyMedium,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
+            title: Text('更新 ${updates.length} 个数据源？'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('确认后将覆盖已安装的版本。'),
+                for (final update in updates)
+                  _TransferRow(
+                    name: update.plugin.name,
+                    description: 'v${_displayVersion(update.plan.receiverVersion ?? '--')} → v${_displayVersion(update.plugin.version)}',
+                  ),
+              ],
             ),
             actions: <Widget>[
-              TextButton(
-                autofocus: TvModeScope.isEnabled(context),
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('暂不更新'),
-              ),
+              TextButton(autofocus: true, onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('暂不更新')),
               FilledButton(
                 key: const Key('source-updates-confirm-overwrite'),
                 onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -106,14 +91,17 @@ Future<void> showSourceCollectionImportResults(
   builder: (dialogContext) {
     final failed = results.where((item) => item.status == PluginTransferImportStatus.failed).length;
     final names = <String, String>{for (final item in candidates) item.plugin.id: item.plugin.name};
-    final title = switch ((onlineRepository, updating, failed == 0)) {
-      (true, true, true) => '数据源更新完成',
-      (true, true, false) => '数据源更新部分失败',
-      (true, false, true) => '在线数据源安装完成',
-      (true, false, false) => '在线数据源安装部分失败',
-      (false, _, true) => '合集导入完成',
-      (false, _, false) => '合集导入部分失败',
+    final operation = switch ((onlineRepository, updating)) {
+      (true, true) => '数据源更新',
+      (true, false) => '在线数据源安装',
+      (false, _) => '合集导入',
     };
+    final outcome = failed == 0
+        ? '完成'
+        : failed == results.length
+        ? '失败'
+        : '部分失败';
+    final title = '$operation$outcome';
     if (TvModeScope.isEnabled(context)) {
       return _TvSourceCollectionReview(
         title: title,
@@ -139,28 +127,20 @@ Future<void> showSourceCollectionImportResults(
     }
     return SourceManagementDialog(
       title: Text(title),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 360),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text('成功 ${results.length - failed} 项，失败 $failed 项。'),
-              if (pendingPluginIds.isNotEmpty) const Text('部分数据源已保存更新，重启后生效。'),
-              const SizedBox(height: AppSpacing.compact),
-              for (final result in results)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.unit),
-                  child: SourceManagementInfo(
-                    child: Text(
-                      '${result.status == PluginTransferImportStatus.installed ? '✓' : '×'}  ${names[result.pluginId] ?? result.pluginId}  v${_displayVersion(result.version)}  ${result.status == PluginTransferImportStatus.installed ? (updating ? '已更新' : '已安装') : (updating ? '更新失败或已隔离' : '安装失败或已隔离')}',
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('成功 ${results.length - failed} 项，失败 $failed 项。'),
+          if (pendingPluginIds.isNotEmpty) const Text('部分数据源已保存更新，重启后生效。'),
+          for (final result in results)
+            _TransferRow(
+              name: names[result.pluginId] ?? result.pluginId,
+              description: 'v${_displayVersion(result.version)}',
+              status: result.status,
+              updating: updating,
+            ),
+        ],
       ),
       actions: <Widget>[
         TextButton(autofocus: TvModeScope.isEnabled(context), onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('知道了')),
@@ -168,6 +148,49 @@ Future<void> showSourceCollectionImportResults(
     );
   },
 );
+
+/// 名称单独占行，长版本号和结果可换行，操作由外层弹窗固定在底部。
+class _TransferRow extends StatelessWidget {
+  const _TransferRow({required this.name, required this.description, this.status, this.updating = false});
+
+  final String name;
+  final String description;
+  final PluginTransferImportStatus? status;
+  final bool updating;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final failed = status == PluginTransferImportStatus.failed;
+    final label = switch (status) {
+      PluginTransferImportStatus.installed => updating ? '已更新' : '已安装',
+      PluginTransferImportStatus.failed => updating ? '更新失败或已隔离' : '安装失败或已隔离',
+      null => null,
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.comfortable),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(name, style: theme.textTheme.titleSmall),
+          const SizedBox(height: AppSpacing.unit),
+          Wrap(
+            spacing: AppSpacing.compact,
+            runSpacing: AppSpacing.unit,
+            children: [
+              Text(description, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+              if (label != null)
+                Text(
+                  label,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: failed ? theme.colorScheme.error : AppThemeTokens.of(context).success),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class _SourceCollectionSelector extends StatefulWidget {
   const _SourceCollectionSelector({required this.candidates, required this.onlineRepository});
@@ -182,10 +205,22 @@ class _SourceCollectionSelector extends StatefulWidget {
 class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
   _CollectionKind _kind = _CollectionKind.all;
   bool _showR18 = false;
+  String _query = '';
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   late final Set<String> _selectedIds = <String>{
     for (final candidate in widget.candidates)
-      if (candidate.canImport && !candidate.requiresOverwriteChoice && (!widget.onlineRepository || candidate.plugin.r18 == false))
+      // 本地合集保留可导入项预选。在线安装由用户明确勾选，TV 沿用遥控器批量流程。
+      if ((!widget.onlineRepository || TvModeScope.isEnabled(context)) &&
+          candidate.canImport &&
+          !candidate.requiresOverwriteChoice &&
+          (!widget.onlineRepository || candidate.plugin.r18 == false))
         candidate.plugin.id,
   };
 
@@ -193,11 +228,13 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
       .where(
         (item) =>
             (!widget.onlineRepository || _showR18 || item.plugin.r18 == false) &&
-            (_kind == _CollectionKind.all || item.plugin.contentKinds.contains(_kind.name)),
+            (_kind == _CollectionKind.all || item.plugin.contentKinds.contains(_kind.name)) &&
+            (_query.isEmpty || '${item.plugin.name} ${item.plugin.id}'.toLowerCase().contains(_query)),
       )
       .toList();
 
-  void _changeFilters({_CollectionKind? kind, bool? showR18}) => setState(() {
+  void _changeFilters({_CollectionKind? kind, bool? showR18, String? query}) => setState(() {
+    if (query != null) _query = query.trim().toLowerCase();
     _kind = kind ?? _kind;
     _showR18 = showR18 ?? _showR18;
     final visibleIds = _visibleCandidates.map((item) => item.plugin.id).toSet();
@@ -252,16 +289,52 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
               Flexible(
                 child: ListView.builder(
                   shrinkWrap: true,
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                   itemCount: visibleCandidates.isEmpty ? 2 : visibleCandidates.length + 1,
                   itemBuilder: (context, index) {
                     if (index == 0) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(widget.onlineRepository ? '在线插件仓库' : '导入数据源合集', style: Theme.of(context).textTheme.titleLarge),
-                          const SizedBox(height: AppSpacing.unit),
-                          Text('${visibleCandidates.length} 个数据源 · 选择要安装或更新的项目', style: Theme.of(context).textTheme.bodyMedium),
+                          Wrap(
+                            spacing: AppSpacing.compact,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(widget.onlineRepository ? '在线插件仓库' : '导入数据源合集', style: Theme.of(context).textTheme.titleLarge),
+                              Text(
+                                '共 ${visibleCandidates.length} 项',
+                                style: Theme.of(
+                                  context,
+                                ).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
                           const SizedBox(height: AppSpacing.compact),
+                          if (widget.onlineRepository) ...[
+                            MotionTextField(
+                              key: const Key('source-collection-search'),
+                              controller: _search,
+                              onChanged: (value) => _changeFilters(query: value),
+                              textInputAction: TextInputAction.search,
+                              decoration: InputDecoration(
+                                hintText: '按名称或标识搜索',
+                                isDense: true,
+                                prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                                suffixIcon: _search.text.isEmpty
+                                    ? null
+                                    : IconButton(
+                                        tooltip: '清除搜索',
+                                        onPressed: () {
+                                          _search.clear();
+                                          _changeFilters(query: '');
+                                        },
+                                        icon: const Icon(Icons.close_rounded, size: 18),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(height: AppSpacing.compact),
+                          ],
                           filters,
                           Wrap(
                             spacing: AppSpacing.compact,
@@ -313,17 +386,8 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
                       key: Key('source-collection-card-${plugin.id}'),
                       margin: const EdgeInsets.only(bottom: AppSpacing.compact),
                       child: MotionMaterial(
-                        color: checked
-                            ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.28)
-                            : AppThemeTokens.of(context).mutedSurface.withValues(alpha: 0.55),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: AppRadii.detailCard,
-                          side: BorderSide(
-                            color: checked
-                                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.38)
-                                : Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.45),
-                          ),
-                        ),
+                        color: checked ? AppThemeTokens.of(context).accentSoft : Colors.transparent,
+                        shape: const RoundedRectangleBorder(borderRadius: AppRadii.control),
                         clipBehavior: Clip.antiAlias,
                         child: MotionCheckboxListTile(
                           key: Key('source-collection-${plugin.id}'),
@@ -334,23 +398,24 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
                           controlAffinity: ListTileControlAffinity.leading,
                           contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
                           visualDensity: VisualDensity.compact,
-                          title: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  '${plugin.name}${plugin.r18 == true ? ' · R18' : ''}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                              const SizedBox(width: AppSpacing.compact),
+                          title: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: AppSpacing.compact,
+                            runSpacing: AppSpacing.unit,
+                            children: [
+                              Text('${plugin.name}${plugin.r18 == true ? ' · R18' : ''}', style: Theme.of(context).textTheme.titleSmall),
                               _SourceStatusBadge(label: _statusLabel(action), color: statusColor),
                             ],
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(top: AppSpacing.unit),
-                            child: Text(guidance, style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.35)),
+                            child: Text(
+                              guidance,
+                              style: Theme.of(
+                                context,
+                              ).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                            ),
                           ),
                           isThreeLine: action == PluginTransferPlanAction.same || action == PluginTransferPlanAction.receiverNewer,
                         ),
@@ -385,7 +450,7 @@ class _SourceCollectionSelectorState extends State<_SourceCollectionSelector> {
                                 ScaffoldMessenger.of(context).showMotionSnackBar(context, SnackBar(content: Text(error.message)));
                               }
                             },
-                      child: Text('导入 ${_selectedIds.length} 项'),
+                      child: Text(_selectedIds.isEmpty ? '请选择数据源' : '导入 ${_selectedIds.length} 项'),
                     ),
                   ),
                 ],
@@ -406,13 +471,10 @@ class _SourceStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(999)),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.08), borderRadius: AppRadii.pill),
     child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color, fontWeight: FontWeight.w700),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact, vertical: AppSpacing.unit / 2),
+      child: Text(label, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color)),
     ),
   );
 }
@@ -427,9 +489,8 @@ String _statusLabel(PluginTransferPlanAction action) => switch (action) {
 };
 
 Color _statusColor(PluginTransferPlanAction action, ColorScheme colorScheme) => switch (action) {
-  PluginTransferPlanAction.missing => colorScheme.tertiary,
+  PluginTransferPlanAction.missing || PluginTransferPlanAction.same => colorScheme.onSurfaceVariant,
   PluginTransferPlanAction.upgrade => colorScheme.primary,
-  PluginTransferPlanAction.same => colorScheme.secondary,
   PluginTransferPlanAction.receiverNewer ||
   PluginTransferPlanAction.developmentConflict ||
   PluginTransferPlanAction.unavailable => colorScheme.error,

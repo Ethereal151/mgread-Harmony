@@ -91,6 +91,7 @@ void main() {
     await tester.tap(find.byKey(const Key('secondary-placeholder-back')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('profile-general-setting-reading-settings')), findsOneWidget);
+    expect(find.text('手动检查新章节 · 预加载 2 章'), findsOneWidget);
     await tester.tap(find.byKey(const Key('profile-setting-audio-settings')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('novel-preload-count-increase')), findsNothing);
@@ -127,9 +128,16 @@ void main() {
     await tester.pumpAndSettle();
     final control = find.byKey(const Key('source-auto-update-check'));
     final before = settings.get(AppSettingKeys.sourceAutoUpdateCheckEnabled);
+    await settings.set(AppSettingKeys.sourceUpdateCheckState, {'failures': 1});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('上次自动更新未完成'), findsOneWidget);
+    await settings.set(AppSettingKeys.sourceUpdateCheckState, {'attemptedAt': DateTime(2026, 12, 21, 9, 30).toIso8601String()});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('上次自动检查 12月21日'), findsOneWidget);
     await tester.tap(control);
     await tester.pumpAndSettle();
     expect(settings.get(AppSettingKeys.sourceAutoUpdateCheckEnabled), !before);
+    expect(find.textContaining('上次自动检查'), findsNothing);
     expect(find.byKey(const Key('bookshelf-auto-catalog-refresh')), findsNothing);
   });
 
@@ -143,6 +151,8 @@ void main() {
     expect(find.byKey(const Key('appearance-theme-mode')), findsNothing);
     expect(find.byKey(const Key('appearance-theme-color-preview')), findsNothing);
     expect(find.byKey(const Key('appearance-tv-mode')), findsNothing);
+    final metadata = find.byKey(const Key('appearance-cover-metadata-mode'));
+    expect(metadata, findsNothing);
     final Finder scrollable = find.descendant(
       of: find.byKey(const Key('profile-general-setting-bookshelf-settings')),
       matching: find.byType(Scrollable),
@@ -161,6 +171,19 @@ void main() {
     await tester.tap(find.text('封面内叠加'));
     await tester.pumpAndSettle();
     expect(settings.get(AppSettingKeys.homeCoverMetadataMode), 'insideCover');
+
+    await tester.tap(find.byKey(const Key('appearance-layout-mode-list')));
+    await tester.pumpAndSettle();
+    expect(metadata, findsNothing);
+    expect(settings.get(AppSettingKeys.homeCoverMetadataMode), 'insideCover');
+    await tester.tap(find.byKey(const Key('appearance-layout-mode-card')));
+    await tester.pumpAndSettle();
+    expect(metadata, findsOneWidget);
+    expect(settings.get(AppSettingKeys.homeCoverMetadataMode), 'insideCover');
+    final badge = find.byKey(const Key('bookshelf-unread-badge'));
+    await tester.tap(badge);
+    await tester.pumpAndSettle();
+    expect(settings.get(AppSettingKeys.bookshelfUnreadBadgeEnabled), isFalse);
   });
 
   testWidgets('appearance settings persists the host theme color', (WidgetTester tester) async {
@@ -177,6 +200,8 @@ void main() {
     expect(settings.get(AppSettingKeys.themeColor), 'blue');
     final previewContext = tester.element(find.byKey(const Key('appearance-theme-color-preview')));
     expect(AppThemeTokens.of(previewContext).accent, AppThemeColor.blue.accent);
+    final night = tester.element(find.byKey(const Key('appearance-dark-theme-color-preview')));
+    expect(AppThemeTokens.of(night).accent, AppDarkThemeColor.seaSaltBlue.accent);
   });
 
   testWidgets('appearance settings persists the independent night theme color', (WidgetTester tester) async {

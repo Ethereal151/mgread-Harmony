@@ -53,39 +53,42 @@ class AppSecondaryPageTopBar extends StatelessWidget {
           children: [
             TvFocusable(key: backButtonKey, label: '返回', onPressed: onBack, child: const Icon(Icons.arrow_back_rounded)),
             const SizedBox(width: 24),
-            Expanded(child: Text(title, style: theme.textTheme.headlineSmall)),
+            Expanded(
+              child: Semantics(header: true, child: Text(title, style: theme.textTheme.headlineSmall)),
+            ),
             ...actions,
           ],
         ),
       );
     }
+    final style = theme.textTheme.titleLarge?.copyWith(color: theme.colorScheme.onSurface, height: 1.2, letterSpacing: 0);
+    final lineHeight = MediaQuery.textScalerOf(context).scale(style?.fontSize ?? AppTypography.sectionTitle) * 1.2;
     return SizedBox(
       key: headerKey,
-      height: AppSpacing.minimumTouchTarget,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: AppDetailMetrics.backButtonLeft),
-        // Some actions are wide source selectors. Measure the actual trailing
-        // slot before centering the title, especially with large system text.
-        child: NavigationToolbar(
-          middleSpacing: AppSpacing.unit,
-          leading: AppSecondaryPageIconButton(key: backButtonKey, label: '返回', icon: Icons.arrow_back_ios_new_rounded, onPressed: onBack),
-          middle: Semantics(
-            header: true,
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleLarge?.copyWith(
-                color: theme.colorScheme.onSurface,
-                fontWeight: FontWeight.w600,
-                height: 1.2,
-                letterSpacing: 0,
-              ),
-            ),
+      height: lineHeight > AppSpacing.minimumTouchTarget ? lineHeight.ceilToDouble() : AppSpacing.minimumTouchTarget,
+      // 右侧可能是来源选择器或多个操作，按实际宽度避让，空间足够时标题仍居中。
+      child: NavigationToolbar(
+        middleSpacing: 0,
+        leading: Padding(
+          padding: const EdgeInsetsDirectional.only(start: AppDetailMetrics.backButtonLeft),
+          child: Center(
+            widthFactor: 1,
+            child: AppSecondaryPageIconButton(key: backButtonKey, label: '返回', icon: Icons.arrow_back_ios_new_rounded, onPressed: onBack),
           ),
-          trailing: actions.isEmpty ? null : Row(mainAxisSize: MainAxisSize.min, children: actions),
         ),
+        middle: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.compact),
+          child: Semantics(
+            header: true,
+            child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: style),
+          ),
+        ),
+        trailing: actions.isEmpty
+            ? null
+            : Padding(
+                padding: const EdgeInsetsDirectional.only(end: AppDetailMetrics.backButtonLeft),
+                child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+              ),
       ),
     );
   }
@@ -114,8 +117,11 @@ class AppSecondaryPageIconButton extends StatelessWidget {
           child: IconButton(
             onPressed: onPressed,
             tooltip: label,
-            icon: Icon(icon),
-            iconSize: 22,
+            style: IconButton.styleFrom(shape: const CircleBorder()),
+            icon: DecoratedBox(
+              decoration: BoxDecoration(color: theme.colorScheme.surfaceContainer, shape: BoxShape.circle),
+              child: SizedBox.square(dimension: 36, child: Icon(icon, size: 20)),
+            ),
             color: theme.colorScheme.onSurface,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints.tightFor(width: AppDetailMetrics.backButtonExtent, height: AppDetailMetrics.backButtonExtent),
