@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.mgread.reader",
     "vendor": "MgRead",
-    "versionCode": 618,
-    "versionName": "0.20.6",
+    "versionCode": 617,
+    "versionName": "0.20.5",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

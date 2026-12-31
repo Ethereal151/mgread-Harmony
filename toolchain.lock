@@ -3,7 +3,7 @@
 
 [source]
 upstream_url = "https://github.com/lingy-Mg/mg_read.git"
-upstream_commit = "b7c8dd8d8cf8933f3a800a54af33cab6d91806b2"
+upstream_commit = "c009a00bc3a33cd9e7879f384e59bd311f774418"
 target_url = "https://github.com/Ethereal151/mgread-Harmony.git"
 target_main_commit = "d8c014d11007efe78982b8166dc4cd2aada2677f"
 working_branch = "oh-3.47.9-release"
@@ -44,7 +44,7 @@ ohos_x64_target = "x86_64-unknown-linux-ohos"
 
 [application]
 name = "mg_read"
-version = "0.20.6+618"
+version = "0.20.5+617"
 dart_constraint = "^3.13.0"
 lockfile = "pubspec.lock"
 
