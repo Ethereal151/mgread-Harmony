@@ -2,18 +2,21 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 import 'package:mg_read/features/lan_sync/data/paired_sync_transport.dart';
+import 'package:mg_read/features/lan_sync/data/lan_sync_transport.dart' show eligibleLanSyncAddresses;
 import 'package:mg_read/features/lan_sync/domain/paired_device_models.dart';
 
 import '../test/features/lan_sync/data/paired_sync_cross_device_support.dart';
 
 const String _peerPlatform = String.fromEnvironment('MGREAD_CROSS_DEVICE_PEER', defaultValue: 'android');
 const int _expectedRemotePlugins = int.fromEnvironment('MGREAD_CROSS_DEVICE_EXPECTED_REMOTE_PLUGINS', defaultValue: 1);
+const bool _useRelay = bool.fromEnvironment('MGREAD_CROSS_DEVICE_RELAY');
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -44,6 +47,41 @@ void main() {
     );
     addTearDown(host.close);
     debugPrint('MGREAD_CROSS_DEVICE_PORT=${host.port}');
+    if (_useRelay) {
+      // HDC forwards to loopback. Relay through the device's private address
+      // so the production host still enforces its private-peer policy.
+      final addresses = await eligibleLanSyncAddresses();
+      if (addresses.isEmpty) throw StateError('cross_device_relay_private_address_unavailable');
+      final relay = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final connections = <Socket>{};
+      relay.listen((incoming) async {
+        connections.add(incoming);
+        Socket? outgoing;
+        try {
+          outgoing = await Socket.connect(addresses.first, host.port);
+          connections.add(outgoing);
+          await Future.wait<void>([
+            incoming.cast<List<int>>().pipe(outgoing).then<void>((_) {}),
+            outgoing.cast<List<int>>().pipe(incoming).then<void>((_) {}),
+          ], eagerError: true);
+        } on Object {
+          // A disconnected test client can close either side first.
+        } finally {
+          incoming.destroy();
+          connections.remove(incoming);
+          outgoing?.destroy();
+          connections.remove(outgoing);
+        }
+      });
+      addTearDown(() async {
+        await relay.close();
+        for (final connection in connections) {
+          connection.destroy();
+        }
+        connections.clear();
+      });
+      debugPrint('MGREAD_CROSS_DEVICE_RELAY_PORT=${relay.port}');
+    }
 
     final summary = await result.future.timeout(const Duration(minutes: 6));
 

@@ -1,5 +1,19 @@
 part of 'epub_local_document_parser.dart';
 
+bool _epubImageSignatureValid(List<int> bytes, String mime) {
+  bool starts(List<int> signature) =>
+      bytes.length >= signature.length &&
+      List.generate(signature.length, (index) => bytes[index] == signature[index]).every((match) => match);
+  return switch (mime.toLowerCase()) {
+    'image/png' => starts([137, 80, 78, 71, 13, 10, 26, 10]),
+    'image/jpeg' => starts([255, 216, 255]),
+    'image/gif' => starts('GIF87a'.codeUnits) || starts('GIF89a'.codeUnits),
+    'image/webp' => starts('RIFF'.codeUnits) && bytes.length >= 12 && String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP',
+    'image/svg+xml' => true,
+    _ => false,
+  };
+}
+
 /// Classifies bounded spine blocks for the existing novel/comic readers.
 /// Explicit auxiliary publication text is retained as metadata; body images
 /// and text are never silently discarded to force a supported reading mode.
@@ -52,11 +66,14 @@ bool _epubIsCoverOnly(List<Map<String, Object?>> blocks, Set<String> coverResour
       images.every((block) => coverResourceIds.contains(block['resourceId']));
 }
 
-List<Map<String, Object?>> _epubTextBlocks(List<Map<String, Object?>> blocks) {
+List<Map<String, Object?>> _epubTextBlocks(List<Map<String, Object?>> blocks, {bool includeImages = false}) {
   final result = <Map<String, Object?>>[];
   void visit(Map block) {
     final type = block['type'] as String? ?? 'paragraph';
-    if (type == 'image') return;
+    if (type == 'image') {
+      if (includeImages) result.add(Map<String, Object?>.from(block));
+      return;
+    }
     final children = (block['children'] as List? ?? const []).whereType<Map>().toList(growable: false);
     final text = _epubBlockText(block);
     if (type == 'heading') {

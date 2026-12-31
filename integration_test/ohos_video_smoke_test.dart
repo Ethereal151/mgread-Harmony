@@ -1,24 +1,34 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read_video_player/mg_read_video_player.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 import 'package:mgread_ohos_media/mgread_ohos_media.dart';
 
-// This small H.264 sample is accepted by the arm64 device media stack used by
-// the OHOS acceptance test. Keep the define override for local codec/source
-// experiments without making the default smoke test depend on that choice.
-const _videoUrl = String.fromEnvironment('OHOS_VIDEO_SMOKE_URL', defaultValue: 'https://www.w3schools.com/html/mov_bbb.mp4');
+import 'fixtures/ohos_video_fixture.dart';
+
+// The default is a generated H.264 test pattern. A URL override exercises
+// network sources independently of the local descriptor smoke test.
+const _videoUrl = String.fromEnvironment('OHOS_VIDEO_SMOKE_URL');
 const _videoResourceType = String.fromEnvironment('OHOS_VIDEO_SMOKE_RESOURCE_TYPE', defaultValue: 'video');
+const _testSuperResolution = bool.fromEnvironment('OHOS_VIDEO_SMOKE_SUPER_RESOLUTION');
+const _expectNoSuperResolution = bool.fromEnvironment('OHOS_VIDEO_SMOKE_EXPECT_SUPER_RESOLUTION_UNAVAILABLE');
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('OHOS AVPlayer video renders a native surface and restores the window', (WidgetTester tester) async {
     if (Platform.operatingSystem != 'ohos') return;
+    Directory? fixtureDirectory;
+    addTearDown(() {
+      final directory = fixtureDirectory;
+      if (directory != null && directory.existsSync()) directory.deleteSync(recursive: true);
+    });
 
     final window = ReaderPlatform.instance;
     await window.setReaderSystemUi(keepScreenOn: true, immersiveMode: false);
@@ -35,6 +45,7 @@ void main() {
     final events = <OhosMediaEvent>[];
     final subscription = client.events.where((event) => event.sessionId == sessionId).listen((event) {
       events.add(event);
+      if (event.kind == 'error') debugPrint('OHOS video smoke error: ${event.message}');
       if (event.kind == 'firstFrame' && !firstFrame.isCompleted) {
         firstFrame.complete();
       }
@@ -55,12 +66,29 @@ void main() {
     );
     await tester.pump();
 
+    var videoUri = Uri.tryParse(_videoUrl) ?? Uri();
+    var resourceType = _videoResourceType;
+    if (_videoUrl.isEmpty) {
+      // The integration runner uses the entry ability sandbox. Avoid a platform
+      // channel during fixture setup, which can stall in the test binding.
+      final support = Directory('/data/storage/el2/base/haps/entry/files');
+      if (!support.existsSync()) throw StateError('OHOS entry files directory unavailable');
+      final key = DateTime.now().microsecondsSinceEpoch.toRadixString(16).padLeft(64, '0');
+      final directory = Directory('${support.path}/video-downloads/$key');
+      fixtureDirectory = directory;
+      directory.createSync(recursive: true);
+      final file = File('${directory.path}/video.mp4');
+      file.writeAsBytesSync(base64Decode(ohosVideoFixtureBase64), flush: true);
+      debugPrint('OHOS video smoke: fixture ready');
+      videoUri = file.uri;
+      resourceType = 'cachedFile';
+    }
     final opened = await client
         .openVideo(
           sessionId: sessionId,
-          uri: Uri.parse(_videoUrl),
+          uri: videoUri,
           headers: const <String, String>{},
-          resourceType: _videoResourceType,
+          resourceType: resourceType,
           initialPosition: Duration.zero,
           play: false,
         )
@@ -68,18 +96,37 @@ void main() {
     expect(opened.sessionId, sessionId);
     expect(opened.duration, isNotNull);
 
+    if (_testSuperResolution) {
+      var unavailable = false;
+      final elapsed = Stopwatch()..start();
+      try {
+        await client.command('setSuperResolution', sessionId, arguments: const {'enabled': true}).timeout(const Duration(seconds: 6));
+      } on PlatformException catch (error) {
+        expect(error.code, 'operation_failed');
+        unavailable = true;
+        debugPrint('OHOS video smoke: super resolution unavailable (${error.message})');
+      }
+      expect(elapsed.elapsed, lessThan(const Duration(seconds: 6)));
+      if (_expectNoSuperResolution) expect(unavailable, isTrue);
+      // Playback must still reach the first frame when enhancement is unavailable.
+    }
+    debugPrint('OHOS video smoke: configuring initialized player');
     await client.command('setRate', sessionId, arguments: const <String, Object?>{'rate': 1.25});
     await client.command('seek', sessionId, arguments: const <String, Object?>{'positionMs': 0});
     await client.command('play', sessionId).timeout(const Duration(seconds: 30));
+    debugPrint('OHOS video smoke: playing');
     await firstFrame.future.timeout(const Duration(seconds: 30));
-    await buffered.future.timeout(const Duration(seconds: 30));
+    // Local descriptors need no network buffer and may never emit CACHED_DURATION.
+    if (_videoUrl.isNotEmpty) await buffered.future.timeout(const Duration(seconds: 30));
     await client.command('pause', sessionId);
 
     expect(events.any((event) => event.kind == 'playing'), isTrue);
     expect(events.any((event) => event.kind == 'firstFrame'), isTrue);
-    final bufferedEvent = events.lastWhere((event) => event.kind == 'buffered');
-    expect(bufferedEvent.value, isA<num>());
-    expect((bufferedEvent.value! as num).toDouble(), greaterThanOrEqualTo(0));
+    if (_videoUrl.isNotEmpty) {
+      final bufferedEvent = events.lastWhere((event) => event.kind == 'buffered');
+      expect(bufferedEvent.value, isA<num>());
+      expect((bufferedEvent.value! as num).toDouble(), greaterThanOrEqualTo(0));
+    }
     await tester.pump(const Duration(milliseconds: 200));
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

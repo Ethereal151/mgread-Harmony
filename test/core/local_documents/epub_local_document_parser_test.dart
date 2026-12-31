@@ -146,8 +146,7 @@ void main() {
     final huge = 'ab ' * 33000;
     final file = await _epub(temp, <String, String>{
       'OPS/chapter.xhtml': _xhtml('<h1 id="chapter">Chapter</h1><p>$huge</p>'),
-      'OPS/toc.ncx':
-          '''<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint><navLabel><text>Part</text></navLabel><content src="chapter.xhtml#chapter"/><navPoint><navLabel><text>Nested</text></navLabel><content src="chapter.xhtml#chapter"/></navPoint></navPoint></navMap></ncx>''',
+      'OPS/toc.ncx': '''<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint><navLabel><text>Part</text></navLabel><content src="chapter.xhtml#chapter"/><navPoint><navLabel><text>Nested</text></navLabel><content src="chapter.xhtml#chapter"/></navPoint></navPoint></navMap></ncx>''',
     }, opf: _opf2);
 
     final parsed = await parser.parse(source: file, output: output);
@@ -325,8 +324,7 @@ void main() {
       base,
       opf: _opf3,
       extra: {
-        'META-INF/encryption.xml':
-            '''<encryption><EncryptedData><EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><CipherData><CipherReference URI="OPS/font.otf"/></CipherData></EncryptedData></encryption>''',
+        'META-INF/encryption.xml': '''<encryption><EncryptedData><EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><CipherData><CipherReference URI="OPS/font.otf"/></CipherData></EncryptedData></encryption>''',
       },
     );
     final result = await parser.parse(source: fontEncrypted, output: output);
@@ -390,7 +388,7 @@ const _opf2 =
 String _xhtml(String body) =>
     '''<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Test</title></head><body>$body</body></html>''';
 
-const _testPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII=';
+const _testPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 
 Future<File> _epub(
   Directory temp,

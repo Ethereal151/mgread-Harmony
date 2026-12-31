@@ -2,10 +2,68 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 
 void main() {
+  testWidgets('horizontal pages open links through the host source', (
+    tester,
+  ) async {
+    final source = _SeedDataSource()..releaseFirstPage();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TextReaderView(
+          bookId: 'seed-book',
+          dataSource: source,
+          stateStore: _SeedStateStore(
+            TextReaderPreferences.defaults.copyWith(
+              navigationMode: ReaderNavigationMode.horizontalPages,
+            ),
+          ),
+          chapterPreloadCount: 0,
+          seed: ReaderSessionSeed(
+            book: const ReaderBookInfo(id: 'seed-book', title: 'Book'),
+            initialChapter: const ReaderChapterInfo(
+              id: 'chapter-0',
+              title: 'Chapter',
+              index: 0,
+            ),
+            initialContent: TextChapterContent(
+              chapterId: 'chapter-0',
+              title: 'Chapter',
+              paragraphs: const [
+                TextParagraph(
+                  id: 'link',
+                  text: 'Linked',
+                  links: [TextReaderLink(0, 6, '#target')],
+                ),
+              ],
+            ),
+            catalogTotal: 600,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final linkedText = find.byWidgetPredicate(
+      (widget) =>
+          widget is RichText &&
+          widget.text.toPlainText(includePlaceholders: false) == 'Linked',
+    );
+    final paragraph = tester.renderObject<RenderParagraph>(linkedText.first);
+    final start = paragraph.text.toPlainText().indexOf('Linked');
+    final box = paragraph
+        .getBoxesForSelection(
+          TextSelection(baseOffset: start, extentOffset: start + 6),
+        )
+        .first;
+    await tester.tapAt(paragraph.localToGlobal(box.toRect().center));
+    await tester.pumpAndSettle();
+    expect(source.openedLinks, [('chapter-0', '#target')]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final mode in ReaderNavigationMode.values) {
     testWidgets('illustrations remain visible and addressable in $mode', (
       tester,
@@ -14,7 +72,7 @@ void main() {
       final controller = TextReaderController();
       final image = MemoryImage(
         base64Decode(
-          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII=',
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
         ),
       );
       await tester.pumpWidget(
@@ -134,12 +192,24 @@ Future<void> _pumpUntil(WidgetTester tester, bool Function() predicate) async {
   expect(predicate(), isTrue);
 }
 
-final class _SeedDataSource implements TextReaderDataSource {
+final class _SeedDataSource
+    implements TextReaderDataSource, TextReaderLinkDataSource {
   final firstPageStarted = Completer<void>();
   final _firstPageRelease = Completer<void>();
   final pageSizes = <int>[];
   var bookLoads = 0;
   var contentLoads = 0;
+  final openedLinks = <(String, String)>[];
+
+  @override
+  Future<ReaderProgress?> openTextLink(
+    String bookId,
+    String chapterId,
+    String href,
+  ) async {
+    openedLinks.add((chapterId, href));
+    return null;
+  }
 
   void releaseFirstPage() => _firstPageRelease.complete();
 

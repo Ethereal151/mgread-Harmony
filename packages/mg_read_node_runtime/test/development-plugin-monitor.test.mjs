@@ -6,9 +6,15 @@ import test from "node:test";
 
 import { DevelopmentPluginMonitor } from "../dist/development-plugin-monitor.js";
 
+const monitors = new Map();
+
 async function temporaryDirectory(t, prefix) {
   const root = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(root, { force: true, recursive: true }));
+  t.after(async () => {
+    await monitors.get(root)?.close();
+    monitors.delete(root);
+    await rm(root, { force: true, recursive: true });
+  });
   return root;
 }
 
@@ -56,8 +62,8 @@ test(
     onBuildFailed: () => assert.fail("build must succeed"),
     onRemoved: () => assert.fail("project must remain present"),
   });
+  monitors.set(root, monitor);
   await monitor.start();
-  t.after(() => monitor.close());
 
   await Promise.all(projects.map(async (project, index) => {
     const source = join(project, "src", "index.ts");
@@ -99,8 +105,8 @@ test(
     onBuildFailed: () => assert.fail("build must succeed"),
     onRemoved: () => assert.fail("project must remain present"),
   });
+  monitors.set(root, monitor);
   await monitor.start();
-  t.after(() => monitor.close());
 
   const source = join(project, "src", "index.ts");
   await writeFile(source, "export const value = 1;\n");
@@ -138,8 +144,8 @@ test(
     onBuildFailed: () => assert.fail("build must succeed"),
     onRemoved: () => assert.fail("project must remain present"),
   });
+  monitors.set(root, monitor);
   await monitor.start();
-  t.after(() => monitor.close());
 
   const source = join(project, "src", "index.ts");
   let stopSaving = false;
@@ -178,6 +184,7 @@ test(
     onBuildFailed: () => assert.fail("build must succeed"),
     onRemoved: (projectRoot) => removed.push(projectRoot),
   });
+  monitors.set(root, monitor);
   await monitor.start();
   await rm(project, { force: true, recursive: true });
   await waitFor(() => removed.length === 1);
@@ -211,8 +218,8 @@ test(
       onBuildFailed: (projectRoot) => failures.push(projectRoot),
       onRemoved: (projectRoot) => removed.push(projectRoot),
     });
+    monitors.set(root, monitor);
     await monitor.start();
-    t.after(() => monitor.close());
 
     await writeFile(join(incompleteProject, "src", "index.ts"), "export {};\n");
     await waitFor(() => removed.length === 1);

@@ -9,7 +9,6 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mg_read/features/app_update/application/github_apk_update.dart';
-import 'package:mg_read/features/lan_sync/data/lan_sync_checksum.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 
 GitHubApkRelease _release({required Uri apkUrl, required String apkName, required String sha256}) => GitHubApkRelease(
@@ -294,7 +293,7 @@ void main() {
     expect(await downloadedFile.readAsBytes(), bytes);
     expect(prepared.descriptor.version.buildNumber, 4);
     expect(prepared.descriptor.bytes, bytes.length);
-    expect(prepared.descriptor.checksum, lanSyncChecksum(bytes));
+    expect(prepared.descriptor.checksum, sha256.convert(bytes).toString());
     expect(stages.first, GitHubApkUpdateStage.downloading);
     expect(stages.last, GitHubApkUpdateStage.verifying);
     expect(stages.where((stage) => stage == GitHubApkUpdateStage.verifying), hasLength(1));
@@ -356,7 +355,7 @@ void main() {
     expect(progress.last.receivedBytes, bytes.length);
     expect(progress.last.stage, GitHubApkUpdateStage.verifying);
     expect(progress.take(progress.length - 1).every((item) => item.stage == GitHubApkUpdateStage.downloading), isTrue);
-    expect(prepared.descriptor.checksum, lanSyncChecksum(bytes));
+    expect(prepared.descriptor.checksum, sha256.convert(bytes).toString());
     expect(progress.every((item) => item.totalBytes == bytes.length), isTrue);
     expect(progress.map((item) => item.receivedBytes), orderedEquals(progress.map((item) => item.receivedBytes).toList()..sort()));
     await prepared.close();

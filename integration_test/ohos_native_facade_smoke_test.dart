@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:mgread_plugin_runtime/mgread_plugin_runtime.dart';
@@ -18,8 +19,12 @@ void main() {
       tester,
       runtime.invoke(const RuntimeStatusInvocation()).timeout(const Duration(seconds: 10)),
     );
-    expect(runtimeStatus.nativeStatus?.runtimeKind, 'native-rust');
-    expect(runtimeStatus.nativeStatus?.plugins, isEmpty);
+    expect(runtimeStatus.isHealthy, isTrue);
+    // An empty native catalog has no worker version, so the hybrid status
+    // intentionally omits nativeStatus until a native source is installed.
+    expect(runtimeStatus.nativeStatus, isNull);
+    final nativeVersion = await const MethodChannel('mgread_ohos_native_runtime').invokeMethod<String>('version');
+    expect(nativeVersion, startsWith('mgread-ohos-native-runtime/0.1.0 abi=1'));
 
     final plugins = await _invokeWithFrames(
       tester,

@@ -51,11 +51,30 @@ if ($TargetVersion) {
 }
 
 $newLine = "version: $newVersion"
+$ohosManifestPath = Join-Path (Split-Path -Parent $resolvedPubspecPath) 'ohos/AppScope/app.json5'
+$ohosManifest = $null
+if (Test-Path -LiteralPath $ohosManifestPath -PathType Leaf) {
+    $versionParts = $newVersion.Split('+')
+    $ohosManifest = [System.IO.File]::ReadAllText($ohosManifestPath)
+    $namePattern = '"versionName"\s*:\s*"[^"]+"'
+    $codePattern = '"versionCode"\s*:\s*\d+'
+    if ([regex]::Matches($ohosManifest, $namePattern).Count -ne 1 -or
+        [regex]::Matches($ohosManifest, $codePattern).Count -ne 1) {
+        throw "Expected one OHOS version name and code in '$ohosManifestPath'."
+    }
+    $ohosManifest = [regex]::Replace($ohosManifest, $namePattern, '"versionName": "' + $versionParts[0] + '"')
+    if ($versionParts.Count -eq 2) {
+        $ohosManifest = [regex]::Replace($ohosManifest, $codePattern, '"versionCode": ' + $versionParts[1])
+    }
+}
 $updatedContent = $content.Substring(0, $match.Index) +
     $newLine +
     $content.Substring($match.Index + $match.Length)
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText($resolvedPubspecPath, $updatedContent, $utf8NoBom)
+if ($null -ne $ohosManifest) {
+    [System.IO.File]::WriteAllText($ohosManifestPath, $ohosManifest, $utf8NoBom)
+}
 
 Write-Output "Flutter version: $oldVersion$($match.Groups['build'].Value | ForEach-Object { if ($_ -ne '') { "+$_" } }) -> $newVersion"

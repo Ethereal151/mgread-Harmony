@@ -19,6 +19,7 @@ import common from '@ohos.app.ability.common'
 import media from '@ohos.multimedia.media'
 import audio from '@ohos.multimedia.audio'
 import avSession from '@ohos.multimedia.avsession'
+import deviceInfo from '@ohos.deviceInfo'
 import OhosCachedVideoSource from './OhosCachedVideoSource'
 import OhosAudioBackgroundTask from './OhosAudioBackgroundTask'
 import OhosMediaEventStreamHandler from './OhosMediaEventStreamHandler'
@@ -31,6 +32,8 @@ interface MediaSession {
   initialPositionMs: number
   loop: boolean
   commandRevision: number
+  pendingRate?: number
+  pendingVolume?: number
 }
 
 const VIDEO_SURFACE_VIEW_TYPE = 'mgread_ohos_video_surface'
@@ -254,26 +257,52 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
         break
       case 'seek':
         this.run(args, (session) => {
-          session.player.seek(this.number(args, 'positionMs'))
+          const position = this.number(args, 'positionMs')
+          if (session.player.state === 'initialized') session.initialPositionMs = position
+          else session.player.seek(position)
           return Promise.resolve()
         }, result)
         break
       case 'setRate':
         this.run(args, (session) => {
-          session.player.setPlaybackRate(this.number(args, 'rate'))
+          const rate = this.number(args, 'rate')
+          if (session.player.state === 'initialized') session.pendingRate = rate
+          else session.player.setPlaybackRate(rate)
           return Promise.resolve()
         }, result)
         break
       case 'setVolume':
         this.run(args, (session) => {
-          session.player.setVolume(this.number(args, 'volume'))
+          const volume = this.number(args, 'volume')
+          if (session.player.state === 'initialized') session.pendingVolume = volume
+          else session.player.setVolume(volume)
           return Promise.resolve()
         }, result)
         break
       case 'setSuperResolution':
         this.run(args, async (session) => {
           if (!session.video) throw new Error('video_session_required')
-          await session.player.setSuperResolution(this.booleanValue(args, 'enabled'))
+          const enabled = this.booleanValue(args, 'enabled')
+          // The emulator's AVPlayer strategy call can block the ArkTS thread
+          // synchronously, preventing even a JavaScript timeout from firing.
+          // Reject enhancement before entering the native API on emulator
+          // images. Ordinary video playback remains available.
+          if (enabled && (deviceInfo.productModel.toLowerCase() === 'emulator' ||
+            deviceInfo.abiList.toLowerCase().includes('x86_64'))) {
+            this.log('super_resolution_unavailable reason=emulator')
+            throw new Error('super_resolution_unavailable')
+          }
+          if (session.player.state === 'initialized') {
+            if (!enabled) return
+            await this.withEnhancementTimeout(
+              session.player.setPlaybackStrategy({ enableSuperResolution: true }), 'strategy')
+            // Report enhancement failures to Dart before playback starts, so
+            // the backend can turn the selected mode off and continue normally.
+            await this.prepareSession(this.sessionId(args), null, session)
+            await this.withEnhancementTimeout(session.player.setSuperResolution(true), 'enable')
+          } else {
+            await this.withEnhancementTimeout(session.player.setSuperResolution(enabled), 'toggle')
+          }
         }, result)
         break
       case 'disposeAll':
@@ -326,9 +355,9 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
         const cached = new OhosCachedVideoSource()
         session.cachedVideo = cached
         await cached.attach(player, context.filesDir, url)
-      } else if (hls || runtimeLoopback) {
+      } else if (hls || runtimeLoopback || (video && Object.keys(headers).length === 0)) {
         player.url = url
-        const mode = hls ? (runtimeLoopback ? 'loopback_hls' : 'remote_hls') : 'loopback_media'
+        const mode = hls ? (runtimeLoopback ? 'loopback_hls' : 'remote_hls') : (runtimeLoopback ? 'loopback_media' : 'remote_media')
         this.log(`url_set session=${sessionId} mode=${mode}`)
       } else {
         const source = media.createMediaSourceWithUrl(url, headers)
@@ -341,15 +370,6 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       }
       this.log(`source_set session=${sessionId} state=${player.state}`)
       await this.waitForState(player, 'initialized')
-      if (video) {
-        // AVPlayer requires this strategy before prepare. Unsupported devices
-        // can still use ordinary playback.
-        try {
-          await player.setPlaybackStrategy({enableSuperResolution: true})
-        } catch (error) {
-          this.log(`super_resolution_unavailable session=${sessionId}`)
-        }
-      }
       if (surfaceId !== undefined) {
         player.surfaceId = surfaceId
         session.playerSurfaceId = surfaceId
@@ -610,6 +630,14 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       this.log(`video_scale session=${sessionId} mode=scaled_aspect state=${player.state}`)
       this.log(`prepared session=${sessionId} durationMs=${player.duration} videoSize=${player.width}x${player.height}`)
       if (session.initialPositionMs > 0) player.seek(session.initialPositionMs)
+      if (session.pendingRate !== undefined) {
+        player.setPlaybackRate(session.pendingRate)
+        session.pendingRate = undefined
+      }
+      if (session.pendingVolume !== undefined) {
+        player.setVolume(session.pendingVolume)
+        session.pendingVolume = undefined
+      }
       if (session.loop) player.loop = true
       // Use the shared interruption unit for every AVPlayer with an audio
       // track, including video, so another app's focus change is observable.
@@ -677,6 +705,23 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       await new Promise<void>((resolve): void => {
         setTimeout((): void => resolve(), 80)
       })
+    }
+  }
+
+  private async withEnhancementTimeout(operation: Promise<void>, stage: string): Promise<void> {
+    let timer: number = 0
+    try {
+      await Promise.race([
+        operation,
+        new Promise<void>((_resolve, reject): void => {
+          timer = setTimeout((): void => reject(new Error('super_resolution_unavailable')), 3000)
+        }),
+      ])
+    } catch (error) {
+      this.log('super_resolution_unavailable stage=' + stage + ' reason=' + this.errorMessage(error))
+      throw new Error('super_resolution_unavailable')
+    } finally {
+      if (timer !== 0) clearTimeout(timer)
     }
   }
 

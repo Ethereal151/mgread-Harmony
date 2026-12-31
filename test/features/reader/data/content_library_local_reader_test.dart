@@ -270,7 +270,7 @@ List<int> _epubBytes({bool imageOnly = false, bool mixed = false}) {
   archive.addFile(
     ArchiveFile.bytes(
       'OPS/cover.png',
-      base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII='),
+      base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='),
     ),
   );
   archive.addFile(ArchiveFile.bytes('OPS/page.png', [4, 3, 2, 1]));

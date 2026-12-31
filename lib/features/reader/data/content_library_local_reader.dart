@@ -8,7 +8,10 @@
 library;
 
 import 'dart:collection';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
+import 'package:flutter/painting.dart' show MemoryImage;
 import 'package:novel_reader_ui/novel_reader_ui.dart';
 
 import 'package:mg_read/core/content_library/content_library.dart';
@@ -19,6 +22,8 @@ import 'package:mg_read/features/reader/application/reader_launch_failure.dart';
 import 'package:mg_read/features/reader/application/reader_launch_request.dart';
 import 'package:mg_read/features/reader/data/content_library_text_reader_state_store.dart';
 import 'package:mg_read/features/reader/data/content_library_local_comic_reader.dart';
+import 'package:mg_read/features/reader/data/local_comic_image_bytes.dart';
+import 'package:mg_read/platform/platform_system_actions.dart';
 
 /// Opens a local TXT or EPUB item through a generation-pinned library lease.
 final class ContentLibraryLocalReader implements LibraryReaderLauncher {
@@ -93,7 +98,7 @@ final class ContentLibraryLocalReader implements LibraryReaderLauncher {
   }
 }
 
-final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, DisposableReaderDataSource {
+final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, TextReaderLinkDataSource, DisposableReaderDataSource {
   static const int _maxTextAnchorCacheChapters = 32;
 
   _ContentLibraryLocalDocumentSource(this._session);
@@ -184,10 +189,45 @@ final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, 
       final text = _withoutOneLineEnding(block['text'] as String? ?? '');
       final duplicateFirstHeading = type == 'heading' && !sawHeading && text.trim() == title.trim();
       if (type == 'heading') sawHeading = true;
-      if (duplicateFirstHeading || text.trim().isEmpty) {
+      if (type == 'image' && block['resourceId'] is String) {
+        final resourceId = block['resourceId'] as String;
+        final bytes = await _session.readResource(resourceId);
+        if (bytes == null || bytes.isEmpty) throw const LocalDocumentException('image_missing');
+        final raster = await prepareLocalComicImageBytes(Uint8List.fromList(bytes), mimeType: _session.resourceMimeType(resourceId));
+        final buffer = await ui.ImmutableBuffer.fromUint8List(raster);
+        try {
+          final descriptor = await ui.ImageDescriptor.encoded(buffer);
+          try {
+            retained.add((
+              index,
+              TextParagraph(
+                id: id,
+                text: text,
+                illustration: TextReaderIllustration(
+                  image: MemoryImage(raster),
+                  aspectRatio: descriptor.width / descriptor.height,
+                  description: text.isEmpty ? null : text,
+                ),
+              ),
+            ));
+          } finally {
+            descriptor.dispose();
+          }
+        } finally {
+          buffer.dispose();
+        }
+      } else if (duplicateFirstHeading || text.trim().isEmpty) {
         removed.add((index, id));
       } else {
-        retained.add((index, TextParagraph(id: id, text: text)));
+        final links = <TextReaderLink>[];
+        var offset = 0;
+        for (final span in (block['spans'] as List? ?? const []).whereType<Map>()) {
+          final value = span['text'] as String? ?? '';
+          final end = (offset + value.length).clamp(0, text.length);
+          if (span['href'] is String && end > offset) links.add(TextReaderLink(offset, end, span['href'] as String));
+          offset += value.length;
+        }
+        retained.add((index, TextParagraph(id: id, text: text, links: links)));
       }
     }
     final paragraphs = retained.map((entry) => entry.$2).toList(growable: false);
@@ -211,6 +251,43 @@ final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, 
     }
     _cacheTextAnchorMaps(chapterId, knownIds, anchorTargets, headingAnchorsAtEnd);
     return TextChapterContent(chapterId: raw['chapterId'] as String? ?? chapterId, title: title, paragraphs: paragraphs);
+  }
+
+  @override
+  Future<ReaderProgress?> openTextLink(String bookId, String chapterId, String href) async {
+    _requireBook(bookId);
+    final uri = Uri.tryParse(href);
+    if (uri == null || uri.hasAuthority && !uri.hasScheme) return null;
+    if (uri.hasScheme) {
+      if (const {'http', 'https'}.contains(uri.scheme.toLowerCase())) await openExternalUri(uri);
+      return null;
+    }
+    var localHref = href;
+    final currentPath = _session.chapterById(chapterId)?.href;
+    if (currentPath != null && uri.path.endsWith('/$currentPath')) {
+      localHref = uri.fragment.isEmpty ? '' : '#${uri.fragment}';
+    }
+    final target = await _session.resolveLink(chapterId, localHref);
+    if (target == null) return null;
+    final content = await loadChapterContent(bookId, target.chapterId);
+    String? paragraphId;
+    if (target.anchor != null) {
+      final raw = await _session.readChapter(target.chapterId);
+      for (final block in (raw['blocks'] as List? ?? const []).whereType<Map>()) {
+        if (block['anchor'] == target.anchor || (block['anchors'] as List? ?? const []).contains(target.anchor)) {
+          final resolved = await resolveTextAnchor(target.chapterId, block['id'] as String);
+          paragraphId = resolved?.paragraphId;
+          break;
+        }
+      }
+    }
+    paragraphId ??= content.paragraphs.firstOrNull?.id;
+    if (paragraphId == null) return null;
+    return ReaderProgress(
+      chapterId: target.chapterId,
+      paragraphId: paragraphId,
+      chapterIndex: _session.chapterById(target.chapterId)?.index ?? 0,
+    );
   }
 
   Future<_TxtParagraphTarget?> resolveTextAnchor(String chapterId, String paragraphId) async {

@@ -19,11 +19,15 @@ import 'package:mg_read/features/lan_sync/application/lan_peer_service.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_gateway.dart';
 import 'package:mg_read/features/lan_sync/application/paired_device_repository.dart';
 import 'package:mg_read/features/lan_sync/data/app_transfer_transport.dart';
+import 'package:mg_read/features/lan_sync/data/lan_announcement_sockets.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_artifact.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_client.dart';
 import 'package:mg_read/features/lan_sync/data/lan_sync_http_file.dart';
+import 'package:mg_read/features/lan_sync/data/lan_sync_transport.dart' show eligibleLanSyncAddresses;
 import 'package:mg_read/features/lan_sync/data/native_platform_artifact.dart';
+
 import 'local_document_http_artifact.dart';
+
 import 'package:mg_read/features/lan_sync/domain/lan_endpoint_policy.dart';
 import 'package:mg_read/features/lan_sync/domain/app_update_models.dart';
 import 'package:mg_read/features/lan_sync/domain/lan_sync_models.dart';
@@ -62,6 +66,10 @@ final class PairedSyncHost {
   final int discoveryPort;
   final HttpServer _server;
   final RawDatagramSocket _socket;
+  late final LanAnnouncementSockets _announcementSockets = LanAnnouncementSockets(
+    resolveAddresses: eligibleLanSyncAddresses,
+    onDatagram: _onDatagram,
+  );
   final PairedDeviceRepository _devices;
   final DeviceIdentityStore _identityStore;
   final Future<void> Function(PairedSyncServerSession) _onIncoming;
@@ -146,7 +154,7 @@ final class PairedSyncHost {
 
   void _start() {
     _server.listen(_handleHttp, onError: (_) => unawaited(close()));
-    _socket.listen(_onDatagram, onError: (_) {});
+    _socket.listen((event) => _onDatagram(_socket, event), onError: (_) {});
     unawaited(_announce());
     _announcer = Timer.periodic(_announcementInterval, (_) => unawaited(_announce()));
   }
@@ -166,7 +174,11 @@ final class PairedSyncHost {
       }
       if (_closed || offersSync != _offersSync) return;
       final bytes = _announcement(offersSync: offersSync, appOffers: appOffers);
-      _socket.send(bytes, InternetAddress('255.255.255.255'), discoveryPort);
+      await _announcementSockets.refresh();
+      if (_closed || offersSync != _offersSync) return;
+      if (!_announcementSockets.send(bytes, discoveryPort)) {
+        _socket.send(bytes, InternetAddress('255.255.255.255'), discoveryPort);
+      }
     } on Object {
       // A later announcement retries.
     } finally {
@@ -188,10 +200,10 @@ final class PairedSyncHost {
     }),
   );
 
-  void _onDatagram(RawSocketEvent event) {
+  void _onDatagram(RawDatagramSocket socket, RawSocketEvent event) {
     if (event != RawSocketEvent.read || _closed) return;
     Datagram? datagram;
-    while ((datagram = _socket.receive()) != null) {
+    while ((datagram = socket.receive()) != null) {
       final packet = datagram!;
       try {
         if (!isLanSyncPrivateIpv4(packet.address.address)) continue;
@@ -259,7 +271,7 @@ final class PairedSyncHost {
           // incoming Wi-Fi broadcasts. Reply directly to its discovery socket.
           final local = _peerService?.advertisement;
           if (services['companion'] == 1 && services['receiving'] == false && local?['receiving'] == true) {
-            _socket.send(_announcement(offersSync: false), packet.address, packet.port);
+            socket.send(_announcement(offersSync: false), packet.address, packet.port);
           }
         }
       } on Object {
@@ -327,9 +339,9 @@ final class PairedSyncHost {
           }),
         );
         unawaited(
-          _onIncoming(
-            PairedSyncServerSession._(exchange),
-          ).catchError((Object error, StackTrace stack) => exchange.fail(error, stack)).whenComplete(() => _retireExchange(exchange)),
+          _onIncoming(PairedSyncServerSession._(exchange))
+              .catchError((Object error, StackTrace stack) => exchange.fail(error, stack))
+              .whenComplete(() => _retireExchange(exchange)),
         );
         final value = await exchange.negotiation.future;
         return await _respond(request.response, HttpStatus.ok, value);
@@ -437,6 +449,7 @@ final class PairedSyncHost {
     _peerService?.hostChanged(null);
     _announcer?.cancel();
     _socket.close();
+    _announcementSockets.close();
     await _endpoints.close();
     final appPackages = _appPackages.entries.toList(growable: false);
     _appPackages.clear();

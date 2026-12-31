@@ -369,7 +369,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("mgread-catalog-{}-{nonce}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let runtime = Runtime::open(root.clone(), "x".repeat(32), true).unwrap();
+        let runtime = Runtime::open(root.clone(), "x".repeat(32), true, false, None).unwrap();
         let id = "org.test.catalog";
         let source = root.join("plugins").join(id);
         let import = |version| {
@@ -416,7 +416,7 @@ mod tests {
         fs::remove_dir(&blocker).unwrap();
         set_enabled(false).unwrap();
         drop(runtime);
-        let reopened = Runtime::open(root.clone(), "x".repeat(32), true).unwrap();
+        let reopened = Runtime::open(root.clone(), "x".repeat(32), true, false, None).unwrap();
         let final_list = control(&reopened, "plugins.list.v1", &Value::Null).unwrap();
         assert_eq!(final_list[0]["enabled"], false);
         assert_eq!(final_list[0]["activeVersion"], "1.0.0");

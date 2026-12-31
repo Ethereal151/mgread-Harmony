@@ -105,6 +105,7 @@ final class AppStartupController extends ValueNotifier<AppStartupState> {
   Future<ContentLibrary>? _libraryFuture;
   Completer<void> _libraryTerminalCompleter = Completer<void>();
   AppStartupResources? _resources;
+  AppError? _startupError;
   Future<AppDiagnosticsService?>? _diagnosticsServiceFuture;
   bool _disposed = false;
   bool _shellFrameRecorded = false;
@@ -257,6 +258,7 @@ final class AppStartupController extends ValueNotifier<AppStartupState> {
 
   Future<void> _openAttempt(int attemptNumber) async {
     _libraryFuture = null;
+    _startupError = null;
     try {
       final resources = await openResources();
       if (_disposed) {
@@ -273,6 +275,7 @@ final class AppStartupController extends ValueNotifier<AppStartupState> {
       _resources = null;
       if (!_disposed) {
         final normalized = AppError.fromUnknown(error);
+        _startupError = normalized;
         state = AppStartupState.retryableFailure(normalized.code.wireValue);
         recordStage('resourcesReady', resultState: 'retryableFailure', errorCode: normalized.code.wireValue, attempt: attemptNumber);
       }
@@ -285,6 +288,7 @@ final class AppStartupController extends ValueNotifier<AppStartupState> {
     final retry = _attempt;
     if (retry != null) await retry;
     final library = _resources?.contentLibrary;
+    if (!_disposed && _startupError != null) throw _startupError!;
     if (_disposed || library == null) throw StateError('startup_failed');
     return library;
   }

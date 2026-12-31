@@ -40,6 +40,7 @@ void main() {
       fileName: 'entry.hap',
     );
     expect(AppPackageDescriptor.fromJson(descriptor.toJson()).packageName, 'com.ohos.mgread');
-    expect(() => AppPackageDescriptor.fromJson({...descriptor.toJson(), 'checksum': 'deadbeef'}), throwsFormatException);
+    expect(AppPackageDescriptor.fromJson({...descriptor.toJson(), 'checksum': 'deadbeef'}).checksum, 'deadbeef');
+    expect(() => AppPackageDescriptor.fromJson({...descriptor.toJson(), 'checksum': 'deadbee'}), throwsFormatException);
   });
 }

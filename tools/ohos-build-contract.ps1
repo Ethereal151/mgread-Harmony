@@ -524,6 +524,68 @@ Pinned Flutter toolchain mismatch.
   }
 }
 
+function Repair-MgReadOhosFlutterPluginDependencies {
+  param(
+    [Parameter(Mandatory = $true)][string]$ProjectRoot,
+    [Parameter(Mandatory = $true)][hashtable]$Toolchain,
+    [Parameter(Mandatory = $true)][hashtable]$Variant
+  )
+
+  $dependenciesPath = Join-Path $ProjectRoot '.flutter-plugins-dependencies'
+  $manifestPath = Join-Path $ProjectRoot 'ohos/oh-package.json5'
+  $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+  # Stage the SDK test plugin even on a clean checkout, before Flutter creates
+  # its plugin metadata. OHPM cannot resolve a module on a different drive.
+  $source = Join-Path $Toolchain.Flutter.Root 'packages/integration_test/ohos'
+  $embedding = Join-Path $Toolchain.Flutter.Root "bin/cache/artifacts/engine/$($Variant.EngineDirectory)/$($Variant.EmbeddingHar)"
+  if (-not (Test-Path -LiteralPath $source -PathType Container) -or
+      -not (Test-Path -LiteralPath $embedding -PathType Leaf)) {
+    throw 'Pinned OHOS integration_test module or embedding is missing.'
+  }
+  $testPlugin = Join-Path $ProjectRoot '.mgread-build/sdk-packages/integration_test_ohos'
+  New-Item -ItemType Directory -Force -Path $testPlugin | Out-Null
+  Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $testPlugin -Recurse -Force
+  $harDirectory = Join-Path $testPlugin 'har'
+  New-Item -ItemType Directory -Force -Path $harDirectory | Out-Null
+  Copy-Item -LiteralPath $embedding -Destination (Join-Path $harDirectory 'flutter.har') -Force
+  $testOverride = 'file:../.mgread-build/sdk-packages/integration_test_ohos'
+  if ($manifest.overrides.integration_test -ne $testOverride) {
+    $manifest.overrides.integration_test = $testOverride
+    $manifest | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+  }
+  if (-not (Test-Path -LiteralPath $dependenciesPath -PathType Leaf)) { return }
+  $dependencies = Get-Content -LiteralPath $dependenciesPath -Raw | ConvertFrom-Json
+  $changed = $false
+  foreach ($plugin in @($dependencies.plugins.ohos)) {
+    if ($plugin.native_build -eq $false -or $plugin.path -isnot [string]) { continue }
+    $normalizedPath = $plugin.path.Replace('\\', '\')
+    if ($plugin.name -eq 'integration_test') {
+      $normalizedPath = $testPlugin
+    } elseif ($null -ne $manifest.overrides) {
+      $override = $manifest.overrides.PSObject.Properties[$plugin.name]
+      if ($null -ne $override -and $override.Value -is [string] -and $override.Value.StartsWith('file:')) {
+        $overridePath = $override.Value.Substring(5)
+        $resolved = if ([IO.Path]::IsPathRooted($overridePath)) {
+          [IO.Path]::GetFullPath($overridePath)
+        } else {
+          [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $manifestPath) $overridePath))
+        }
+        if (Test-Path -LiteralPath $resolved -PathType Container) {
+          $normalizedPath = if ([IO.Path]::GetFileName($resolved) -eq 'ohos') { Split-Path -Parent $resolved } else { $resolved }
+        }
+      }
+    }
+    if ($plugin.path -ne $normalizedPath) {
+      $plugin.path = $normalizedPath
+      $changed = $true
+    }
+  }
+  if ($changed) {
+    $dependencies | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $dependenciesPath -Encoding utf8
+    Write-Host 'OHOS Flutter plugin paths normalized for the selected variant.'
+  }
+}
+
 function Set-MgReadOhosBuildEnvironment {
   param(
     [Parameter(Mandatory = $true)][hashtable]$Toolchain,
@@ -543,7 +605,11 @@ function Set-MgReadOhosBuildEnvironment {
   $env:MGREAD_NODE_SOURCE_SHA256 = if ($nodeInputs.SourceSha256) { $nodeInputs.SourceSha256 } else { 'unverified-legacy-source' }
   Write-Host "OHOS Node input: $($nodeInputs.Mode) ($($env:MGREAD_NODE_ARTIFACT_ID))"
   $env:OHOS_SDK_NATIVE = Join-Path $Toolchain.Harmony.SdkRoot 'openharmony\native'
-  $env:Path = "$($Toolchain.BuildNode.Root);$(Join-Path $Toolchain.Flutter.Root 'bin');$env:Path"
+  $devEcoRoot = Split-Path -Parent (Split-Path -Parent $Toolchain.Harmony.SdkRoot)
+  $hvigorBin = Join-Path $devEcoRoot 'tools/hvigor/bin'
+  $ohpmBin = Join-Path $devEcoRoot 'tools/ohpm/bin'
+  $env:Path = "$($Toolchain.BuildNode.Root);$(Join-Path $Toolchain.Flutter.Root 'bin');$hvigorBin;$ohpmBin;$env:Path"
+  Repair-MgReadOhosFlutterPluginDependencies -ProjectRoot $ProjectRoot -Toolchain $Toolchain -Variant $Variant
   return $variantRoot
 }
 

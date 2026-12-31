@@ -766,26 +766,31 @@ class NodeHost {
 
   void Stop() {
     if (setup_ && env_ && isolate_) {
-      v8::Locker locker(isolate_);
-      v8::Isolate::Scope isolate_scope(isolate_);
-      v8::HandleScope handle_scope(isolate_);
-      v8::Context::Scope context_scope(setup_->context());
-      for (auto& entry : browser_resolvers_) entry.second.Reset();
-      browser_resolvers_.clear();
       {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (task_async_initialized_) {
-          task_async_initialized_ = false;
-          uv_close(reinterpret_cast<uv_handle_t*>(&task_async_), nullptr);
+        v8::Locker locker(isolate_);
+        v8::Isolate::Scope isolate_scope(isolate_);
+        v8::HandleScope handle_scope(isolate_);
+        v8::Context::Scope context_scope(setup_->context());
+        for (auto& entry : browser_resolvers_) entry.second.Reset();
+        browser_resolvers_.clear();
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (task_async_initialized_) {
+            task_async_initialized_ = false;
+            uv_close(reinterpret_cast<uv_handle_t*>(&task_async_), nullptr);
+          }
         }
+        if (browser_async_initialized_) {
+          uv_close(reinterpret_cast<uv_handle_t*>(&browser_async_), nullptr);
+          uv_run(setup_->event_loop(), UV_RUN_NOWAIT);
+          browser_async_initialized_ = false;
+        }
+        env_ = nullptr;
       }
-      if (browser_async_initialized_) {
-        uv_close(reinterpret_cast<uv_handle_t*>(&browser_async_), nullptr);
-        uv_run(setup_->event_loop(), UV_RUN_NOWAIT);
-        browser_async_initialized_ = false;
-      }
-      env_ = nullptr;
+      // CommonEnvironmentSetup disposes its isolate. All V8 scopes must
+      // have exited before that disposal, including on test/runtime teardown.
       setup_.reset();
+      isolate_ = nullptr;
     }
     if (platform_) {
       cppgc::ShutdownProcess();

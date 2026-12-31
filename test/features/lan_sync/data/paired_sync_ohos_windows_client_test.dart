@@ -39,5 +39,5 @@ void main() {
     expect(summary.sentPlugins, 1);
     expect(gateway.appliedShelfItems.single.remoteContentId, 'windows-book');
     expect(gateway.importedPluginIds, <String>{'org.example.windows.one', 'org.example.windows.two', 'org.example.windows.three'});
-  });
+  }, skip: _windowsAddress.isEmpty && _windowsPort == 0 ? 'Requires a cross-device address and port' : false);
 }

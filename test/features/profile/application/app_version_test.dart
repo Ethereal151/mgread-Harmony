@@ -5,12 +5,15 @@
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'package:mg_read/features/profile/application/app_version.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('loads the installed package version name', () async {
     PackageInfo.setMockInitialValues(
       appName: 'MgRead',
@@ -23,5 +26,26 @@ void main() {
     addTearDown(container.dispose);
 
     expect(await container.read(appVersionProvider.future), '9.8.7');
+  });
+
+  test('loads the OHOS bundle version from the native system channel', () async {
+    const channel = MethodChannel('mgread/ohos_system');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getPackageInfo');
+      return <String, Object?>{'version': ' 1.2.3 ', 'build': 456, 'packageName': 'com.mgread.reader'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    expect(await loadAppVersion(isOhos: true), '1.2.3');
+  });
+
+  test('shows the fallback when OHOS package metadata is unavailable', () async {
+    const channel = MethodChannel('mgread/ohos_system');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    expect(await loadAppVersion(isOhos: true), unavailableAppVersion);
   });
 }

@@ -11,7 +11,7 @@ test("OHOS promotes complete updates before initialization and isolates broken o
     import.meta.url,
   ), "utf8");
   const compiled = ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
     reportDiagnostics: true,
   });
   assert.deepEqual(compiled.diagnostics, []);
@@ -43,9 +43,9 @@ test("OHOS promotes complete updates before initialization and isolates broken o
     async initializeAsync(root, data, path) { events.push(["initialize", path]); },
   };
   compileFunction(compiled.outputText, ["exports", "require", "console"])(api, name => {
-    if (name === "@ohos.file.fs") return {default: fs};
-    if (name === "libmgread_node_host.so") return {default: host};
-    if (name === "./OhosRuntimeProgressStreamHandler") return {default: class {}};
+    if (name === "@ohos.file.fs") return {__esModule: true, default: fs};
+    if (name === "libmgread_node_host.so") return {__esModule: true, default: host};
+    if (name === "./OhosRuntimeProgressStreamHandler") return {__esModule: true, default: class {}};
     return {};
   }, {warn() { events.push(["warning"]); }});
   const plugin = new api.default();

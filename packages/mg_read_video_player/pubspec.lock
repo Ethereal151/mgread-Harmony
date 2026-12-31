@@ -231,6 +231,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  mgread_ohos_media:
+    dependency: "direct main"
+    description:
+      path: "../mgread_ohos_media"
+      relative: true
+    source: path
+    version: "0.1.0"
   package_info_plus:
     dependency: transitive
     description:

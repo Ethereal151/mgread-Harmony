@@ -159,9 +159,9 @@ void main() {
     await tester.pumpWidget(_feedbackHost());
     await tester.pumpAndSettle();
 
-    expect(find.text('在 GitHub 上反馈'), findsOneWidget);
+    expect(find.text('在浏览器打开 GitHub Issues'), findsOneWidget);
     expect(find.text(githubFeedbackUrl), findsOneWidget);
-    expect(tester.getSize(find.byKey(const Key('feedback-github-link'))).height, greaterThanOrEqualTo(40));
+    expect(tester.getSize(find.byKey(const Key('feedback-open-github'))).height, greaterThanOrEqualTo(40));
     expect(find.byKey(const Key('feedback-open-github')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

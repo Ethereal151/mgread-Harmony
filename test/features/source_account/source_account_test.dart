@@ -493,10 +493,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('小禾'), findsOneWidget);
     expect(find.text('编辑资料'), findsNothing);
-    expect(find.text('常用功能'), findsOneWidget);
-    expect(find.text('数据源'), findsOneWidget);
-    expect(find.text('局域网同步'), findsOneWidget);
-    expect(find.text('TV 模式'), findsOneWidget);
+    expect(find.byKey(const Key('profile-quick-sources')), findsOneWidget);
+    expect(find.byKey(const Key('profile-quick-sync')), findsOneWidget);
+    expect(find.byKey(const Key('profile-quick-tv')), findsOneWidget);
     expect(find.text('本机阅读'), findsNothing);
     expect(find.text('阅读时长'), findsNothing);
     expect(find.text('阅读书籍'), findsNothing);
@@ -526,7 +525,7 @@ void main() {
     expect(find.text('账号详情'), findsNothing);
     expect(find.text('小禾'), findsNothing);
     expect(find.text('番茄书架'), findsNothing);
-    expect(find.text('常用功能'), findsNothing);
+    expect(find.byKey(const Key('profile-quick-sources')), findsOneWidget);
     expect(find.text('阅读时长'), findsOneWidget);
     expect(find.text('阅读书籍'), findsOneWidget);
     expect(find.text('书架收藏'), findsOneWidget);
@@ -661,7 +660,7 @@ void main() {
     expect(targets, ['favorites']);
     await tester.tap(find.byKey(const Key('runtime-discovery-back')));
     await tester.pumpAndSettle();
-    expect(find.text('常用功能'), findsOneWidget);
+    expect(find.byKey(const Key('profile-quick-sources')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

@@ -7,7 +7,9 @@
 library;
 
 import 'package:mg_read/features/local_import/application/local_import_controller.dart';
+
 import 'dart:async';
+
 import 'package:mg_read/features/tv_companion/application/companion_controller.dart';
 
 import 'package:flutter/material.dart';
@@ -24,9 +26,13 @@ import 'package:mg_read/app/app_fatal_error_reporter.dart';
 import 'package:mg_read/app/app_runtime_fatal_error_observer.dart';
 import 'package:mg_read/shared/presentation/theme/app_theme.dart';
 import 'package:mg_read/shared/presentation/theme/app_tv_theme.dart';
+
 import 'app_tv_source_navigation.dart';
+
 import 'package:mg_read/shared/presentation/theme/app_page_transitions.dart';
+
 import '../shared/presentation/motion/app_motion_scope.dart';
+
 import 'package:mg_read/app/app_tv_back_navigation.dart';
 import 'package:mg_read/shared/presentation/theme/app_theme_mode_scope.dart';
 import 'package:mg_read/app/data_source_system_error_dialog_host.dart';
@@ -34,7 +40,9 @@ import 'package:mg_read/app/data_source_system_error_reporter.dart';
 import 'package:mg_read/core/errors/app_error.dart';
 import 'package:mg_read/core/settings/settings.dart';
 import 'package:mg_read/features/plugins/application/source_content_gateway.dart';
+
 import 'app_background_tasks.dart';
+
 import 'package:mg_read/features/lan_sync/application/device_sync_controller.dart';
 import 'package:mg_read/features/lan_sync/application/lan_sync_preference.dart';
 import 'package:mg_read/features/plugins/application/plugin_runtime_connection.dart';
@@ -56,6 +64,7 @@ class MgReadApp extends ConsumerStatefulWidget {
 }
 
 class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserver {
+  bool _localImportRouteOpen = false;
   Timer? _developmentSyncDebounce;
   StreamSubscription<RuntimeInitializationProgress>? _runtimeInitializationSubscription;
   final SourceMediaSystemUiLease _tvOrientation = SourceMediaSystemUiLease();
@@ -82,6 +91,10 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
   void initState() {
     super.initState();
     ref.read(localImportControllerProvider);
+    // Platform documents can arrive before the root listener is installed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _openPendingLocalImport(ref.read(localImportControllerProvider));
+    });
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_companionKey);
     // Subscribe before warmup so a Runtime startup failure and later Node
@@ -260,16 +273,21 @@ class _MgReadAppState extends ConsumerState<MgReadApp> with WidgetsBindingObserv
     return state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
   }
 
+  void _openPendingLocalImport(LocalImportController controller) {
+    if (!controller.takePendingOpenRequest()) return;
+    while (controller.takePendingOpenRequest()) {}
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final router = ref.read(appRouterProvider);
+      if (_localImportRouteOpen || router.routeInformationProvider.value.uri.path == '/local-import') return;
+      _localImportRouteOpen = true;
+      unawaited(router.push('/local-import').whenComplete(() => _localImportRouteOpen = false));
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    ref.listen(localImportControllerProvider, (_, controller) {
-      if (!controller.takePendingOpenRequest()) return;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final router = ref.read(appRouterProvider);
-        if (router.routeInformationProvider.value.uri.path != '/local-import') router.push('/local-import');
-      });
-    });
+    ref.listen(localImportControllerProvider, (_, controller) => _openPendingLocalImport(controller));
     // SettingsManager keeps a stable identity, so watch its status stream to
     // rebuild the root when an appearance setting changes.
     ref.watch(appSettingsStatusProvider);

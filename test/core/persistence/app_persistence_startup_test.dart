@@ -25,9 +25,7 @@ void main() {
     // directory. It is not a migration or an inspection of user data.
     final path = '${root.path}${Platform.pathSeparator}app_metadata.sqlite';
     final seed = _IncompleteSchemaDatabase(NativeDatabase(File(path)));
-    await seed.customStatement(
-      'CREATE TABLE library_items (item_pk INTEGER PRIMARY KEY, item_id TEXT NOT NULL, origin_kind TEXT NOT NULL)',
-    );
+    await seed.customStatement('CREATE TABLE library_items (item_pk INTEGER PRIMARY KEY, item_id TEXT NOT NULL)');
     await seed.close();
 
     await expectLater(

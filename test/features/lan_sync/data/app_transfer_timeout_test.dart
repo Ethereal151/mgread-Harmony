@@ -17,7 +17,7 @@ void main() {
       final checksum = sha256.convert(bytes).toString();
       server.listen((request) async {
         if (!sendHeaders) return;
-        request.response.headers.set(HttpHeaders.etagHeader, '"sha256-$checksum"');
+        request.response.headers.set(HttpHeaders.etagHeader, '"hash-$checksum"');
         request.response.contentLength = bytes.length;
         request.response.add([1]);
         await request.response.flush();

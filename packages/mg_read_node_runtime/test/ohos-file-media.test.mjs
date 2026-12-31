@@ -9,14 +9,14 @@ async function loadPlugin(packageName, fileName) {
   const path = `../../${packageName}/ohos/src/main/ets/com/mgread/${packageName}/${fileName}.ets`;
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   const result = ts.transpileModule(source, {
-    compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS},
+    compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true},
     reportDiagnostics: true,
   });
   assert.deepEqual(result.diagnostics, []);
   const load = compileFunction(result.outputText, ["exports", "require"]);
   return modules => {
     const api = {};
-    load(api, name => ({default: modules[name]}));
+    load(api, name => ({__esModule: true, default: modules[name]}));
     return new api.default();
   };
 }

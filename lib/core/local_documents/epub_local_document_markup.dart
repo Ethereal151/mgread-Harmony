@@ -533,7 +533,7 @@ final class _BlockBuilder {
       underline: s.underline || const {'u', 'ins'}.contains(tag) || has('text-decoration:underline'),
       superscript: s.superscript || tag == 'sup',
       subscript: s.subscript || tag == 'sub',
-      href: href == null ? s.href : _safeLink(href),
+      href: tag == 'a' && href != null ? _safeLink(href) : s.href,
     );
   }
 

@@ -78,7 +78,7 @@ void main() {
     expect(receivedCoverBytes, _onePixelPng);
   });
 
-  testWidgets('video cover starts the first episode instead of opening its cover URL', (tester) async {
+  testWidgets('video cover opens its URL and the start action plays the first episode', (tester) async {
     var playbackCount = 0;
     Uri? openedUrl;
     await tester.pumpWidget(
@@ -100,8 +100,11 @@ void main() {
     await tester.tap(find.byKey(const Key('source-detail-open-cover-url')));
     await tester.pumpAndSettle();
 
+    expect(openedUrl, _coverUrl);
+    expect(playbackCount, 0);
+    await tester.tap(find.byKey(const Key('source-detail-start-reading')));
+    await tester.pumpAndSettle();
     expect(playbackCount, 1);
-    expect(openedUrl, isNull);
   });
 }
 

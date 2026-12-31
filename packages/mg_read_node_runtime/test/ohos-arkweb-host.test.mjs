@@ -14,15 +14,16 @@ const source = await readFile(new URL(
   import.meta.url,
 ), "utf8");
 const compiled = ts.transpileModule(source.slice(0, source.indexOf("@Builder")), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
   reportDiagnostics: true,
 });
 assert.deepEqual(compiled.diagnostics, []);
 const api = {};
 compileFunction(compiled.outputText, ["exports", "require"])(api, name => {
   if (name === "@ohos/flutter_ohos") return { PlatformView: class {}, PlatformViewFactory: class {} };
-  if (name === "@ohos.web.webview") return { default: { WebviewController: class {} } };
+  if (name === "@ohos.web.webview") return { __esModule: true, default: { WebviewController: class {} } };
   if (name === "./OhosArkWebAccountStore") return {
+    __esModule: true,
     default: class {},
     isAccountPluginId: id => id.startsWith("mgaccount_"),
     isValidAccountId: id => /^mgaccount_[0-9a-f]{32}$/.test(id),

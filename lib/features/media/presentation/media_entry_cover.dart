@@ -13,6 +13,7 @@
 library;
 
 import 'package:mg_read_motion/mg_read_motion.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -187,11 +188,11 @@ final class MediaEntryCoverSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
+    final text = Theme.of(context).textTheme;
     final bytes = coverBytes;
     final hasCoverArtwork = bytes != null && bytes.isNotEmpty;
     final hasFailure = failureMessage != null;
-    // The fallback fills the safe area. On OHOS paint just one gradient
-    // across the viewport so its shadow and corners cannot outline the insets.
+    // Paint one gradient across the OHOS viewport to keep the insets seamless.
     final usePageGradient = !hasFailure && Theme.of(context).platform.name == 'ohos';
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: AppSystemUiStyle.entryOverlay(context),
@@ -214,7 +215,6 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                   ),
                 ),
               ),
-            if (hasFailure) const Positioned.fill(child: ColoredBox(color: Colors.black38)),
             SafeArea(
               child: LayoutBuilder(
                 builder: (BuildContext context, BoxConstraints constraints) {
@@ -232,7 +232,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                               boxShadow: usePageGradient
                                   ? null
                                   : <BoxShadow>[
-                                      BoxShadow(color: Colors.black.withValues(alpha: .28), blurRadius: 30, offset: const Offset(0, 16)),
+                                      BoxShadow(color: Colors.black.withValues(alpha: .18), blurRadius: 20, offset: const Offset(0, 8)),
                                     ],
                             ),
                             child: ClipRRect(
@@ -259,12 +259,14 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                           alignment: const Alignment(0, -.08),
                           child: SizedBox(width: coverWidth, height: coverHeight, child: placeholder),
                         ),
-                      Padding(
-                        padding: hasFailure ? const EdgeInsets.only(top: 48) : EdgeInsets.zero,
-                        child: Align(
-                          alignment: hasFailure ? Alignment.center : const Alignment(0, .72),
+                      Container(
+                        padding: hasFailure ? const EdgeInsets.fromLTRB(16, 48, 16, 0) : EdgeInsets.zero,
+                        alignment: hasFailure ? Alignment.center : const Alignment(0, .72),
+                        child: DecoratedBox(
+                          // Keep the status readable over bright cover art without dimming the entire image.
+                          decoration: BoxDecoration(color: hasCoverArtwork ? Colors.black54 : null, borderRadius: AppRadii.detailControl),
                           child: SingleChildScrollView(
-                            padding: hasFailure ? const EdgeInsets.fromLTRB(24, 4, 24, 24) : EdgeInsets.zero,
+                            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.section, vertical: AppSpacing.regular),
                             child: Semantics(
                               key: const Key('media-entry-status'),
                               liveRegion: true,
@@ -290,9 +292,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                                   const SizedBox(height: 12),
                                   Text(
                                     hasFailure ? kind.failureLabel : kind.loadingLabel,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodyMedium?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+                                    style: text.titleSmall?.copyWith(color: Colors.white),
                                   ),
                                   if (!hasFailure && loadingDetail != null) loadingDetail!,
                                   if (hasFailure) ...<Widget>[
@@ -302,7 +302,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                                       child: Text(
                                         failureMessage!,
                                         textAlign: TextAlign.center,
-                                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white),
+                                        style: text.bodyMedium?.copyWith(color: Colors.white),
                                       ),
                                     ),
                                     if (failureLocation != null || failureCode != null) ...<Widget>[
@@ -310,7 +310,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                                       Text(
                                         '发生位置：${failureLocation ?? '未知'}  ·  诊断编号：${failureCode ?? '未知'}',
                                         textAlign: TextAlign.center,
-                                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70),
+                                        style: text.bodySmall?.copyWith(color: Colors.white),
                                       ),
                                     ],
                                     if (failureDetail case final detail?) ...<Widget>[
@@ -320,7 +320,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                                         child: SelectableText(
                                           '技术原因：$detail',
                                           textAlign: TextAlign.center,
-                                          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70),
+                                          style: text.bodySmall?.copyWith(color: Colors.white),
                                         ),
                                       ),
                                     ],
@@ -348,6 +348,7 @@ final class MediaEntryCoverSurface extends StatelessWidget {
                     key: const Key('media-entry-back'),
                     tooltip: '返回',
                     onPressed: onExit,
+                    style: hasCoverArtwork ? IconButton.styleFrom(backgroundColor: Colors.black45) : null,
                     icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
                   ),
                 ),

@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -23,6 +24,7 @@ void main() {
   testWidgets('OHOS serves comic images while the Runtime bridge is idle', (WidgetTester tester) async {
     if (Platform.operatingSystem != 'ohos') return;
     await tester.runAsync(() async {
+      debugPrint('[comic-idle] starting fixture');
       final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=');
       final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final runtime = PluginRuntime();
@@ -75,17 +77,21 @@ void main() {
         ],
         forceUpgradePluginIds: <String>{_pluginId},
       );
+      debugPrint('[comic-idle] installed fixture');
       expect(installed.single.status, PluginTransferImportStatus.installed);
 
       // Repeat after a core restart: the resource origin changes and the
       // native wakeup handle must remain usable for the same host thread.
       for (var round = 0; round < 2; round++) {
+        debugPrint('[comic-idle] round $round starting');
         if (round != 0) {
           await const MethodChannel('mgread_plugin_runtime/ohos').invokeMethod<String>('restart');
+          debugPrint('[comic-idle] runtime restarted');
         }
         final content = await runtime.invoke(
           const SourceContentInvocation(pluginId: _pluginId, id: 'comic-fixture', chapterId: 'chapter-1'),
         );
+        debugPrint('[comic-idle] content returned in round $round');
         expect(content.contentKind, PluginContentKind.manga);
         expect(content.pages, hasLength(_pageCount));
         for (final page in content.pages) {
@@ -97,9 +103,11 @@ void main() {
         // Do not invoke, ping or pump the Runtime bridge during this interval
         // or the image downloads: that would hide the original starvation.
         await Future<void>.delayed(const Duration(milliseconds: 150));
+        debugPrint('[comic-idle] fetching images in round $round');
         final images = await Future.wait([
           for (final page in content.pages) fetchComicImage(page.url),
         ]).timeout(const Duration(seconds: 10));
+        debugPrint('[comic-idle] images received in round $round');
         for (final image in images) {
           expect(image, orderedEquals(png));
         }
@@ -109,6 +117,7 @@ void main() {
         // A new control task must also wake the idle libuv poll promptly.
         await Future<void>.delayed(const Duration(milliseconds: 100));
         final ping = await runtime.invoke(const RuntimePingInvocation()).timeout(const Duration(seconds: 5));
+        debugPrint('[comic-idle] ping completed in round $round');
         expect(ping.isHealthy, isTrue);
       }
     });

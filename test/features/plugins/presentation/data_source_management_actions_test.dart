@@ -495,12 +495,12 @@ void main() {
     expect(tester.takeException(), isNull);
     Navigator.of(tester.element(find.text('数据源工具'))).pop();
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('data-source-online')), supportsSourceCollectionImport ? findsOneWidget : findsNothing);
     await tester.tap(find.byKey(const Key('data-source-add')));
     await tester.pumpAndSettle();
     for (final key in [
-      'data-source-add-online-repository',
       'data-source-add-node',
-      'data-source-add-collection',
+      if (supportsSourceCollectionImport) 'data-source-add-collection',
       if (supportsNativeSourceImport) 'data-source-add-native',
     ]) {
       final action = find.byKey(Key(key));

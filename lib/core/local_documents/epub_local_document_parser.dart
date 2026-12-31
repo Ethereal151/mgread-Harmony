@@ -4,6 +4,7 @@
 library;
 
 import 'package:mg_read/core/content_limits.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -277,7 +278,19 @@ final class EpubLocalDocumentParser implements LocalDocumentParser {
         (page) => (_epubImages(page.blocks).isNotEmpty || page.containsImageMarkup) && !coverOnly.contains(page),
       );
       if (hasBodyText && hasNonCoverImages) {
-        throw const LocalDocumentException('epub_mixed_content_unsupported');
+        if (warnings.any((warning) => warning.startsWith('图片资源缺失：'))) {
+          throw const LocalDocumentException('epub_image_missing');
+        }
+        final ids = {
+          for (final page in contentPages.where((page) => !coverOnly.contains(page)))
+            for (final image in _epubImages(page.blocks)) image['resourceId'],
+        };
+        for (final resource in resources.where((resource) => ids.contains(resource.id))) {
+          final entry = byName[resource.href];
+          if (entry != null && !_epubImageSignatureValid(_bytes(entry, ContentLimits.imageBytes, 'image'), resource.mimeType)) {
+            throw const LocalDocumentException('epub_image_invalid');
+          }
+        }
       }
       final readingKind = hasBodyText
           ? 'text'
@@ -290,7 +303,7 @@ final class EpubLocalDocumentParser implements LocalDocumentParser {
       final retainedPages = <_EpubSpinePage>[];
       for (final page in contentPages) {
         if (coverOnly.contains(page)) continue;
-        final blocks = readingKind == 'text' ? _epubTextBlocks(page.blocks) : _epubComicBlocks(page.blocks);
+        final blocks = readingKind == 'text' ? _epubTextBlocks(page.blocks, includeImages: true) : _epubComicBlocks(page.blocks);
         if (blocks.isEmpty) continue;
         retainedPages.add(
           _EpubSpinePage(

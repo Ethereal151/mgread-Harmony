@@ -42,5 +42,5 @@ void main() {
     expect(summary.sentPlugins, 3);
     expect(gateway.appliedShelfItems.single.remoteContentId, 'ohos-book');
     expect(gateway.importedPluginIds, <String>{'org.example.ohos.one'});
-  });
+  }, skip: _ohosAddress.isEmpty && _ohosPort == 0 ? 'Requires a cross-device address and port' : false);
 }

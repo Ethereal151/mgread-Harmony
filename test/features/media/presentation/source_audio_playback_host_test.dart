@@ -348,9 +348,8 @@ void main() {
     expect(find.ancestor(of: find.byKey(const Key('source-audio-mini-player')), matching: find.byType(BackdropFilter)), findsOneWidget);
     final miniGlass = tester.widget<DecoratedBox>(find.byKey(const Key('source-audio-mini-glass')));
     final miniDecoration = miniGlass.decoration as BoxDecoration;
-    final miniGradient = miniDecoration.gradient! as LinearGradient;
     final miniTokens = AppThemeTokens.of(tester.element(find.byKey(const Key('source-audio-mini-glass'))));
-    expect(miniGradient.colors, <Color>[miniTokens.surface.withValues(alpha: 0.58), miniTokens.mutedSurface.withValues(alpha: 0.38)]);
+    expect(miniDecoration.color, miniTokens.surface.withValues(alpha: .96));
     expect(tester.widget<MotionMaterial>(find.byKey(const Key('source-audio-mini-player'))).color, Colors.transparent);
     expect(find.byKey(const Key('source-audio-player')), findsNothing);
     expect(backend.disposeCalls, 0);
