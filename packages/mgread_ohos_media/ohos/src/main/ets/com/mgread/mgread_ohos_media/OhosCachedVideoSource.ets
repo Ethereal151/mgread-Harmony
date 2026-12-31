@@ -23,7 +23,9 @@ export default class OhosCachedVideoSource {
     this.file = file
     // The caller sets this while idle and waits for initialized before
     // binding the XComponent surface. The entire file is one media resource.
-    const descriptor: media.AVFileDescriptor = { fd: file.fd }
+    const size = (await fs.stat(file.fd)).size
+    if (this.closed || size <= 0) throw new Error('video_cache_unavailable')
+    const descriptor: media.AVFileDescriptor = { fd: file.fd, offset: 0, length: size }
     player.fdSrc = descriptor
   }
 

@@ -65,6 +65,8 @@ void main() {
       ),
     );
     await tester.pump();
+    // Give the native XComponent time to attach before sending media commands.
+    await Future<void>.delayed(const Duration(seconds: 1));
 
     var videoUri = Uri.tryParse(_videoUrl) ?? Uri();
     var resourceType = _videoResourceType;
@@ -83,50 +85,54 @@ void main() {
       videoUri = file.uri;
       resourceType = 'cachedFile';
     }
-    final opened = await client
-        .openVideo(
-          sessionId: sessionId,
-          uri: videoUri,
-          headers: const <String, String>{},
-          resourceType: resourceType,
-          initialPosition: Duration.zero,
-          play: false,
-        )
-        .timeout(const Duration(seconds: 45));
-    expect(opened.sessionId, sessionId);
-    expect(opened.duration, isNotNull);
+    debugPrint('OHOS video smoke: entering real async');
+    await tester.runAsync(() async {
+      debugPrint('OHOS video smoke: sending open');
+      final opening = client.openVideo(
+        sessionId: sessionId,
+        uri: videoUri,
+        headers: const <String, String>{},
+        resourceType: resourceType,
+        initialPosition: Duration.zero,
+        play: false,
+      );
+      debugPrint('OHOS video smoke: open sent');
+      final opened = await opening.timeout(const Duration(seconds: 45));
+      expect(opened.sessionId, sessionId);
+      expect(opened.duration, isNotNull);
 
-    if (_testSuperResolution) {
-      var unavailable = false;
-      final elapsed = Stopwatch()..start();
-      try {
-        await client.command('setSuperResolution', sessionId, arguments: const {'enabled': true}).timeout(const Duration(seconds: 6));
-      } on PlatformException catch (error) {
-        expect(error.code, 'operation_failed');
-        unavailable = true;
-        debugPrint('OHOS video smoke: super resolution unavailable (${error.message})');
+      if (_testSuperResolution) {
+        var unavailable = false;
+        final elapsed = Stopwatch()..start();
+        try {
+          await client.command('setSuperResolution', sessionId, arguments: const {'enabled': true}).timeout(const Duration(seconds: 6));
+        } on PlatformException catch (error) {
+          expect(error.code, 'operation_failed');
+          unavailable = true;
+          debugPrint('OHOS video smoke: super resolution unavailable (${error.message})');
+        }
+        expect(elapsed.elapsed, lessThan(const Duration(seconds: 6)));
+        if (_expectNoSuperResolution) expect(unavailable, isTrue);
+        // Playback must still reach the first frame when enhancement is unavailable.
       }
-      expect(elapsed.elapsed, lessThan(const Duration(seconds: 6)));
-      if (_expectNoSuperResolution) expect(unavailable, isTrue);
-      // Playback must still reach the first frame when enhancement is unavailable.
-    }
-    debugPrint('OHOS video smoke: configuring initialized player');
-    await client.command('setRate', sessionId, arguments: const <String, Object?>{'rate': 1.25});
-    await client.command('seek', sessionId, arguments: const <String, Object?>{'positionMs': 0});
-    await client.command('play', sessionId).timeout(const Duration(seconds: 30));
-    debugPrint('OHOS video smoke: playing');
-    await firstFrame.future.timeout(const Duration(seconds: 30));
-    // Local descriptors need no network buffer and may never emit CACHED_DURATION.
-    if (_videoUrl.isNotEmpty) await buffered.future.timeout(const Duration(seconds: 30));
-    await client.command('pause', sessionId);
+      debugPrint('OHOS video smoke: configuring initialized player');
+      await client.command('setRate', sessionId, arguments: const <String, Object?>{'rate': 1.25});
+      await client.command('seek', sessionId, arguments: const <String, Object?>{'positionMs': 0});
+      await client.command('play', sessionId).timeout(const Duration(seconds: 30));
+      debugPrint('OHOS video smoke: playing');
+      await firstFrame.future.timeout(const Duration(seconds: 30));
+      // Local descriptors need no network buffer and may never emit CACHED_DURATION.
+      if (_videoUrl.isNotEmpty) await buffered.future.timeout(const Duration(seconds: 30));
+      await client.command('pause', sessionId);
 
-    expect(events.any((event) => event.kind == 'playing'), isTrue);
-    expect(events.any((event) => event.kind == 'firstFrame'), isTrue);
-    if (_videoUrl.isNotEmpty) {
-      final bufferedEvent = events.lastWhere((event) => event.kind == 'buffered');
-      expect(bufferedEvent.value, isA<num>());
-      expect((bufferedEvent.value! as num).toDouble(), greaterThanOrEqualTo(0));
-    }
+      expect(events.any((event) => event.kind == 'playing'), isTrue);
+      expect(events.any((event) => event.kind == 'firstFrame'), isTrue);
+      if (_videoUrl.isNotEmpty) {
+        final bufferedEvent = events.lastWhere((event) => event.kind == 'buffered');
+        expect(bufferedEvent.value, isA<num>());
+        expect((bufferedEvent.value! as num).toDouble(), greaterThanOrEqualTo(0));
+      }
+    });
     await tester.pump(const Duration(milliseconds: 200));
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

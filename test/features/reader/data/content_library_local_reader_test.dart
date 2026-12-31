@@ -219,6 +219,34 @@ void main() {
     expect((await reopened.stateStore.loadProgress(reopened.bookId))?.paragraphId, paragraphs.last.id);
   });
 
+  test('mixed EPUB preserves bounded percentage illustration widths from CSS', () async {
+    final imported = await _importEpub(
+      library,
+      _epubBytes(
+        mixed: true,
+        imageCss: '.small { width: 25%; }',
+        imageMarkup:
+            '<img src="cover.png" style="width: 40%"/>'
+            '<img src="cover.png" class="small"/>'
+            '<img src="cover.png" style="width: 200%"/>'
+            '<img src="cover.png" style="width: 0%"/>'
+            '<img src="cover.png" style="width: NaN%"/>'
+            '<img src="cover.png"/>',
+      ),
+    );
+    final novel = await ContentLibraryLocalReader(library).launch(imported.itemId!.value) as NovelReaderLaunchRequest;
+    addTearDown(() => (novel.dataSource as DisposableReaderDataSource).dispose());
+    final catalog = await novel.dataSource.loadChapterCatalog(novel.bookId);
+    final widths = <double>[];
+    for (final chapter in catalog.items) {
+      final content = await novel.dataSource.loadChapterContent(novel.bookId, chapter.id);
+      widths.addAll(
+        content.paragraphs.where((paragraph) => paragraph.illustration != null).map((paragraph) => paragraph.illustration!.widthFraction),
+      );
+    }
+    expect(widths, [.4, .25, 1, 1, 1, 1]);
+  });
+
   test('TXT internal segments remain readable while only logical chapters enter the directory', () async {
     final imported = await _importText(library, '第一章 开始\n${'长正文。' * 20000}\n第二章 结束\n结尾\n');
     final novel = await ContentLibraryLocalReader(library).launch(imported.itemId!.value) as NovelReaderLaunchRequest;
@@ -243,7 +271,7 @@ Future<LocalImportSnapshot> _importText(ContentLibrary library, String text) asy
   return imported;
 }
 
-List<int> _epubBytes({bool imageOnly = false, bool mixed = false}) {
+List<int> _epubBytes({bool imageOnly = false, bool mixed = false, String imageMarkup = '<img src="cover.png"/>', String imageCss = ''}) {
   final archive = Archive();
   void add(String path, String value) => archive.addFile(ArchiveFile.bytes(path, utf8.encode(value)));
   add('mimetype', 'application/epub+zip');
@@ -257,11 +285,11 @@ List<int> _epubBytes({bool imageOnly = false, bool mixed = false}) {
   );
   add(
     'OPS/chapter.xhtml',
-    '''<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title></head><body>${imageOnly
+    '''<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title><style>$imageCss</style></head><body>${imageOnly
         ? '<img id="one" src="page.png"/><img id="two" src="page.png"/>'
         : mixed
         ? '<h1 id="target">Chapter</h1><p>A <a href="#target"><strong>bold</strong></a> paragraph.</p>'
-        : '<h1 id="target">Chapter</h1><p>A <strong>bold</strong> paragraph.</p>'}${mixed ? '<img src="cover.png"/>' : ''}</body></html>''',
+        : '<h1 id="target">Chapter</h1><p>A <strong>bold</strong> paragraph.</p>'}${mixed ? imageMarkup : ''}</body></html>''',
   );
   add(
     'OPS/nav.xhtml',

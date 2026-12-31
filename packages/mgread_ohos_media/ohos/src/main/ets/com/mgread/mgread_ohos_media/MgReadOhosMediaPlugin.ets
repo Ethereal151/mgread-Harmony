@@ -21,11 +21,13 @@ import audio from '@ohos.multimedia.audio'
 import avSession from '@ohos.multimedia.avsession'
 import deviceInfo from '@ohos.deviceInfo'
 import OhosCachedVideoSource from './OhosCachedVideoSource'
+import OhosPlayerStateWaiter from './OhosPlayerStateWaiter'
 import OhosAudioBackgroundTask from './OhosAudioBackgroundTask'
 import OhosMediaEventStreamHandler from './OhosMediaEventStreamHandler'
 
 interface MediaSession {
   player: media.AVPlayer
+  stateWaiter: OhosPlayerStateWaiter
   playerSurfaceId?: string
   cachedVideo?: OhosCachedVideoSource
   video: boolean
@@ -241,14 +243,14 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
         if (playSession !== undefined && !playSession.video) {
           this.audioPauseRequested = false
         }
-        if (playSession !== undefined && playSession.player.state === 'completed') {
+        if (playSession !== undefined && playSession.stateWaiter.current() === 'completed') {
           this.log(`command_translated session=${playSessionId} method=play target=next reason=completed`)
           this.emit(playSessionId, 'remoteCommand', 'next')
           result.success(null)
           break
         }
         this.run(args, (session) => {
-          const revision = ++session.commandRevision
+          const revision = this.nextCommandRevision(session)
           return this.playSession(playSessionId, session, revision)
         }, result)
         break
@@ -258,7 +260,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       case 'seek':
         this.run(args, (session) => {
           const position = this.number(args, 'positionMs')
-          if (session.player.state === 'initialized') session.initialPositionMs = position
+          if (session.stateWaiter.current() === 'initialized') session.initialPositionMs = position
           else session.player.seek(position)
           return Promise.resolve()
         }, result)
@@ -266,7 +268,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       case 'setRate':
         this.run(args, (session) => {
           const rate = this.number(args, 'rate')
-          if (session.player.state === 'initialized') session.pendingRate = rate
+          if (session.stateWaiter.current() === 'initialized') session.pendingRate = rate
           else session.player.setPlaybackRate(rate)
           return Promise.resolve()
         }, result)
@@ -274,7 +276,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       case 'setVolume':
         this.run(args, (session) => {
           const volume = this.number(args, 'volume')
-          if (session.player.state === 'initialized') session.pendingVolume = volume
+          if (session.stateWaiter.current() === 'initialized') session.pendingVolume = volume
           else session.player.setVolume(volume)
           return Promise.resolve()
         }, result)
@@ -292,7 +294,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
             this.log('super_resolution_unavailable reason=emulator')
             throw new Error('super_resolution_unavailable')
           }
-          if (session.player.state === 'initialized') {
+          if (session.stateWaiter.current() === 'initialized') {
             if (!enabled) return
             await this.withEnhancementTimeout(
               session.player.setPlaybackStrategy({ enableSuperResolution: true }), 'strategy')
@@ -317,20 +319,28 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
 
   private async open(args: Map<string, Object> | null, video: boolean, result: MethodResult): Promise<void> {
     const sessionId = this.sessionId(args)
+    this.log(`open_enter session=${sessionId} video=${video}`)
     const url = this.stringValue(args, 'url')
     if (sessionId.length === 0 || url.length === 0) {
       result.error('invalid_argument', 'A sessionId and URL are required.', null)
       return
     }
     try {
+      this.log(`open_dispose_start session=${sessionId}`)
       await this.disposeSession(sessionId)
+      this.log(`open_dispose_done session=${sessionId}`)
+      this.log(`open_surface_wait_start session=${sessionId}`)
       const surfaceId = video ? await this.waitForVideoSurface() : undefined
+      this.log(`open_surface_wait_done session=${sessionId}`)
+      this.log(`open_player_create_start session=${sessionId}`)
       const player = await media.createAVPlayer()
+      this.log(`open_player_create_done session=${sessionId}`)
       const headers = this.headers(args?.get('headers'))
       const initialPositionMs = this.number(args, 'initialPositionMs')
       const loop = this.booleanValue(args, 'loop')
       const session: MediaSession = {
         player,
+        stateWaiter: new OhosPlayerStateWaiter(),
         video,
         initialPositionMs,
         loop,
@@ -368,8 +378,8 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
         // the HLS playlist. Let MediaKit use its default buffering policy.
         await player.setMediaSource(source)
       }
-      this.log(`source_set session=${sessionId} state=${player.state}`)
-      await this.waitForState(player, 'initialized')
+      this.log(`source_set session=${sessionId} state=${session.stateWaiter.current()}`)
+      await this.waitForState(session, 'initialized')
       if (surfaceId !== undefined) {
         player.surfaceId = surfaceId
         session.playerSurfaceId = surfaceId
@@ -379,7 +389,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
         await this.prepareSession(sessionId, args, session)
         if (this.booleanValue(args, 'play')) {
           this.audioPauseRequested = false
-          const revision = ++session.commandRevision
+          const revision = this.nextCommandRevision(session)
           await this.playSession(sessionId, session, revision)
         }
       }
@@ -396,6 +406,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
   private bind(sessionId: string, session: MediaSession): void {
     const player = session.player
     player.on('stateChange', (state: media.AVPlayerState, reason: media.StateChangeReason) => {
+      session.stateWaiter.update(state)
       this.log(`state session=${sessionId} state=${state} reason=${reason}`)
       this.emit(sessionId, 'state', state)
       if (state === 'playing') this.emit(sessionId, 'playing', true)
@@ -452,6 +463,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
       if (!session.video) this.syncAudioPlaybackState(sessionId, undefined, undefined, undefined, value)
     })
     player.on('error', (error: Error) => {
+      session.stateWaiter.update('error')
       const message = this.errorMessage(error)
       Log.e(MgReadOhosMediaPlugin.TAG, `player_error session=${sessionId} message=`, message)
       this.emit(sessionId, 'error', null, message)
@@ -551,7 +563,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
     if (revision !== session.commandRevision) return
     await session.player.play()
     if (revision !== session.commandRevision) {
-      await this.pauseCancelledPlay(session.player)
+      await this.pauseCancelledPlay(session)
       return
     }
     this.log(`play_requested session=${sessionId}`)
@@ -559,33 +571,33 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
     // HarmonyOS resolves AVPlayer.play() before the asynchronous state change
     // is observable. Do not let Dart issue pause/seek-after-play while the
     // player is still in `prepared`, because OHOS rejects pause in that state.
-    while (session.player.state !== 'playing') {
-      if (revision !== session.commandRevision) {
-        await this.pauseCancelledPlay(session.player)
-        return
-      }
-      if (session.player.state === 'error' || session.player.state === 'released') {
-        throw new Error(`avplayer_state_${session.player.state}`)
-      }
-      await new Promise<void>((resolve): void => {
-        setTimeout((): void => resolve(), 80)
-      })
+    try {
+      await session.stateWaiter.waitFor('playing')
+    } catch (error) {
+      if (revision === session.commandRevision) throw new Error(this.errorMessage(error))
     }
     if (revision !== session.commandRevision) {
-      await this.pauseCancelledPlay(session.player)
+      await this.pauseCancelledPlay(session)
       return
     }
     await this.audioBackgroundTask.start()
     this.log(`playing session=${sessionId}`)
   }
 
-  private async pauseCancelledPlay(player: media.AVPlayer): Promise<void> {
+  private nextCommandRevision(session: MediaSession): number {
+    session.stateWaiter.cancel('playing')
+    return ++session.commandRevision
+  }
+
+  private async pauseCancelledPlay(session: MediaSession): Promise<void> {
+    const player = session.player
     const deadline = Date.now() + 5_000
-    while (player.state !== 'paused' &&
-        player.state !== 'completed' &&
-        player.state !== 'stopped' &&
-        player.state !== 'released') {
-      if (player.state === 'playing') {
+    while (session.stateWaiter.current() !== 'paused' &&
+        session.stateWaiter.current() !== 'completed' &&
+        session.stateWaiter.current() !== 'stopped' &&
+        session.stateWaiter.current() !== 'released' &&
+        session.stateWaiter.current() !== 'error') {
+      if (session.stateWaiter.current() === 'playing') {
         try {
           await player.pause()
         } catch (_) {
@@ -603,7 +615,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
 
   private async pauseSession(sessionId: string, session: MediaSession): Promise<void> {
     if (this.audioSessionId === sessionId) this.audioPauseRequested = true
-    ++session.commandRevision
+    this.nextCommandRevision(session)
     // A user pause supersedes any still-pending forced-interruption recovery.
     // Otherwise a delayed RESUME from an earlier notification/call can invoke
     // playSession after this pause and silently restart playback.
@@ -622,12 +634,12 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
     session: MediaSession,
   ): Promise<void> {
     const player = session.player
-    if (player.state === 'initialized') {
+    if (session.stateWaiter.current() === 'initialized') {
       this.log(`prepare_start session=${sessionId}`)
       await player.prepare()
-      await this.waitForState(player, 'prepared')
+      await this.waitForState(session, 'prepared')
       player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_SCALED_ASPECT
-      this.log(`video_scale session=${sessionId} mode=scaled_aspect state=${player.state}`)
+      this.log(`video_scale session=${sessionId} mode=scaled_aspect state=${session.stateWaiter.current()}`)
       this.log(`prepared session=${sessionId} durationMs=${player.duration} videoSize=${player.width}x${player.height}`)
       if (session.initialPositionMs > 0) player.seek(session.initialPositionMs)
       if (session.pendingRate !== undefined) {
@@ -669,6 +681,7 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
     const session = this.sessions.get(sessionId)
     if (session === undefined) return
     this.sessions.delete(sessionId)
+    session.stateWaiter.close()
     if (sessionId === this.audioSessionId && !preserveAudioSession) {
       await this.audioBackgroundTask.stop()
       await this.destroyAudioSession()
@@ -695,16 +708,12 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
     await Promise.all(sessionIds.map((sessionId) => this.disposeSession(sessionId)))
   }
 
-  private async waitForState(player: media.AVPlayer, expected: media.AVPlayerState): Promise<void> {
-    const deadline = Date.now() + 30_000
-    while (player.state !== expected) {
-      if (player.state === 'error' || player.state === 'released') {
-        throw new Error(`avplayer_state_${player.state}`)
-      }
-      if (Date.now() >= deadline) throw new Error(`avplayer_state_timeout_${expected}`)
-      await new Promise<void>((resolve): void => {
-        setTimeout((): void => resolve(), 80)
-      })
+  private async waitForState(session: MediaSession, expected: media.AVPlayerState): Promise<void> {
+    try {
+      await session.stateWaiter.waitFor(expected)
+    } catch (error) {
+      this.log(`state_wait_failed expected=${expected} actual=${session.stateWaiter.current()} reason=${this.errorMessage(error)}`)
+      throw new Error(this.errorMessage(error))
     }
   }
 
@@ -955,13 +964,13 @@ export default class MgReadOhosMediaPlugin implements FlutterPlugin, MethodCallH
         // ended item to position zero and preempts the host's next-track
         // recovery. Leave a completed session untouched so the existing
         // queue continuation can select the next chapter.
-        if (session.player.state === 'completed') {
+        if (session.stateWaiter.current() === 'completed') {
           this.log(`command_translated session=${activeSessionId} method=play target=next reason=completed`)
           this.emitRemoteCommand('next')
           return
         }
         this.audioPauseRequested = false
-        const revision = ++session.commandRevision
+        const revision = this.nextCommandRevision(session)
         operation = this.playSession(activeSessionId, session, revision)
         break
       case 'pause':

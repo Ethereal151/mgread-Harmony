@@ -22,9 +22,52 @@ async function loadPlugin(packageName, fileName) {
 }
 
 const video = await loadPlugin("mgread_ohos_media", "OhosCachedVideoSource");
+const stateWaiter = await loadPlugin("mgread_ohos_media", "OhosPlayerStateWaiter");
 const system = await loadPlugin("mgread_ohos_system", "MgReadOhosSystemPlugin");
 const mediaPath = "/files/video-downloads/" + "b".repeat(64) + "/video.mp4";
 const url = "file://" + mediaPath;
+
+test("player state waits use cached events and settle concurrent waits", async () => {
+  const waiter = stateWaiter({});
+  waiter.update("initialized");
+  await waiter.waitFor("initialized");
+  const first = waiter.waitFor("prepared");
+  const second = waiter.waitFor("prepared");
+  waiter.update("initialized");
+  waiter.update("prepared");
+  await Promise.all([first, second]);
+  assert.equal(waiter.current(), "prepared");
+  waiter.close();
+});
+
+test("player state waits reject on error, disposal, and timeout", async () => {
+  const failed = stateWaiter({});
+  const pending = failed.waitFor("initialized");
+  failed.update("error");
+  await assert.rejects(pending, /avplayer_state_error/);
+  await assert.rejects(failed.waitFor("prepared"), /avplayer_state_error/);
+  const closed = stateWaiter({});
+  const waiting = closed.waitFor("prepared");
+  closed.close();
+  await assert.rejects(waiting, /avplayer_state_released/);
+  await assert.rejects(closed.waitFor("initialized"), /avplayer_state_released/);
+  const timed = stateWaiter({});
+  await assert.rejects(timed.waitFor("initialized", 5), /avplayer_state_timeout_initialized/);
+  timed.update("initialized");
+  await timed.waitFor("initialized");
+  timed.close();
+});
+
+test("cancelling playback leaves other state waits intact", async () => {
+  const waiter = stateWaiter({});
+  const playing = waiter.waitFor("playing");
+  const prepared = waiter.waitFor("prepared");
+  waiter.cancel("playing");
+  await assert.rejects(playing, /avplayer_wait_cancelled/);
+  waiter.update("prepared");
+  await prepared;
+  waiter.close();
+});
 
 function fixture() {
   const opened = [];
@@ -76,7 +119,7 @@ test("cached video holds the app-owned media descriptor until release, closing o
   const player = {};
   await f.source.attach(player, "/files", url);
   assert.deepEqual(f.opened, [[mediaPath, 1]]);
-  assert.deepEqual(player.fdSrc, {fd: 1});
+  assert.deepEqual(player.fdSrc, {fd: 1, offset: 0, length: 7});
   assert.deepEqual(f.closed, []);
   await f.source.close();
   await f.source.close();

@@ -187,6 +187,7 @@ void _parseCss(String source, Map<String, Map<String, String>> rules) {
             'margin-left',
             'text-indent',
             'direction',
+            'width',
           }.contains(key) &&
           !value.contains('url(') &&
           !value.contains('expression')) {
@@ -688,6 +689,7 @@ final class _BlockBuilder {
               'font-size',
               'color',
               'background-color',
+              'width',
             }.contains(k) &&
             !v.contains('url(') &&
             !v.contains('expression')) {

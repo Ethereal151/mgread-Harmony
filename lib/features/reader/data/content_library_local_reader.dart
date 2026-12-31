@@ -191,6 +191,8 @@ final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, 
       if (type == 'heading') sawHeading = true;
       if (type == 'image' && block['resourceId'] is String) {
         final resourceId = block['resourceId'] as String;
+        final width = (block['style'] as Map?)?['width'] as String?;
+        final percent = width?.endsWith('%') == true ? double.tryParse(width!.substring(0, width.length - 1)) : null;
         final bytes = await _session.readResource(resourceId);
         if (bytes == null || bytes.isEmpty) throw const LocalDocumentException('image_missing');
         final raster = await prepareLocalComicImageBytes(Uint8List.fromList(bytes), mimeType: _session.resourceMimeType(resourceId));
@@ -206,6 +208,7 @@ final class _ContentLibraryLocalDocumentSource implements TextReaderDataSource, 
                 illustration: TextReaderIllustration(
                   image: MemoryImage(raster),
                   aspectRatio: descriptor.width / descriptor.height,
+                  widthFraction: percent != null && percent.isFinite && percent > 0 ? (percent / 100).clamp(0.01, 1) : 1,
                   description: text.isEmpty ? null : text,
                 ),
               ),
