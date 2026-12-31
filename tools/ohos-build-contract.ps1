@@ -29,7 +29,16 @@ function Get-MgReadToolchainValue {
   if (-not $valueMatch.Success) {
     throw "toolchain.lock is missing [$Section].$Key."
   }
-  return $valueMatch.Groups['value'].Value.Trim().Trim('"').Replace('\\', '\')
+  $value = $valueMatch.Groups['value'].Value.Trim().Trim('"').Replace('\\', '\')
+  # CI can relocate pinned installations to the runner drive. Versions and
+  # revisions are still checked by Assert-MgReadOhosToolchain.
+  if ($env:MGREAD_OHOS_TOOLCHAIN_DRIVE -and $value -match '^[A-Za-z]:\\') {
+    if ($env:MGREAD_OHOS_TOOLCHAIN_DRIVE -notmatch '^[A-Za-z]:$') {
+      throw 'MGREAD_OHOS_TOOLCHAIN_DRIVE must be a drive letter followed by a colon.'
+    }
+    $value = $env:MGREAD_OHOS_TOOLCHAIN_DRIVE + $value.Substring(2)
+  }
+  return $value
 }
 
 function Get-MgReadOhosToolchain {

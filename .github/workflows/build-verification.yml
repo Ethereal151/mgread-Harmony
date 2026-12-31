@@ -62,6 +62,27 @@ jobs:
             }
           }
 
+      - name: Prepare pinned OHOS Flutter SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'D:/f-ohos-3479'
+          $revision = '2f83867d12f973f7f6bdade417e494f957c0f2ae'
+          if (-not (Test-Path -LiteralPath (Join-Path $root 'bin/flutter.bat'))) {
+            if (Test-Path -LiteralPath $root) { throw "Incomplete SDK directory: $root" }
+            git clone --filter=blob:none --no-checkout https://gitcode.com/CPF-Flutter/flutter_flutter.git $root
+            if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK clone failed' }
+            git -C $root checkout --detach $revision
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned Flutter checkout failed' }
+          }
+          $actual = git -C $root rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $revision) {
+            throw "Unexpected Flutter revision at $root"
+          }
+          & (Join-Path $root 'bin/flutter.bat') precache --ohos
+          if ($LASTEXITCODE -ne 0) { throw 'OHOS Flutter precache failed' }
+          "MGREAD_OHOS_TOOLCHAIN_DRIVE=D:" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Check pinned OHOS runner inputs
         shell: pwsh
         run: |
@@ -70,7 +91,7 @@ jobs:
           $env:MGREAD_NODE_ARTIFACT_ROOT = $artifactRoot
           $env:MGREAD_NODE_ARTIFACT_REQUIRED = 'true'
           $requiredPaths = @(
-            'D:/f-ohos-3449/bin/flutter.bat',
+            'D:/f-ohos-3479/bin/flutter.bat',
             'D:/mgread-env/node-v20.19.5-win-x64/node.exe',
             'D:/mgread-env/node-v26.10.0-win-x64/node.exe',
             'D:/DevEco Studio/sdk/default/openharmony/native/llvm/bin/llvm-ar.exe',

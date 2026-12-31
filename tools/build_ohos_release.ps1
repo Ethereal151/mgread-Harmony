@@ -34,7 +34,13 @@ $variantRoot = Set-MgReadOhosBuildEnvironment -Toolchain $toolchain -Variant $va
 $mgreadNodeRoot = $toolchain.BuildNode.Root
 $mgreadRuntimeNpm = Join-Path $toolchain.RuntimeNode.Root 'npm.cmd'
 $originalPath = $env:Path
-$env:Path = "$(Join-Path $toolchain.Flutter.Root 'bin');$mgreadNodeRoot;$originalPath"
+$devEcoRoot = Split-Path -Parent (Split-Path -Parent $toolchain.Harmony.SdkRoot)
+$hvigorBin = Join-Path $devEcoRoot 'tools\hvigor\bin'
+$ohpmBin = Join-Path $devEcoRoot 'tools\ohpm\bin'
+if (-not (Test-Path -LiteralPath (Join-Path $hvigorBin 'hvigorw.bat') -PathType Leaf)) {
+  throw "Pinned DevEco Hvigor wrapper is missing: $hvigorBin"
+}
+$env:Path = "$(Join-Path $toolchain.Flutter.Root 'bin');$mgreadNodeRoot;$hvigorBin;$ohpmBin;$originalPath"
 $selectedFlutterRoot = $toolchain.Flutter.Root
 $selectedFlutterRootLeaf = Split-Path -Leaf $selectedFlutterRoot
 $flutter = Join-Path $toolchain.Flutter.Root 'bin\flutter.bat'
@@ -378,6 +384,23 @@ function Ensure-OhosLocalPluginOverrides {
 
   $rootDirectory = Split-Path -Parent $rootPackage
   foreach ($property in @($overrides.PSObject.Properties)) {
+    if ($property.Name -eq 'integration_test') {
+      $integrationTestOhos = Join-Path $toolchain.Flutter.Root 'packages\integration_test\ohos'
+      if (-not (Test-Path -LiteralPath $integrationTestOhos -PathType Container)) {
+        throw "Pinned Flutter integration_test OHOS package is missing: $integrationTestOhos"
+      }
+      # ohpm requires source packages on the same drive as the project.
+      $stagedIntegrationTest = Join-Path $projectRoot '.mgread-build\sdk-packages\integration_test_ohos'
+      New-Item -ItemType Directory -Force -Path $stagedIntegrationTest | Out-Null
+      Get-ChildItem -LiteralPath $integrationTestOhos -Force |
+        Copy-Item -Destination $stagedIntegrationTest -Recurse -Force
+      $stagedHarDirectory = Join-Path $stagedIntegrationTest 'har'
+      New-Item -ItemType Directory -Force -Path $stagedHarDirectory | Out-Null
+      $embeddingHar = Join-Path $toolchain.Flutter.Root "bin\cache\artifacts\engine\$($variant.EngineDirectory)\$($variant.EmbeddingHar)"
+      Copy-Item -LiteralPath $embeddingHar -Destination (Join-Path $stagedHarDirectory 'flutter.har') -Force
+      $property.Value = 'file:../.mgread-build/sdk-packages/integration_test_ohos'
+      continue
+    }
     if ($property.Value -isnot [string] -or $property.Value -notmatch '^file:plugins/\.flutter_ohos_plugins/([^/]+)/ohos$') {
       continue
     }
@@ -581,6 +604,7 @@ if (-not (Test-Path -LiteralPath $entryBuildProfile -PathType Leaf)) {
 
 Assert-OhosAotToolchainCompatibility
 Assert-OhosRequiredNativeInputs
+
 # Build the same torrent engine used by the player with the selected OHOS NDK.
 # Stage only the selected ABI. The frozen Hvigor project consumes entry/libs.
 $ohosNative = Join-Path $toolchain.Harmony.SdkRoot 'openharmony\native'
@@ -835,16 +859,6 @@ try {
   New-Item -ItemType Directory -Force -Path $variantOutputRoot | Out-Null
   $variantHap = Join-Path $variantOutputRoot $hap.Name
   Copy-Item -LiteralPath $hap.FullName -Destination $variantHap -Force
-  Save-OhosVariantLocks
-  Write-Host ("OHOS $BuildMode HAP: {0} ({1:N2} MB)" -f $hap.FullName, ($hap.Length / 1MB))
-} finally {
-  Restore-OhosUnselectedNativeInputs
-  $env:Path = $originalPath
-  foreach ($name in $rustEnvironmentNames) {
-    [Environment]::SetEnvironmentVariable($name, $originalRustEnvironment[$name], 'Process')
-  }
-  Write-Host "OHOS build contract retained for variant $($variant.Id); locks and manifests remain selected."
-}
   if ($PackageType -eq 'app') {
     $devEcoRootForApp = Split-Path -Parent (Split-Path -Parent $toolchain.Harmony.SdkRoot)
     $hvigor = Join-Path $devEcoRootForApp 'tools/hvigor/bin/hvigorw.bat'
@@ -872,4 +886,14 @@ try {
     Copy-Item -LiteralPath $generatedApp -Destination $variantApp -Force
     Write-Host "OHOS $($variant.Id) App Pack: $variantApp"
   }
+  Save-OhosVariantLocks
+  Write-Host ("OHOS $BuildMode HAP: {0} ({1:N2} MB)" -f $hap.FullName, ($hap.Length / 1MB))
+} finally {
   Restore-MgReadOhosFrozenLockSnapshots -Snapshots $frozenLockSnapshots
+  Restore-OhosUnselectedNativeInputs
+  $env:Path = $originalPath
+  foreach ($name in $rustEnvironmentNames) {
+    [Environment]::SetEnvironmentVariable($name, $originalRustEnvironment[$name], 'Process')
+  }
+  Write-Host "OHOS build contract retained for variant $($variant.Id); locks and manifests remain selected."
+}
