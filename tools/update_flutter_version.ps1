@@ -53,6 +53,19 @@ if ($TargetVersion) {
 $newLine = "version: $newVersion"
 $ohosManifestPath = Join-Path (Split-Path -Parent $resolvedPubspecPath) 'ohos/AppScope/app.json5'
 $ohosManifest = $null
+$toolchainPath = Join-Path (Split-Path -Parent $resolvedPubspecPath) 'toolchain.lock'
+$toolchainContent = $null
+if (Test-Path -LiteralPath $toolchainPath -PathType Leaf) {
+    $toolchainContent = [System.IO.File]::ReadAllText($toolchainPath)
+    $applicationVersionPattern = '(?ms)(^\[application\][^\S\r\n]*\r?\n(?:(?!^\[).)*?^version\s*=\s*")[^"]+(")'
+    if ([regex]::Matches($toolchainContent, $applicationVersionPattern).Count -ne 1) {
+        throw "Expected one application version in '$toolchainPath'."
+    }
+    $toolchainContent = [regex]::Replace(
+        $toolchainContent, $applicationVersionPattern,
+        ('${1}' + $newVersion + '${2}')
+    )
+}
 if (Test-Path -LiteralPath $ohosManifestPath -PathType Leaf) {
     $versionParts = $newVersion.Split('+')
     $ohosManifest = [System.IO.File]::ReadAllText($ohosManifestPath)
@@ -73,6 +86,9 @@ $updatedContent = $content.Substring(0, $match.Index) +
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText($resolvedPubspecPath, $updatedContent, $utf8NoBom)
+if ($null -ne $toolchainContent) {
+    [System.IO.File]::WriteAllText($toolchainPath, $toolchainContent, $utf8NoBom)
+}
 if ($null -ne $ohosManifest) {
     [System.IO.File]::WriteAllText($ohosManifestPath, $ohosManifest, $utf8NoBom)
 }
