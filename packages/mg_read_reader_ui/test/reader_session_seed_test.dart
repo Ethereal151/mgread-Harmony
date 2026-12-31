@@ -159,7 +159,7 @@ void main() {
       );
       expect(dataSource.bookLoads, 0);
       expect(dataSource.contentLoads, 0);
-      await dataSource.firstPageStarted.future;
+      await _pumpUntil(tester, () => dataSource.firstPageStarted.isCompleted);
       expect(dataSource.pageSizes, <int>[100]);
       expect(find.textContaining('种子首帧正文'), findsWidgets);
 
