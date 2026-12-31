@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:mgread_ohos_media/mgread_ohos_media.dart';
 
-const _mediaSmokeUrl = String.fromEnvironment('OHOS_MEDIA_SMOKE_URL', defaultValue: 'https://samplelib.com/lib/preview/mp3/sample-3s.mp3');
+import 'fixtures/ohos_audio_fixture.dart';
+
+const _mediaSmokeUrl = String.fromEnvironment('OHOS_MEDIA_SMOKE_URL');
 const _mediaSmokeHoldMs = int.fromEnvironment('OHOS_MEDIA_SMOKE_HOLD_MS', defaultValue: 500);
 
 void main() {
@@ -12,11 +14,18 @@ void main() {
 
   testWidgets('OHOS AVPlayer opens and controls a short audio track', (WidgetTester tester) async {
     if (Platform.operatingSystem != 'ohos') return;
+    final root = Directory('/data/storage/el2/base/haps/entry/files').createTempSync('audio-smoke-');
+    addTearDown(() => root.delete(recursive: true));
+    createOhosAudioFixture(root, seconds: 3);
+    createOhosAudioFixture(root, seconds: 6);
+    final server = await serveOhosAudioFixtures(root);
+    addTearDown(() => server.close(force: true));
+    final firstUri = _mediaSmokeUrl.isEmpty ? Uri.parse('http://127.0.0.1:${server.port}/audio-3.wav') : Uri.parse(_mediaSmokeUrl);
     final client = OhosMediaClient.instance;
     const sessionId = 'ohos-media-smoke';
     final result = await client.openAudio(
       sessionId: sessionId,
-      uri: Uri.parse(_mediaSmokeUrl),
+      uri: firstUri,
       headers: const <String, String>{},
       initialPosition: Duration.zero,
       play: false,
@@ -37,7 +46,7 @@ void main() {
 
     final switched = await client.openAudio(
       sessionId: sessionId,
-      uri: Uri.parse('https://samplelib.com/lib/preview/mp3/sample-6s.mp3'),
+      uri: Uri.parse('http://127.0.0.1:${server.port}/audio-6.wav'),
       headers: const <String, String>{},
       initialPosition: Duration.zero,
       play: false,
