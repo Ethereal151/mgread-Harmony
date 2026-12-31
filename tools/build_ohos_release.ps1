@@ -390,7 +390,7 @@ function Ensure-OhosLocalPluginOverrides {
         throw "Pinned Flutter integration_test OHOS package is missing: $integrationTestOhos"
       }
       # ohpm requires source packages on the same drive as the project.
-      $stagedIntegrationTest = Join-Path $projectRoot '.mgread-build\sdk-packages\integration_test_ohos'
+      $stagedIntegrationTest = Join-Path $projectRoot '.mgread-build\sdk-packages\integration_test_ohos\ohos'
       New-Item -ItemType Directory -Force -Path $stagedIntegrationTest | Out-Null
       Get-ChildItem -LiteralPath $integrationTestOhos -Force |
         Copy-Item -Destination $stagedIntegrationTest -Recurse -Force
@@ -398,7 +398,7 @@ function Ensure-OhosLocalPluginOverrides {
       New-Item -ItemType Directory -Force -Path $stagedHarDirectory | Out-Null
       $embeddingHar = Join-Path $toolchain.Flutter.Root "bin\cache\artifacts\engine\$($variant.EngineDirectory)\$($variant.EmbeddingHar)"
       Copy-Item -LiteralPath $embeddingHar -Destination (Join-Path $stagedHarDirectory 'flutter.har') -Force
-      $property.Value = 'file:../.mgread-build/sdk-packages/integration_test_ohos'
+      $property.Value = 'file:../.mgread-build/sdk-packages/integration_test_ohos/ohos'
       continue
     }
     if ($property.Value -isnot [string] -or $property.Value -notmatch '^file:plugins/\.flutter_ohos_plugins/([^/]+)/ohos$') {
@@ -632,6 +632,14 @@ try {
   # FlutterTask. Preserve files that existed before this variant build so an
   # arm64 build cannot destroy x64 inputs (and vice versa). The HAP is already
   # validated before this snapshot is restored.
+  # The native runtime module packages this library itself. A reused runner
+  # may still have an older copy in entry/libs, which Hvigor rejects as a
+  # duplicate. Preserve that input outside the packaging tree during the build.
+  $entryRustLibrary = Join-Path (Join-Path $nativeLibsRoot $variant.Abi) 'libmgread_rust_runtime.so'
+  $savedEntryRustLibrary = Join-Path $protectedNativeRoot ("libmgread_rust_runtime-" + [guid]::NewGuid().ToString("N") + ".so")
+  if (Test-Path -LiteralPath $entryRustLibrary -PathType Leaf) {
+    Move-Item -LiteralPath $entryRustLibrary -Destination $savedEntryRustLibrary -Force
+  }
   Protect-OhosUnselectedNativeInputs
   Ensure-FlutterPackageConfig
   Repair-OhosFlutterPluginDependencies
@@ -890,6 +898,9 @@ try {
   Write-Host ("OHOS $BuildMode HAP: {0} ({1:N2} MB)" -f $hap.FullName, ($hap.Length / 1MB))
 } finally {
   Restore-MgReadOhosFrozenLockSnapshots -Snapshots $frozenLockSnapshots
+  if ($savedEntryRustLibrary -and (Test-Path -LiteralPath $savedEntryRustLibrary -PathType Leaf)) {
+    Move-Item -LiteralPath $savedEntryRustLibrary -Destination $entryRustLibrary -Force
+  }
   Restore-OhosUnselectedNativeInputs
   $env:Path = $originalPath
   foreach ($name in $rustEnvironmentNames) {
