@@ -11,6 +11,7 @@ on:
       - "packages/mg_read_node_runtime/src/plugin-single-file-layout.ts"
       - "tools/package_source_collection.py"
       - "tools/test_package_source_collection.py"
+      - "tools/source_compatibility_command*.mjs"
       - ".github/workflows/source-collection.yml"
   workflow_dispatch:
 
@@ -39,6 +40,9 @@ jobs:
 
       - name: Pin npm
         run: npm install --global npm@${{ env.NPM_VERSION }}
+
+      - name: Test offline source command handling
+        run: node --test tools/source_compatibility_command.test.mjs
 
       - name: Install and pack every eligible Node source
         shell: bash
